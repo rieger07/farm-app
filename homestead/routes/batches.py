@@ -432,10 +432,10 @@ def batch_log_sale(
     batch_id: int = Form(...),
     entry_date: str = Form(...),
     allocation_type: str = Form("sale"),
-    weight_lbs: float = Form(0.0),
-    head_count: int = Form(0),
+    weight_lbs: str = Form("0"),
+    head_count: str = Form("0"),
     customer_id: str = Form(""),
-    revenue: float = Form(0.0),
+    revenue: str = Form("0"),
     payment_method: str = Form("cash"),
     notes: str = Form(""),
     next_url: str = Form("/"),
@@ -448,15 +448,27 @@ def batch_log_sale(
         if not get_customer(user["id"], cid):
             raise HTTPException(status_code=404, detail="Customer not found.")
     try:
+        wt_val = float(weight_lbs.strip() or "0")
+    except ValueError:
+        wt_val = 0.0
+    try:
+        hc_val = int(float(head_count.strip() or "0"))
+    except ValueError:
+        hc_val = 0
+    try:
+        rev_val = float(revenue.strip() or "0")
+    except ValueError:
+        rev_val = 0.0
+    try:
         add_batch_sale(
             batch_id,
             entry_date,
             allocation_type,
-            weight_lbs=weight_lbs,
-            revenue=revenue,
+            weight_lbs=wt_val,
+            revenue=rev_val,
             notes=notes.strip(),
             payment_method=payment_method,
-            head_count=head_count,
+            head_count=hc_val,
             customer_id=cid,
         )
         msg = "Saved sale/freezer entry."
