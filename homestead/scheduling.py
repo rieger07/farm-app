@@ -29,6 +29,8 @@ def get_batch_status_badge(schedule: dict) -> str:
     if schedule.get("is_planned"):
         return "🗓 Planned"
     if schedule["is_fully_harvested"]:
+        if schedule.get("harvested_head", 0) == 0 and schedule.get("live_sold_head", 0) > 0:
+            return "🐾 Sold Live"
         return "🥩 Harvested"
     return "🟢 Active"
 
@@ -353,6 +355,25 @@ def compute_batch_schedule(
     )
     total_bags = starter_bags + grower_bags
 
+    # Live-animal sales reduce harvestable head, planned butcher costs, and planned meat yield
+    live_sold_head = min(
+        surviving_quantity,
+        sum(
+            item["head_count"]
+            for item in parsed_sales
+            if item["allocation_type"] == "Live Sale"
+        ),
+    )
+    live_sales_revenue = round(
+        sum(
+            item["revenue"]
+            for item in parsed_sales
+            if item["allocation_type"] == "Live Sale"
+        ),
+        2,
+    )
+    harvest_target_head = max(0, surviving_quantity - live_sold_head)
+
     # Budget & ROI Calculations (Estimated / Planned Baseline)
     starter_cost_bags = round(starter_bags * starter_bag_price, 2)
     grower_cost_bags = round(grower_bags * grower_bag_price, 2)
@@ -367,12 +388,12 @@ def compute_batch_schedule(
     total_feed_cost_exact = round(starter_cost_exact + grower_cost_exact, 2)
 
     acquisition_cost = round(initial_quantity * unit_cost, 2)
-    total_processing_cost = round(surviving_quantity * processing_cost, 2)
+    total_processing_cost = round(harvest_target_head * processing_cost, 2)
     total_budget_cost = round(
         acquisition_cost + total_feed_cost_bags + total_processing_cost, 2
     )
 
-    expected_meat_lbs = round(surviving_quantity * expected_yield_per_head, 2)
+    expected_meat_lbs = round(harvest_target_head * expected_yield_per_head, 2)
     feed_cost_per_lb_meat = (
         round(total_feed_cost_bags / expected_meat_lbs, 2)
         if expected_meat_lbs > 0
@@ -383,7 +404,7 @@ def compute_batch_schedule(
         if expected_meat_lbs > 0
         else 0.0
     )
-    estimated_revenue = round(expected_meat_lbs * sale_price_per_lb, 2)
+    estimated_revenue = round((expected_meat_lbs * sale_price_per_lb) + live_sales_revenue, 2)
     estimated_profit = round(estimated_revenue - total_budget_cost, 2)
     profit_per_lb_meat = (
         round(sale_price_per_lb - total_cost_per_lb_meat, 2)
@@ -399,21 +420,11 @@ def compute_batch_schedule(
     # -----------------------------------------------------------------------
     # Actual Harvest, Feed Override & Sales / Home Freezer Reconciliation
     # -----------------------------------------------------------------------
-    live_sold_head = min(
-        surviving_quantity,
-        sum(
-            item["head_count"]
-            for item in parsed_sales
-            if item["allocation_type"] == "Live Sale"
-        ),
-    )
     harvested_head = min(
         surviving_quantity,
         sum(item["head_count"] for item in parsed_harvests),
     )
-    unharvested_surviving_head = max(
-        0, surviving_quantity - harvested_head - live_sold_head
-    )
+    unharvested_surviving_head = max(0, harvest_target_head - harvested_head)
     is_fully_harvested = (
         surviving_quantity > 0 and unharvested_surviving_head == 0
     )
@@ -736,7 +747,7 @@ def compute_batch_schedule(
         )
 
     # Phase 4: Planned Processing Timeline Item (if unharvested animals remain or no harvest logged yet)
-    if unharvested_surviving_head > 0 or not parsed_harvests:
+    if unharvested_surviving_head > 0 or (harvest_target_head > 0 and not parsed_harvests):
         timeline_items.append(
             {
                 "id": f"b{batch_id}_proc",
@@ -746,7 +757,7 @@ def compute_batch_schedule(
                 "style": "background-color: #fee2e2; border-color: #dc2626; color: #7f1d1d;",
                 "title": (
                     f"{batch['name']} — Planned Processing Date: {proc_date.isoformat()} | "
-                    f"Remaining to harvest: {unharvested_surviving_head}/{surviving_quantity} head"
+                    f"Remaining to harvest: {unharvested_surviving_head}/{harvest_target_head} head"
                 ),
             }
         )
@@ -883,7 +894,9 @@ def compute_batch_schedule(
         "is_planned": start_dt > date.today(),
         "days_until_start": max(0, (start_dt - date.today()).days),
         "live_sold_head": live_sold_head,
-        "on_farm_head": 0 if start_dt > date.today() else max(0, surviving_quantity - harvested_head - live_sold_head),
+        "live_sales_revenue": live_sales_revenue,
+        "harvest_target_head": harvest_target_head,
+        "on_farm_head": 0 if start_dt > date.today() else max(0, harvest_target_head - harvested_head),
         "sold_lbs": sold_lbs,
         "actual_sales_revenue": actual_sales_revenue,
         "freezer_lbs": freezer_lbs,
@@ -1240,7 +1253,7 @@ def compute_upcoming_milestones(
                         s["proc_date"],
                         s["proc_date"],
                         (
-                            f"Processing date for {b_name} ({s['surviving_quantity']} surviving head). "
+                            f"Processing date for {b_name} ({s['harvest_target_head']} head to harvest). "
                             f"Expected meat yield: {s['expected_meat_lbs']:,.1f} lbs."
                         ),
                     ),

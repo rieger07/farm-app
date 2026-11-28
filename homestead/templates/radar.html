@@ -189,7 +189,7 @@ function selectRadarEggSpecies(btn) {
     </div>
     <div class="batch-stats">
       <div><small>On farm</small><b>{{ s.on_farm_head }} / {{ s.initial_quantity }}</b></div>
-      <div><small>Harvested</small><b>{{ s.harvested_head }} head{% if s.actual_dressed_lbs %} · {{ '%.1f'|format(s.actual_dressed_lbs) }} lb{% endif %}</b></div>
+      <div><small>Harvested</small><b>{{ s.harvested_head }} head{% if s.actual_dressed_lbs %} · {{ '%.1f'|format(s.actual_dressed_lbs) }} lb{% endif %}{% if s.live_sold_head %} · {{ s.live_sold_head }} live{% endif %}</b></div>
       <div><small>Est. Profit</small><b>${{ '%.0f'|format(s.estimated_profit) }}</b></div>
     </div>
     <div class="batch-actions">

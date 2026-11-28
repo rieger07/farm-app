@@ -78,7 +78,7 @@ def compute_purchasing_schedule(
                     "Batch": b_label,
                     "Category": "🔪 Processing / Butcher Fee",
                     "Details": (
-                        f"{s['surviving_quantity']} harvested head @ ${s['processing_cost']:,.2f}/head"
+                        f"{s['harvest_target_head']} harvested head @ ${s['processing_cost']:,.2f}/head"
                     ),
                     "Feed Bags": 0,
                     "Feed (lbs)": 0.0,
@@ -167,7 +167,8 @@ def compute_reconciliation_table(schedules: list[dict]) -> list[dict]:
         rows.append(
             {
                 "Batch": f"{b['name']} (#{b['id']})",
-                "Harvested Head": f"{s['harvested_head']} / {s['surviving_quantity']}",
+                "Harvested Head": f"{s['harvested_head']} / {s['harvest_target_head']}"
+                + (f" ({s['live_sold_head']} live)" if s.get("live_sold_head") else ""),
                 "Est. Meat (lbs)": round(s["expected_meat_lbs"], 1),
                 "Actual Harvested (lbs)": round(s["actual_dressed_lbs"], 1),
                 "Est. Cost ($)": round(s["total_budget_cost"], 2),
@@ -207,10 +208,13 @@ def compute_unified_financials_table(schedules: list[dict]) -> list[dict]:
             if s["harvested_head"] > 0
             else s["expected_meat_lbs"]
         )
+        head_parts = [f"{s['harvested_head']} harvested"]
+        if s.get("live_sold_head"):
+            head_parts.append(f"{s['live_sold_head']} live")
         rows.append(
             {
                 "Batch": f"{b['name']} (#{b['id']})",
-                "Head (Surviving / Harvested)": f"{s['surviving_quantity']} surviving ({s['harvested_head']} harvested)",
+                "Head (Surviving / Harvested)": f"{s['surviving_quantity']} surviving ({', '.join(head_parts)})",
                 "Reconciled Cost ($)": round(s["reconciled_total_cost"], 2),
                 "Meat Yield (lbs)": round(meat_lbs, 1),
                 "Cost / lb ($)": round(s["reconciled_cost_per_lb_meat"], 2),

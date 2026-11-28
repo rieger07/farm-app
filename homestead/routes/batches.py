@@ -109,11 +109,12 @@ def batch_detail_page(request: Request, batch_id: int, msg: str = "", user: dict
         s["end_date"],
         f"{s['initial_quantity']} {format_species_preset_label(b['species'])}",
     )
+    proc_head = int(s["harvest_target_head"])
     gcal_url = create_gcal_link(
         f"Process {b['name']}",
         s["proc_date"],
         s["proc_date"],
-        f"{s['surviving_quantity']} {format_species_display(b['species'], plural=s['surviving_quantity'] != 1)}",
+        f"{proc_head} {format_species_display(b['species'], plural=proc_head != 1)}",
     )
     tally = _harvest_tally_payload(b, user["id"])
     tally_by_id = {int(e["id"]): e for e in tally["entries"]}

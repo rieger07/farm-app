@@ -241,7 +241,7 @@ def _harvest_tally_payload(batch: dict, user_id: int) -> dict:
     harvested_head = sum(int(h.get("head_count") or 0) for h in harvests)
     surviving = int(s["surviving_quantity"])
     live_sold_head = int(s.get("live_sold_head") or 0)
-    harvest_target = max(0, surviving - live_sold_head)
+    harvest_target = int(s.get("harvest_target_head", max(0, surviving - live_sold_head)))
     remaining = max(0, harvest_target - harvested_head)
     total_lbs = round(sum(float(h.get("dressed_lbs") or 0) for h in harvests), 2)
     per_bird = [
