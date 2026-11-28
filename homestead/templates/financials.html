@@ -675,7 +675,7 @@
             </td>
             <td class="text-right">
               <div><strong>{{ '%.0f'|format(bb.survival_pct) }}%</strong></div>
-              <div class="muted">{{ bb.surviving_quantity }}/{{ bb.initial_quantity }} hd</div>
+              <div class="muted">{{ bb.surviving_quantity }}/{{ bb.initial_quantity }} hd{% if bb.live_sold_head %} · {{ bb.live_sold_head }} live{% endif %}</div>
             </td>
             <td class="text-right">
               {% if bb.actual_feed_cost is not none %}

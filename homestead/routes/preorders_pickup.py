@@ -55,7 +55,11 @@ def _effective_preorder_cap(batch: dict, schedule: dict | None = None) -> int:
     if raw is not None and int(raw) > 0:
         return int(raw)
     if schedule is not None:
-        return max(1, int(schedule.get("surviving_quantity") or batch.get("initial_quantity") or 1))
+        if "harvest_target_head" in schedule:
+            return max(0, int(schedule["harvest_target_head"]))
+        surv = int(schedule.get("surviving_quantity") or 0)
+        live = int(schedule.get("live_sold_head") or 0)
+        return max(0, surv - live)
     return max(1, int(batch.get("initial_quantity") or 1))
 
 

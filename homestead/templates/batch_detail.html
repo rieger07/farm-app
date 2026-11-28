@@ -48,7 +48,7 @@
   </div>
   <div class="card">
     <small>Harvested</small>
-    <div class="big">{{ s.harvested_head }} / {{ s.surviving_quantity }}</div>
+    <div class="big">{{ s.harvested_head }} / {{ s.harvest_target_head }}</div>
     <small>
       {{ '%.1f'|format(s.actual_dressed_lbs) }} lb {{ 'hanging' if (b.sale_unit == 'shares') else 'dressed' }} · vs. {{ '%.1f'|format(s.expected_meat_lbs) }} lb plan
       {% if s.live_sold_head > 0 %}<br>{{ s.live_sold_head }} sold live{% endif %}
@@ -154,7 +154,7 @@
 
   <div class="card">
     <h2>Losses &amp; Mortality</h2>
-    <p class="sub" style="margin-bottom:12px">Surviving: <b>{{ s.surviving_quantity }} / {{ s.initial_quantity }} head</b> ({{ s.initial_quantity - s.surviving_quantity }} total losses)</p>
+    <p class="sub" style="margin-bottom:12px">Surviving: <b>{{ s.surviving_quantity }} / {{ s.initial_quantity }} head</b> ({{ s.initial_quantity - s.surviving_quantity }} total losses){% if s.live_sold_head %} · {{ s.live_sold_head }} sold live{% endif %}</p>
     <form method="post" action="/batches/log-loss" class="fgrid" style="margin-bottom:14px">
       <input type="hidden" name="batch_id" value="{{ b.id }}">
       <input type="hidden" name="next_url" value="/batches/{{ b.id }}">

@@ -86,17 +86,19 @@ def generate_ics_calendar(schedules: list[dict]) -> str:
                     f"Grower feed needed: {s['grower_feed']:,.1f} lbs ({s['grower_bags']} bags)."
                 ),
             )
-        add_event(
-            f"batch-{b['id']}-proc-{s['proc_date']}",
-            f"🔪 {b['name']}: Processing Date",
-            s["proc_date"],
-            s["proc_date"],
-            (
-                f"Approximate processing date for {b_title}. "
-                f"Total feed: {s['total_feed']:,.1f} lbs ({s['barrels_needed']} barrels). "
-                f"Expected meat yield: {s['expected_meat_lbs']:,.1f} lbs (${s['total_cost_per_lb_meat']:,.2f}/lb)."
-            ),
-        )
+        proc_head = int(s.get("harvest_target_head", s["surviving_quantity"]))
+        if not (proc_head == 0 and int(s.get("live_sold_head") or 0) > 0):
+            add_event(
+                f"batch-{b['id']}-proc-{s['proc_date']}",
+                f"🔪 {b['name']}: Processing Date",
+                s["proc_date"],
+                s["proc_date"],
+                (
+                    f"Approximate processing date for {b['name']} ({proc_head} head to process). "
+                    f"Total feed: {s['total_feed']:,.1f} lbs ({s['barrels_needed']} barrels). "
+                    f"Expected meat yield: {s['expected_meat_lbs']:,.1f} lbs (${s['total_cost_per_lb_meat']:,.2f}/lb)."
+                ),
+            )
 
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines)

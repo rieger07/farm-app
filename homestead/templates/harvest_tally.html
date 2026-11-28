@@ -1137,7 +1137,9 @@ async function undoLast() {
 }
 
 function copyHarvestList() {
-  const header = `${TALLY.batch_name} — ${TALLY.harvested_head}/${TALLY.surviving_quantity} harvested · ${Number(TALLY.total_lbs).toFixed(1)} lb total`;
+  const targetHd = (TALLY.harvest_target_head !== undefined && TALLY.harvest_target_head !== null) ? TALLY.harvest_target_head : TALLY.surviving_quantity;
+  const livePart = TALLY.live_sold_head > 0 ? ` (${TALLY.live_sold_head} sold live)` : '';
+  const header = `${TALLY.batch_name} — ${TALLY.harvested_head}/${targetHd} harvested${livePart} · ${Number(TALLY.total_lbs).toFixed(1)} lb total`;
   let rows = [];
   if (TALLY.is_share_mode) {
     rows = [...TALLY.entries].reverse().map(c => {

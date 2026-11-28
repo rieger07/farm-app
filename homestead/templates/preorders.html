@@ -18,9 +18,9 @@
     <div class="big">{% if is_share_mode %}{{ '%g'|format(reserved_equiv) }}{% else %}{{ reserved_qty }}{% endif %} / {{ cap }}</div>
     <small>
       {% if is_share_mode %}
-        {% if spots_left_equiv > 0 %}{{ '%g'|format(spots_left_equiv) }} animal{{ '' if spots_left_equiv == 1 else 's' }} ({{ '%g'|format(spots_left_equiv * 2) }} halves) left{% else %}Full — Waitlist active{% endif %}
+        {% if spots_left_equiv > 0 %}{{ '%g'|format(spots_left_equiv) }} animal{{ '' if spots_left_equiv == 1 else 's' }} ({{ '%g'|format(spots_left_equiv * 2) }} halves) left{% else %}Full — Waitlist active{% endif %}{% if s.live_sold_head and not b.preorder_cap %} · {{ s.live_sold_head }} sold live{% endif %}
       {% else %}
-        {% if spots_left > 0 %}{{ spots_left }} spot{{ '' if spots_left == 1 else 's' }} left{% else %}Full — Waitlist active{% endif %}
+        {% if spots_left > 0 %}{{ spots_left }} spot{{ '' if spots_left == 1 else 's' }} left{% else %}Full — Waitlist active{% endif %}{% if s.live_sold_head and not b.preorder_cap %} · {{ s.live_sold_head }} sold live{% endif %}
       {% endif %}
     </small>
   </div>
@@ -85,7 +85,7 @@
         </label>
       </div>
       <label>Reservation Cap ({{ u.plural }})
-        <input type="number" name="preorder_cap" min="1" value="{{ b.preorder_cap or '' }}" placeholder="Default: {{ s.surviving_quantity }}">
+        <input type="number" name="preorder_cap" min="1" value="{{ b.preorder_cap or '' }}" placeholder="Default: {{ s.harvest_target_head }}">
       </label>
       <label>Deposit per Whole {{ u.singular_title }} ($)
         <input type="number" name="deposit_per_bird" step="0.01" min="0" value="{{ '%.2f'|format(b.deposit_per_bird or 0) }}">

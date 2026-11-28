@@ -4431,13 +4431,27 @@ class FarmWebTest(unittest.TestCase):
         sched = compute_batch_schedule(list_batches(user_id=1)[0])
         self.assertEqual(sched["surviving_quantity"], 3)
         self.assertEqual(sched["live_sold_head"], 1)
+        self.assertEqual(sched["harvest_target_head"], 2)
         self.assertEqual(sched["on_farm_head"], 0)
+        self.assertAlmostEqual(sched["live_sales_revenue"], 250.0, places=2)
+        self.assertAlmostEqual(sched["expected_meat_lbs"], 200.0, places=2)
+        self.assertAlmostEqual(sched["total_processing_cost"], round(2 * sched["processing_cost"], 2), places=2)
+        self.assertAlmostEqual(sched["estimated_revenue"], round(200.0 * sched["sale_price_per_lb"] + 250.0, 2), places=2)
         self.assertAlmostEqual(sched["sold_lbs"], 0.0, places=2)
         self.assertAlmostEqual(sched["actual_sales_revenue"], 250.0, places=2)
 
         tally_html = self.c.get(f"/batches/{bid}/harvest").text
         self.assertIn("2 / 2", tally_html)
+        self.assertIn("2 / 2 weighed", tally_html)
+        self.assertNotIn("2 / 3 weighed", tally_html)
         self.assertIn("1 sold live", tally_html)
+
+        pre_html = self.c.get(f"/batches/{bid}/preorders").text
+        self.assertIn("0 / 2", pre_html)
+        self.assertNotIn("0 / 3", pre_html)
+        self.assertIn("2 animals (4 halves) left", pre_html)
+        self.assertIn("Default: 2", pre_html)
+        self.assertNotIn("Default: 3", pre_html)
 
         # 3. Assign shares and stamp explicit historical paid_date in Jan 2026
         shares = list_batch_harvest_shares(bid)
@@ -4555,6 +4569,62 @@ class FarmWebTest(unittest.TestCase):
         self.assertIn("1 sold live", bd_html)
         self.assertIn("Live Sale (1 hd)", bd_html)
         self.assertIn("wtIn.disabled = isLive;", bd_html)
+        self.assertIn("2 / 2 weighed", bd_html)
+        self.assertNotIn("2 / 3 weighed", bd_html)
+        self.assertIn('<div class="big">2 / 2</div>', bd_html)
+        self.assertIn("1 live", bd_html)
+        self.assertIn("vs. 200.0 lb plan", bd_html)
+
+        # Batch where surviving head are all sold live: status badge, 0 processing cost, cap=0 waitlist
+        self.c.post(
+            "/batches/save",
+            data={
+                "name": "All Pet Litter",
+                "species": "kunekune pigs",
+                "start_date": "2026-02-01",
+                "initial_quantity": "1",
+                "processing_cost": "350.00",
+                "avg_dressed_weight": "120.0",
+                "sale_price_per_lb": "9.00",
+                "next_url": "/batches",
+            },
+            follow_redirects=False,
+        )
+        pet_batch = next(b for b in list_batches(user_id=1) if b["name"] == "All Pet Litter")
+        pbid = int(pet_batch["id"])
+        self.c.post(
+            f"/batches/{pbid}/preorders/settings",
+            data={"preorder_enabled": "1", "sale_unit": "whole", "deposit_per_bird": "50"},
+            follow_redirects=False,
+        )
+        self.c.post(
+            "/batches/log-sale",
+            data={
+                "batch_id": str(pbid),
+                "entry_date": "2026-03-01",
+                "allocation_type": "live",
+                "head_count": "1",
+                "revenue": "400.00",
+                "payment_method": "cash",
+                "next_url": f"/batches/{pbid}",
+            },
+            follow_redirects=False,
+        )
+        pet_batch = next(b for b in list_batches(user_id=1) if int(b["id"]) == pbid)
+        psched = compute_batch_schedule(pet_batch)
+        self.assertEqual(psched["harvest_target_head"], 0)
+        self.assertAlmostEqual(psched["total_processing_cost"], 0.0, places=2)
+        self.assertAlmostEqual(psched["expected_meat_lbs"], 0.0, places=2)
+        self.assertAlmostEqual(psched["estimated_revenue"], 400.0, places=2)
+        from homestead.scheduling import get_batch_status_badge
+        self.assertEqual(get_batch_status_badge(psched), "🐾 Sold Live")
+
+        r_res = self.c.post(
+            f"/api/reserve/{pet_batch['picking_slug']}",
+            json={"name": "Waitlist Walker", "contact": "555-999-0000", "quantity": 1},
+        )
+        self.assertEqual(r_res.status_code, 200)
+        self.assertEqual(r_res.json()["status"], "waitlist")
 
     def test_bulk_receipts_api_csv_import_and_historical_batches(self):
         from unittest.mock import patch

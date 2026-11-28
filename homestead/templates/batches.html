@@ -57,12 +57,15 @@
         <td class="num">
           <b>{{ s.harvested_head }}</b>
           {% set po = po_counts.get(b.id) if po_counts else None %}
-          {% if s.harvested_head > 0 %}
+          {% if s.harvested_head > 0 or s.live_sold_head > 0 %}
             <small class="muted" style="display:block;white-space:nowrap">
-              {% if s.harvest_available_head %}{{ s.harvest_available_head }} avail{% endif %}
-              {% if s.harvest_assigned_head %}{% if s.harvest_available_head %} · {% endif %}{{ s.harvest_assigned_head }} asgn{% endif %}
-              {% if s.harvest_picked_up_head %}{% if s.harvest_available_head or s.harvest_assigned_head %} · {% endif %}{{ s.harvest_picked_up_head }} picked{% endif %}
-              {% if s.harvest_freezer_head %}{% if s.harvest_available_head or s.harvest_assigned_head or s.harvest_picked_up_head %} · {% endif %}{{ s.harvest_freezer_head }} frz{% endif %}
+              {% set bparts = [] %}
+              {% if s.harvest_available_head %}{% set _ = bparts.append(s.harvest_available_head ~ ' avail') %}{% endif %}
+              {% if s.harvest_assigned_head %}{% set _ = bparts.append(s.harvest_assigned_head ~ ' asgn') %}{% endif %}
+              {% if s.harvest_picked_up_head %}{% set _ = bparts.append(s.harvest_picked_up_head ~ ' picked') %}{% endif %}
+              {% if s.harvest_freezer_head %}{% set _ = bparts.append(s.harvest_freezer_head ~ ' frz') %}{% endif %}
+              {% if s.live_sold_head %}{% set _ = bparts.append(s.live_sold_head ~ ' live') %}{% endif %}
+              {{ bparts|join(' · ') }}
             </small>
           {% elif po and (po.reserved_qty or po.waitlist_qty) %}
             <small class="muted" style="display:block;white-space:nowrap">

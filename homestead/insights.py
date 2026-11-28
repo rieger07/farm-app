@@ -621,6 +621,8 @@ def _compute_batch_benchmarks(schedules: list[dict], *, year: int | None) -> lis
                 "surviving_quantity": int(s["surviving_quantity"]),
                 "initial_quantity": int(s["initial_quantity"]),
                 "harvested_head": int(s["harvested_head"]),
+                "live_sold_head": int(s.get("live_sold_head") or 0),
+                "harvest_target_head": int(s.get("harvest_target_head") or 0),
                 "planned_feed_cost": planned_feed,
                 "actual_feed_cost": actual_feed,
                 "logged_feed_lbs": float(s.get("logged_feed_lbs") or 0.0),

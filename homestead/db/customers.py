@@ -1011,7 +1011,7 @@ def create_public_preorder_atomic(
                 (int(batch_id),),
             ).fetchone()[0]
         )
-        if cap is not None and int(cap) > 0 and (reserved_equiv + (qty * frac)) > (float(cap) + 1e-6):
+        if cap is not None and int(cap) >= 0 and (reserved_equiv + (qty * frac)) > (float(cap) + 1e-6):
             status = "waitlist"
         else:
             status = "reserved"
