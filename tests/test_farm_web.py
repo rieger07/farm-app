@@ -4404,7 +4404,6 @@ class FarmWebTest(unittest.TestCase):
                 "batch_id": str(bid),
                 "entry_date": "2025-07-15",
                 "allocation_type": "live",
-                "weight_lbs": "0",
                 "head_count": "1",
                 "customer_id": str(cust_pet),
                 "revenue": "250.00",
@@ -4555,6 +4554,7 @@ class FarmWebTest(unittest.TestCase):
         bd_html = self.c.get(f"/batches/{bid}").text
         self.assertIn("1 sold live", bd_html)
         self.assertIn("Live Sale (1 hd)", bd_html)
+        self.assertIn("wtIn.disabled = isLive;", bd_html)
 
     def test_bulk_receipts_api_csv_import_and_historical_batches(self):
         from unittest.mock import patch

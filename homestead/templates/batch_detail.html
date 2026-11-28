@@ -314,16 +314,24 @@
 <script>
 function syncManualSaleUi() {
   const mode = (document.getElementById('ms-alloc') || {}).value || 'sale';
+  const isLive = mode === 'live';
   const headWrap = document.getElementById('ms-head-wrap');
+  const headIn = document.getElementById('ms-head');
   const wtWrap = document.getElementById('ms-wt-wrap');
   const wtIn = document.getElementById('ms-wt');
   const custWrap = document.getElementById('ms-cust-wrap');
   const pmWrap = document.getElementById('ms-pm-wrap');
-  if (headWrap) headWrap.hidden = mode !== 'live';
-  if (wtWrap) wtWrap.hidden = mode === 'live';
+  if (headWrap) headWrap.hidden = !isLive;
+  if (headIn) {
+    headIn.disabled = !isLive;
+    headIn.required = isLive;
+  }
+  if (wtWrap) wtWrap.hidden = isLive;
   if (wtIn) {
-    wtIn.required = mode !== 'live';
-    if (mode === 'live' && !wtIn.value) wtIn.value = '0';
+    wtIn.disabled = isLive;
+    wtIn.required = !isLive;
+    wtIn.min = isLive ? '0' : '0.1';
+    if (!isLive && wtIn.value === '0') wtIn.value = '';
   }
   if (custWrap) custWrap.hidden = mode === 'freezer';
   if (pmWrap) pmWrap.hidden = mode === 'freezer';
