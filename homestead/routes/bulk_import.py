@@ -321,6 +321,7 @@ def bulk_batches_quick_submit(
     meat_sale_revenue: str = Form("0"),
     freezer_lbs: str = Form("0"),
     payment_method: str = Form("cash"),
+    historic_incomplete: str = Form(""),
     notes: str = Form(""),
     user: dict = Depends(current_user),
 ):
@@ -349,6 +350,7 @@ def bulk_batches_quick_submit(
                 "meat_sale_revenue": meat_sale_revenue,
                 "freezer_lbs": freezer_lbs,
                 "payment_method": payment_method,
+                "historic_incomplete": historic_incomplete,
                 "notes": notes,
             },
         )

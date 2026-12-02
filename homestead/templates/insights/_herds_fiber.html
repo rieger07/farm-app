@@ -1,0 +1,260 @@
+<div id="ins-sub-herds"{{ ' hidden' if active_insight_sub != 'herds' }}>
+  {% set hf = insights.herds_fiber %}
+
+  <!-- Breeding Herds: Home-Farrowed Offspring Cost -->
+  <div class="card">
+    <h2>Breeding Herd True Home-Farrowed Cost</h2>
+    {% if hf.breeding_herds %}
+    <p class="muted mb-sm">Pairs breeding stock feed &amp; hay upkeep with litters placed in the period so you can compare home-farrowed piglet cost against buying feeder stock.</p>
+    <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Breeding Herd</th><th>Window</th><th class="text-right">Breeders</th><th class="text-right">Feed Upkeep</th><th class="text-right">Feed / Breeder</th><th class="text-right">Litters / Head</th><th class="text-right">True $/Offspring</th><th class="text-right">vs. Feeder Preset</th></tr>
+        </thead>
+        <tbody>
+          {% for bh in hf.breeding_herds %}
+          <tr>
+            <td>
+              <a href="/herds?herd_id={{ bh.id }}"><strong>{{ bh.name }}</strong></a>
+              <div class="muted">{{ bh.species_label }}</div>
+            </td>
+            <td>{{ bh.window_label }}</td>
+            <td class="text-right">{{ bh.head_count }}</td>
+            <td class="text-right">${{ '%.2f'|format(bh.feed_spend) }}</td>
+            <td class="text-right">{% if bh.feed_per_breeder is not none %}${{ '%.2f'|format(bh.feed_per_breeder) }}{% else %}—{% endif %}</td>
+            <td class="text-right">
+              {% if bh.litters_count > 0 %}
+              <div><strong>{{ bh.offspring_started }}</strong> head ({{ bh.litters_count }} litter{{ '' if bh.litters_count == 1 else 's' }})</div>
+              <div class="muted">{{ bh.offspring_surviving }} surviving</div>
+              {% else %}0 litters matched{% endif %}
+            </td>
+            <td class="text-right">
+              {% if bh.cost_per_started is not none %}
+              <strong>${{ '%.2f'|format(bh.cost_per_started) }}</strong>
+              {% if bh.cost_per_surviving is not none and bh.cost_per_surviving != bh.cost_per_started %}
+              <div class="muted">${{ '%.2f'|format(bh.cost_per_surviving) }}/surviving</div>
+              {% endif %}
+              {% else %}—{% endif %}
+            </td>
+            <td class="text-right">
+              {% if bh.preset_feeder_cost is not none %}
+              <div>Preset: ${{ '%.2f'|format(bh.preset_feeder_cost) }}</div>
+              {% if bh.savings_per_head is not none %}
+              <span class="{{ 'delta-down' if bh.savings_per_head >= 0 else 'delta-up' }}">
+                {{ 'Saves $' if bh.savings_per_head >= 0 else '+$' }}{{ '%.2f'|format(bh.savings_per_head|abs) }}/hd
+              </span>
+              {% endif %}
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    </div>
+    <div class="resp-cards">
+      {% for bh in hf.breeding_herds %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div><a href="/herds?herd_id={{ bh.id }}"><strong>{{ bh.name }}</strong></a><div class="muted">{{ bh.species_label }} · {{ bh.head_count }} breeders · {{ bh.window_label }}</div></div>
+          <strong>${{ '%.2f'|format(bh.feed_spend) }}</strong>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Litters / Offspring</small><b>{{ bh.litters_count }} · {{ bh.offspring_started }} started ({{ bh.offspring_surviving }} surv)</b></div>
+          <div class="m-card-kv"><small>True $/Offspring</small><b>{% if bh.cost_per_started is not none %}${{ '%.2f'|format(bh.cost_per_started) }}{% else %}—{% endif %}{% if bh.savings_per_head is not none %} ({{ 'saves' if bh.savings_per_head >= 0 else 'over by' }} ${{ '%.2f'|format(bh.savings_per_head|abs) }}){% endif %}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">Add a Breeding Herd under Flocks &amp; Herds to track home-farrowed piglet break-even costs.</p>
+    {% endif %}
+  </div>
+
+  <!-- Alpaca & Fiber All-In Skein Cost -->
+  {% set fs = hf.fiber_summary %}
+  <div class="card">
+    <h2>Alpaca &amp; Fiber All-In Skein Cost</h2>
+    {% if fs.has_fiber %}
+    <p class="muted mb-sm">Compares direct shearing + mill processing COGS against full annual carrying cost including hay, grain, and supplements ({{ ins_yr_lbl }}).</p>
+    <div class="cards four mb-sm">
+      <div class="card kpi">
+        <div class="lbl">All-In Carrying Cost</div>
+        <div class="val">${{ '%.2f'|format(fs.all_in_cost) }}</div>
+        <div class="muted">Feed ${{ '%.2f'|format(fs.feed_spend) }} + Shear ${{ '%.2f'|format(fs.shearing_fees) }} + Mill ${{ '%.2f'|format(fs.mill_fees) }}</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Direct Mill + Shear COGS</div>
+        <div class="val">{% if fs.direct_per_unit is not none %}${{ '%.2f'|format(fs.direct_per_unit) }}/unit{% else %}—{% endif %}</div>
+        <div class="muted">{% if fs.direct_per_oz is not none %}${{ '%.2f'|format(fs.direct_per_oz) }}/oz · {% endif %}{{ '%.0f'|format(fs.output_units) }} output units</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">All-In Cost / Unit</div>
+        <div class="val">{% if fs.all_in_per_unit is not none %}${{ '%.2f'|format(fs.all_in_per_unit) }}/unit{% else %}—{% endif %}</div>
+        <div class="muted">{% if fs.all_in_per_oz is not none %}${{ '%.2f'|format(fs.all_in_per_oz) }}/oz ({% if fs.finished_oz > 0 %}{{ '%.0f'|format(fs.finished_oz) }} oz{% endif %}){% else %}Log Mill Lot outputs to compute{% endif %}</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">POS Retail &amp; All-In Margin</div>
+        <div class="val">{% if fs.avg_retail_per_unit is not none %}${{ '%.2f'|format(fs.avg_retail_per_unit) }}{% else %}—{% endif %}</div>
+        <div class="muted">
+          {% if fs.all_in_margin_per_unit is not none %}
+          All-in net: {{ '-$' if fs.all_in_margin_per_unit < 0 else '$' }}{{ '%.2f'|format(fs.all_in_margin_per_unit|abs) }}/unit
+          {% elif fs.direct_margin_per_unit is not none %}
+          Direct margin: ${{ '%.2f'|format(fs.direct_margin_per_unit) }}/unit
+          {% else %}Link outputs to Iron Ledger SKUs{% endif %}
+        </div>
+      </div>
+    </div>
+    {% if selected_year_str != 'all' and fs.lot_count == 0 and fs.all_time_lot_count > 0 %}
+    <div class="notice mb-0">No Mill Lots received/sent in {{ selected_year_str }}, but {{ fs.all_time_lot_count }} lot{{ '' if fs.all_time_lot_count == 1 else 's' }} exist across other years. <a href="/financials?tab=insights&year=all&sub=herds">View All Years →</a></div>
+    {% endif %}
+    {% else %}
+    <p class="muted">Add an Alpaca or Fiber Herd under Flocks &amp; Herds to track all-in skein costs.</p>
+    {% endif %}
+  </div>
+
+  <!-- Per-Alpaca Fleece Yield & Micron Grade Aging Curve -->
+  <div class="card">
+    <h2>Per-Alpaca Fleece Yield &amp; Grade Aging Curve</h2>
+    {% if hf.alpaca_profiles %}
+    <p class="muted mb-sm">Tracks every named animal across all recorded annual shearings to monitor micron coarsening, Prime %, and estimated feed cost per lb of Prime fleece.</p>
+    <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Animal</th><th>Factors</th><th class="text-right">Shearings</th><th class="text-right">Avg Fleece (Prime %)</th><th>Grade Aging Progression</th><th class="text-right">Feed / Prime lb</th></tr>
+        </thead>
+        <tbody>
+          {% for a in hf.alpaca_profiles %}
+          <tr>
+            <td>
+              <div class="row">
+                <span class="fleece-dot" data-swatch="{{ a.color_code }}"></span>
+                <strong>{{ a.name }}</strong>
+                {% if not a.active %}<span class="pill gray">Inactive</span>{% endif %}
+              </div>
+              <div class="muted">{{ a.herd_name }}{% if a.color %} · {{ a.color }}{% endif %}{% if a.age_years is not none %} · Age {{ a.age_years }}{% endif %}</div>
+            </td>
+            <td>
+              {% for fl in a.fleece_factor_labels %}
+              <span class="pill gray">{{ fl }}</span>
+              {% endfor %}
+              {% if not a.fleece_factor_labels %}<span class="muted">—</span>{% endif %}
+            </td>
+            <td class="text-right">{{ a.shearings_count }}</td>
+            <td class="text-right">
+              {% if a.shearings_count > 0 %}
+              <strong>{{ '%.2f'|format(a.avg_prime_lbs) }} lb prime</strong>
+              <div class="muted">{{ '%.2f'|format(a.avg_total_lbs) }} lb total ({{ '%.0f'|format(a.prime_pct) }}%)</div>
+              {% else %}No clips{% endif %}
+            </td>
+            <td>
+              {% if a.grade_history %}
+              <div class="grade-trail">
+                {% for g in a.grade_history %}
+                <span class="grade-chip"><b>{{ g.year }}</b> {{ g.grade_label or 'Ungraded' }} ({{ '%.1f'|format(g.prime_lbs) }} lb)</span>
+                {% endfor %}
+                {% if a.grade_trend == 'coarsening' %}<span class="pill amber">Coarsening</span>
+                {% elif a.grade_trend == 'finer' %}<span class="pill green">Finer</span>
+                {% elif a.grade_trend == 'stable' %}<span class="pill gray">Stable</span>
+                {% endif %}
+              </div>
+              {% else %}
+              <span class="muted">{{ a.current_grade or 'No shearing grades logged' }}</span>
+              {% endif %}
+            </td>
+            <td class="text-right">
+              {% if a.feed_per_prime_lb is not none %}
+              <strong>${{ '%.2f'|format(a.feed_per_prime_lb) }}/lb</strong>
+              <div class="muted">${{ '%.0f'|format(a.est_feed_share) }}/yr share</div>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    </div>
+    <div class="resp-cards">
+      {% for a in hf.alpaca_profiles %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div>
+            <strong>{{ a.name }}</strong>
+            <div class="muted">{{ a.color or a.herd_name }}{% if a.age_years is not none %} · Age {{ a.age_years }}{% endif %}</div>
+          </div>
+          {% if a.shearings_count > 0 %}
+          <strong>{{ '%.2f'|format(a.avg_prime_lbs) }} lb prime</strong>
+          {% endif %}
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Clips / Avg Total</small><b>{{ a.shearings_count }} clip{{ '' if a.shearings_count == 1 else 's' }}{% if a.shearings_count > 0 %} · {{ '%.2f'|format(a.avg_total_lbs) }} lb ({{ '%.0f'|format(a.prime_pct) }}%){% endif %}</b></div>
+          <div class="m-card-kv"><small>Grade / Feed per Prime lb</small><b>{{ a.current_grade or '—' }}{% if a.feed_per_prime_lb is not none %} · ${{ '%.2f'|format(a.feed_per_prime_lb) }}/lb{% endif %}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">Add named animals and shearing logs in your Fiber Herd to track multi-year fleece yield &amp; grade curves.</p>
+    {% endif %}
+  </div>
+
+  <!-- Mill Yield % & Turnaround Benchmarks -->
+  {% set mb = hf.mill_benchmarks %}
+  <div class="card">
+    <div class="insight-toolbar mb-sm">
+      <h2 class="mb-0">Mill Yield % &amp; Turnaround Benchmarks</h2>
+      <div class="seg-group" id="mill-bench-tabs" role="tablist" aria-label="Mill benchmark grouping">
+        <button type="button" class="seg-btn on" data-mb="mill" onclick="switchMillBenchTab('mill', this)">By Mill</button>
+        <button type="button" class="seg-btn" data-mb="color" onclick="switchMillBenchTab('color', this)">By Color</button>
+        <button type="button" class="seg-btn" data-mb="fleece" onclick="switchMillBenchTab('fleece', this)">Huacaya vs. Suri</button>
+      </div>
+    </div>
+    {% for grp_key, rows in [('mill', mb.by_mill), ('color', mb.by_color), ('fleece', mb.by_fleece_type)] %}
+    <div id="mb-pane-{{ grp_key }}" class="mb-bench-pane"{{ ' hidden' if grp_key != 'mill' }}>
+      {% if rows %}
+      <div class="resp-table">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>Group</th><th class="text-right">Lots</th><th class="text-right">Raw Lbs Sent</th><th class="text-right">Finished Oz</th><th class="text-right">Yield %</th><th class="text-right">Mill $/Raw Lb</th><th class="text-right">Mill $/Fin Oz</th><th class="text-right">Avg Turnaround</th></tr>
+          </thead>
+          <tbody>
+            {% for r in rows %}
+            <tr>
+              <td><strong>{{ r.label }}</strong></td>
+              <td class="text-right">{{ r.lot_count }}</td>
+              <td class="text-right">{{ '%.1f'|format(r.raw_lbs) }} lb</td>
+              <td class="text-right">{{ '%.1f'|format(r.finished_oz) }} oz</td>
+              <td class="text-right">{% if r.yield_pct is not none %}<strong>{{ '%.1f'|format(r.yield_pct) }}%</strong>{% else %}—{% endif %}</td>
+              <td class="text-right">{% if r.mill_cost_per_raw_lb is not none %}${{ '%.2f'|format(r.mill_cost_per_raw_lb) }}{% else %}—{% endif %}</td>
+              <td class="text-right">{% if r.mill_cost_per_fin_oz is not none %}${{ '%.2f'|format(r.mill_cost_per_fin_oz) }}{% else %}—{% endif %}</td>
+              <td class="text-right">{% if r.avg_turnaround_days is not none %}{{ r.avg_turnaround_days }} days{% else %}—{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      </div>
+      <div class="resp-cards">
+        {% for r in rows %}
+        <div class="m-card">
+          <div class="m-card-head">
+            <strong>{{ r.label }}</strong>
+            <strong>{% if r.yield_pct is not none %}{{ '%.1f'|format(r.yield_pct) }}% yield{% else %}{{ r.lot_count }} lots{% endif %}</strong>
+          </div>
+          <div class="m-card-grid">
+            <div class="m-card-kv"><small>Raw / Finished</small><b>{{ '%.1f'|format(r.raw_lbs) }} lb → {{ '%.1f'|format(r.finished_oz) }} oz</b></div>
+            <div class="m-card-kv"><small>Mill Cost / Turnaround</small><b>{% if r.mill_cost_per_fin_oz is not none %}${{ '%.2f'|format(r.mill_cost_per_fin_oz) }}/oz{% else %}—{% endif %}{% if r.avg_turnaround_days is not none %} · {{ r.avg_turnaround_days }}d{% endif %}</b></div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="muted">No mill lots with raw fleece inputs recorded for {{ ins_yr_lbl }}.</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</div>

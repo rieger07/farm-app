@@ -1,0 +1,335 @@
+<div id="ins-sub-cashflow"{{ ' hidden' if active_insight_sub != 'cashflow' }}>
+  <!-- Enterprise Spend & Cash P&L Scorecard -->
+  <div class="card">
+    <h2>Enterprise Spend &amp; Cash P&amp;L Scorecard</h2>
+    {% if insights.enterprises %}
+    <p class="muted mb-sm">Direct feed, batch receipts, flock/herd expenses, and cash/POS revenue across farm enterprises ({{ ins_yr_lbl }}).</p>
+    <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Enterprise</th><th class="text-right">Feed Spend</th><th class="text-right">Other Direct Spend</th><th class="text-right">Total Cash Out</th><th class="text-right">Revenue</th><th class="text-right">Net Cash</th><th class="text-right">Feed Share</th></tr>
+        </thead>
+        <tbody>
+          {% for ent in insights.enterprises %}
+          <tr>
+            <td>
+              <a href="{{ ent.source_url }}"><strong>{{ ent.name }}</strong></a>
+              <div class="muted">{{ ent.subtitle }}</div>
+            </td>
+            <td class="text-right">${{ '%.2f'|format(ent.feed_spend) }}</td>
+            <td class="text-right">${{ '%.2f'|format(ent.other_spend) }}</td>
+            <td class="text-right"><strong>${{ '%.2f'|format(ent.total_spend) }}</strong></td>
+            <td class="text-right">
+              {% if ent.revenue is not none %}<div>${{ '%.2f'|format(ent.revenue) }}</div>{% else %}<div class="muted">—</div>{% endif %}
+              {% if ent.revenue_note %}<div class="muted">{{ ent.revenue_note }}</div>{% endif %}
+            </td>
+            <td class="text-right">
+              {% if ent.net is not none %}<strong class="{{ 'text-green' if ent.net >= 0 else 'text-red' }}">{{ '-$' if ent.net < 0 else '$' }}{{ '%.2f'|format(ent.net|abs) }}</strong>{% else %}<span class="muted">—</span>{% endif %}
+            </td>
+            <td class="text-right">{% if ent.feed_share_pct is not none %}{{ '%.0f'|format(ent.feed_share_pct) }}%{% else %}—{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    </div>
+    <div class="resp-cards">
+      {% for ent in insights.enterprises %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div>
+            <a href="{{ ent.source_url }}"><strong>{{ ent.name }}</strong></a>
+            <div class="muted">{{ ent.subtitle }}</div>
+          </div>
+          <div class="text-right">
+            {% if ent.net is not none %}<strong class="{{ 'text-green' if ent.net >= 0 else 'text-red' }}">{{ '-$' if ent.net < 0 else '$' }}{{ '%.2f'|format(ent.net|abs) }}</strong>{% else %}<span class="muted">—</span>{% endif %}
+            <div class="muted">{{ '%.0f'|format(ent.feed_share_pct) if ent.feed_share_pct is not none else 0 }}% feed</div>
+          </div>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Cash Out (Feed / Other)</small><b>${{ '%.2f'|format(ent.total_spend) }} (${{ '%.0f'|format(ent.feed_spend) }} / ${{ '%.0f'|format(ent.other_spend) }})</b></div>
+          <div class="m-card-kv"><small>Revenue</small><b>{% if ent.revenue is not none %}${{ '%.2f'|format(ent.revenue) }}{% else %}—{% endif %}{% if ent.revenue_note %} · {{ ent.revenue_note }}{% endif %}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% if insights.untagged_general_spend > 0 %}
+    <p class="muted mt-sm mb-0">General unallocated farm expenses ({{ ins_yr_lbl }}): <strong>${{ '%.2f'|format(insights.untagged_general_spend) }}</strong> (receipts not linked to a specific batch, flock, or herd).</p>
+    {% endif %}
+    {% else %}
+    <p class="muted">No enterprise activity recorded for {{ ins_yr_lbl }} yet.</p>
+    {% endif %}
+  </div>
+
+  <!-- Monthly Cash-Flow Seasonality + 60-Day Planned Outlay Forecast -->
+  {% set cf = insights.cashflow %}
+  {% set fc = cf.forecast_60d %}
+  <div class="card">
+    <h2>Monthly Cash-Flow Seasonality &amp; 60-Day Forecast</h2>
+    <div class="cards four mb-md">
+      <div class="card kpi">
+        <div class="lbl">Cash In ({{ ins_yr_lbl }})</div>
+        <div class="val text-green">${{ '%.2f'|format(cf.total_in) }}</div>
+        <div class="muted">Homestead + Iron Ledger POS</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Cash Out ({{ ins_yr_lbl }})</div>
+        <div class="val">${{ '%.2f'|format(cf.total_out) }}</div>
+        <div class="muted">Feed, processing &amp; farm receipts</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Period Net Cash</div>
+        <div class="val {{ 'text-green' if cf.net_cash >= 0 else 'text-red' }}">{{ '-$' if cf.net_cash < 0 else '$' }}{{ '%.2f'|format(cf.net_cash|abs) }}</div>
+        <div class="muted">{{ cf.months|length }} active month{{ '' if cf.months|length == 1 else 's' }}</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Next 60-Day Projected Outlay</div>
+        <div class="val">${{ '%.2f'|format(fc.projected_60d_total) }}</div>
+        <div class="muted">Batch plan ${{ '%.0f'|format(fc.scheduled_total) }} + Flock/Herd est ${{ '%.0f'|format(fc.recurring_60d_est) }}</div>
+      </div>
+    </div>
+
+    {% if cf.chart %}
+    <div class="insight-legend">
+      <span class="tag-chip"><svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="var(--green)"/></svg> Cash In</span>
+      <span class="tag-chip"><svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="var(--amberink)"/></svg> Cash Out</span>
+    </div>
+    <div class="insight-chart-wrap">
+      <svg class="insight-svg" viewBox="0 0 {{ cf.chart.width }} {{ cf.chart.height }}" role="img" aria-label="Monthly cash in versus cash out bar chart">
+        <line x1="56" y1="18" x2="604" y2="18" stroke="var(--line)" stroke-dasharray="3 3"/>
+        <line x1="56" y1="90" x2="604" y2="90" stroke="var(--line)" stroke-dasharray="3 3"/>
+        <line x1="56" y1="{{ cf.chart.base_y }}" x2="604" y2="{{ cf.chart.base_y }}" stroke="var(--line)"/>
+        <text x="50" y="22" text-anchor="end" class="insight-grid-label">${{ '%.0f'|format(cf.chart.y_max) }}</text>
+        <text x="50" y="94" text-anchor="end" class="insight-grid-label">${{ '%.0f'|format(cf.chart.y_mid) }}</text>
+        <text x="50" y="{{ cf.chart.base_y + 4 }}" text-anchor="end" class="insight-grid-label">$0</text>
+        {% for b in cf.chart.bars %}
+        <rect x="{{ b.in_x }}" y="{{ b.in_y }}" width="{{ b.bar_w }}" height="{{ b.in_h }}" rx="2" fill="var(--green)">
+          <title>{{ b.in_title }}</title>
+        </rect>
+        <rect x="{{ b.out_x }}" y="{{ b.out_y }}" width="{{ b.bar_w }}" height="{{ b.out_h }}" rx="2" fill="var(--amberink)">
+          <title>{{ b.out_title }}</title>
+        </rect>
+        {% if b.show_tick %}
+        <text x="{{ b.tick_x }}" y="182" text-anchor="middle" class="insight-grid-label">{{ b.label }}</text>
+        {% endif %}
+        {% endfor %}
+      </svg>
+    </div>
+    {% endif %}
+
+    {% if cf.months %}
+    <div class="resp-table mt-md">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Month</th><th class="text-right">Cash In</th><th class="text-right">Feed Out</th><th class="text-right">Proc / Other Out</th><th class="text-right">Total Out</th><th class="text-right">Net Cash</th><th class="text-right">Cumulative</th></tr>
+        </thead>
+        <tbody>
+          {% for m in cf.months %}
+          <tr>
+            <td><strong>{{ m.label }}</strong></td>
+            <td class="text-right text-green">${{ '%.2f'|format(m.cash_in) }}</td>
+            <td class="text-right">${{ '%.2f'|format(m.feed_out) }}</td>
+            <td class="text-right">${{ '%.2f'|format(m.proc_out + m.other_out) }}</td>
+            <td class="text-right"><strong>${{ '%.2f'|format(m.cash_out) }}</strong></td>
+            <td class="text-right {{ 'text-green' if m.net_cash >= 0 else 'text-red' }}"><strong>{{ '-$' if m.net_cash < 0 else '$' }}{{ '%.2f'|format(m.net_cash|abs) }}</strong></td>
+            <td class="text-right muted">{{ '-$' if m.cum_net < 0 else '$' }}{{ '%.2f'|format(m.cum_net|abs) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    </div>
+    <div class="resp-cards mt-md">
+      {% for m in cf.months %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <strong>{{ m.label }}</strong>
+          <strong class="{{ 'text-green' if m.net_cash >= 0 else 'text-red' }}">{{ '-$' if m.net_cash < 0 else '$' }}{{ '%.2f'|format(m.net_cash|abs) }}</strong>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Cash In / Out</small><b>${{ '%.2f'|format(m.cash_in) }} / ${{ '%.2f'|format(m.cash_out) }}</b></div>
+          <div class="m-card-kv"><small>Feed Out / Cumulative</small><b>${{ '%.2f'|format(m.feed_out) }} · {{ '-$' if m.cum_net < 0 else '$' }}{{ '%.2f'|format(m.cum_net|abs) }}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <h3 class="mt-md">Next 60 Days: Scheduled Batch Outlay ({{ fc.start_date }} → {{ fc.end_date }})</h3>
+    {% if fc.events %}
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Date</th><th>Batch</th><th>Category</th><th>Details</th><th class="text-right">Planned Cost</th></tr></thead>
+        <tbody>
+          {% for ev in fc.events %}
+          <tr>
+            <td>{{ ev['Date'] }}</td>
+            <td><strong>{{ ev['Batch'] }}</strong></td>
+            <td>{{ ev['Category'] }}</td>
+            <td class="muted">{{ ev['Details'] }}</td>
+            <td class="text-right"><strong>${{ '%.2f'|format(ev['Cost ($)']) }}</strong></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="muted mb-0">No scheduled batch acquisition, bulk feed transitions, or butcher dates fall inside the next 60 days. Recurring flock &amp; herd feed run-rate: ~${{ '%.2f'|format(fc.monthly_recurring_feed) }}/month.</p>
+    {% endif %}
+  </div>
+
+  <!-- Egg Feed Cost per Dozen by Month -->
+  <div class="card">
+    <h2>Egg Feed Cost per Dozen by Month</h2>
+    {% if insights.egg_cost_summary.total_eggs > 0 or insights.egg_cost_summary.total_feed_cost > 0 %}
+    <div class="toolbar mb-sm">
+      <span class="tag-chip">{{ insights.egg_cost_summary.total_eggs }} usable eggs ({{ '%.1f'|format(insights.egg_cost_summary.total_dozens) }} doz)</span>
+      <span class="tag-chip">Layer feed: ${{ '%.2f'|format(insights.egg_cost_summary.total_feed_cost) }}</span>
+      {% if insights.egg_cost_summary.avg_cost_per_dozen is not none %}
+      <span class="pill green">Avg: ${{ '%.2f'|format(insights.egg_cost_summary.avg_cost_per_dozen) }}/doz{% if insights.egg_cost_summary.tracked_month_count < insights.egg_cost_summary.months|length %} ({{ insights.egg_cost_summary.tracked_month_count }} tracked mo){% endif %}</span>
+      {% endif %}
+      {% if insights.egg_cost_summary.best_month %}
+      <span class="muted">Lowest: {{ insights.egg_cost_summary.best_month.label }} (${{ '%.2f'|format(insights.egg_cost_summary.best_month.cost_per_dozen) }}/doz)</span>
+      {% endif %}
+      {% if insights.egg_cost_summary.worst_month and insights.egg_cost_summary.worst_month != insights.egg_cost_summary.best_month %}
+      <span class="muted">Highest: {{ insights.egg_cost_summary.worst_month.label }} (${{ '%.2f'|format(insights.egg_cost_summary.worst_month.cost_per_dozen) }}/doz)</span>
+      {% endif %}
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Month</th><th class="text-right">Usable Eggs</th><th class="text-right">Dozens</th><th class="text-right">Layer Feed Spend</th><th class="text-right">Feed $/doz</th></tr>
+        </thead>
+        <tbody>
+          {% for m in insights.egg_cost_summary.months %}
+          <tr>
+            <td>{{ m.label }}</td>
+            <td class="text-right">{{ m.usable_eggs }}</td>
+            <td class="text-right">{{ '%.1f'|format(m.dozens) }}</td>
+            <td class="text-right">${{ '%.2f'|format(m.feed_cost) }}</td>
+            <td class="text-right">{% if m.cost_per_dozen is not none %}<strong>${{ '%.2f'|format(m.cost_per_dozen) }}</strong>{% else %}—{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="muted">Log daily eggs and layer feed purchases on the Laying Flock screen to track monthly feed cost per dozen.</p>
+    {% endif %}
+  </div>
+
+  <!-- Customer Retention & Pre-Order Demand Sizing -->
+  {% set cd = insights.customer_demand %}
+  <div class="card">
+    <h2>Customer Retention &amp; Pre-Order Demand Sizing</h2>
+    {% if cd.unique_buyers > 0 or cd.species_demand %}
+    <div class="cards three mb-md">
+      <div class="card kpi">
+        <div class="lbl">Unique Tracked Buyers ({{ ins_yr_lbl }})</div>
+        <div class="val">{{ cd.unique_buyers }}</div>
+        <div class="muted">${{ '%.2f'|format(cd.total_cust_spend) }} tracked direct orders</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Repeat Buyer Rate</div>
+        <div class="val">{{ '%.1f'|format(cd.repeat_rate_pct) }}%</div>
+        <div class="muted">{{ cd.repeat_buyers }} buyer{{ '' if cd.repeat_buyers == 1 else 's' }} ordered from ≥2 batches</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Avg Spend / Customer</div>
+        <div class="val">${{ '%.2f'|format(cd.avg_spend_per_buyer) }}</div>
+        <div class="muted">{% if cd.payment_mix %}{{ cd.payment_mix[0].label }} is #1 ({{ '%.0f'|format(cd.payment_mix[0].pct) }}%){% endif %}</div>
+      </div>
+    </div>
+
+    {% if cd.payment_mix %}
+    <div class="insight-mini-kpis">
+      {% for pm in cd.payment_mix %}
+      <span class="tag-chip"><b>{{ pm.label }}</b>: ${{ '%.2f'|format(pm.amount) }} ({{ '%.0f'|format(pm.pct) }}% · {{ pm.count }})</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if cd.species_demand %}
+    <h3 class="mt-md">Next-Season Headcount Sizing by Species</h3>
+    <p class="muted mb-sm">Combines sold + reserved demand, waitlist overflow, and historical survival rate to suggest next batch headcount.</p>
+    <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Species</th><th class="text-right">Sold</th><th class="text-right">Reserved</th><th class="text-right">Waitlist</th><th>Share Mix</th><th class="text-right">Hist. Survival</th><th class="text-right">Suggested Next Head</th></tr>
+        </thead>
+        <tbody>
+          {% for sd in cd.species_demand %}
+          <tr>
+            <td><strong>{{ sd.species }}</strong><div class="muted">{{ sd.batches_in_period }} batch{{ '' if sd.batches_in_period == 1 else 'es' }}</div></td>
+            <td class="text-right">{{ '%.1f'|format(sd.sold_equiv) }}</td>
+            <td class="text-right">{{ '%.1f'|format(sd.reserved_equiv) }}</td>
+            <td class="text-right">{% if sd.waitlist_equiv > 0 %}<span class="pill amber">+{{ '%.1f'|format(sd.waitlist_equiv) }} wait</span>{% else %}0{% endif %}</td>
+            <td>{% if sd.half_shares or sd.whole_shares %}{{ sd.half_shares }} half · {{ sd.whole_shares }} whole{% else %}Whole / Mixed{% endif %}</td>
+            <td class="text-right">{{ '%.0f'|format(sd.survival_pct) }}%</td>
+            <td class="text-right"><strong class="text-green">{{ sd.suggested_next_head }} head/batch</strong></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    </div>
+    <div class="resp-cards">
+      {% for sd in cd.species_demand %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div><strong>{{ sd.species }}</strong><div class="muted">{{ '%.0f'|format(sd.survival_pct) }}% survival · {{ sd.batches_in_period }} batch{{ '' if sd.batches_in_period == 1 else 'es' }}</div></div>
+          <strong class="text-green">{{ sd.suggested_next_head }} head/batch</strong>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Sold / Reserved</small><b>{{ '%.1f'|format(sd.sold_equiv) }} / {{ '%.1f'|format(sd.reserved_equiv) }}</b></div>
+          <div class="m-card-kv"><small>Waitlist / Shares</small><b>{{ '%.1f'|format(sd.waitlist_equiv) }} wait{% if sd.half_shares or sd.whole_shares %} · {{ sd.half_shares }}½ {{ sd.whole_shares }}w{% endif %}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if cd.top_customers %}
+    <h3 class="mt-md">Top Customers ({{ ins_yr_lbl }})</h3>
+    <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Customer</th><th class="text-right">Batches</th><th class="text-right">Units</th><th class="text-right">Weight</th><th>Preferred Pay</th><th class="text-right">Total Spend</th></tr></thead>
+        <tbody>
+          {% for tc in cd.top_customers %}
+          <tr>
+            <td><strong>{{ tc.name }}</strong>{% if tc.is_repeat %} <span class="pill green">Repeat ({{ tc.lifetime_batches }})</span>{% endif %}</td>
+            <td class="text-right">{{ tc.batches_count }}</td>
+            <td class="text-right">{{ '%.1f'|format(tc.order_units) }}</td>
+            <td class="text-right">{{ '%.1f'|format(tc.total_lbs) }} lb</td>
+            <td>{{ tc.primary_payment }}</td>
+            <td class="text-right"><strong>${{ '%.2f'|format(tc.total_spend) }}</strong></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    </div>
+    <div class="resp-cards">
+      {% for tc in cd.top_customers %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div><strong>{{ tc.name }}</strong>{% if tc.is_repeat %} <span class="pill green">Repeat ({{ tc.lifetime_batches }})</span>{% endif %}</div>
+          <strong>${{ '%.2f'|format(tc.total_spend) }}</strong>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Orders / Weight</small><b>{{ '%.1f'|format(tc.order_units) }} units · {{ '%.1f'|format(tc.total_lbs) }} lb</b></div>
+          <div class="m-card-kv"><small>Payment</small><b>{{ tc.primary_payment }}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% else %}
+    <p class="muted">Assign customers to harvests, live sales, or pre-orders to unlock retention &amp; headcount sizing.</p>
+    {% endif %}
+  </div>
+</div>

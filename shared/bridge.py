@@ -359,6 +359,36 @@ def get_ledger_sales_summary_by_year(
         }
 
 
+def get_ledger_monthly_sales(
+    merchant_id: int | None, year: int | None = None
+) -> dict[str, float]:
+    """Read-only completed Iron Ledger POS sales totals grouped by YYYY-MM."""
+    if not merchant_id:
+        return {}
+    params: list[object] = [int(merchant_id)]
+    year_clause = ""
+    if year is not None:
+        year_clause = " AND substr(occurred_at, 1, 4) = ?"
+        params.append(f"{int(year):04d}")
+    with get_connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT substr(occurred_at, 1, 7) AS ym,
+                   COALESCE(SUM(total_cents), 0) AS total_cents
+            FROM sales
+            WHERE merchant_id = ? AND status = 'completed'{year_clause}
+            GROUP BY substr(occurred_at, 1, 7)
+            """,
+            tuple(params),
+        ).fetchall()
+    out: dict[str, float] = {}
+    for r in rows:
+        ym = str(r["ym"] or "").strip()
+        if len(ym) == 7 and ym[4] == "-":
+            out[ym] = round(float(r["total_cents"] or 0.0) / 100.0, 2)
+    return out
+
+
 def list_homestead_paid_transactions(
     merchant_id: int | None,
     date_from: str | None = None,

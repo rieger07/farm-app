@@ -341,7 +341,7 @@
     <div class="toolbar">
       <label class="inline-form">
         <span class="muted">Year</span>
-        <select aria-label="Insights Year" onchange="window.location='/financials?tab=insights&year=' + encodeURIComponent(this.value)">
+        <select aria-label="Insights Year" onchange="changeInsightsYear(this.value)">
           {% for yr in tax_books.available_years %}
           <option value="{{ yr }}"{{ ' selected' if selected_year_str == (yr|string) }}>{{ yr }}</option>
           {% endfor %}
@@ -349,504 +349,24 @@
         </select>
       </label>
       {% if selected_year_str != 'all' %}
-      <a href="/financials?tab=insights&year=all" class="btn sm">View All Years</a>
+      <a id="ins-view-all-link" href="/financials?tab=insights&year=all&sub={{ active_insight_sub }}" class="btn sm">View All Years</a>
       {% endif %}
     </div>
   </div>
 
-  <!-- Headline KPIs -->
-  <div class="cards four mb-md">
-    <div class="card kpi">
-      <div class="lbl">Feed &amp; Hay Spend</div>
-      <div class="val">${{ '%.2f'|format(insights.feed_kpis.total_feed_spend) }}</div>
-      <div class="muted">{{ '%.0f'|format(insights.feed_kpis.total_feed_lbs) }} lb across {{ insights.feed_kpis.entry_count }} log{{ '' if insights.feed_kpis.entry_count == 1 else 's' }}</div>
-    </div>
-    <div class="card kpi">
-      <div class="lbl">Weighted Feed $/lb</div>
-      <div class="val">{% if insights.feed_kpis.avg_cost_per_lb is not none %}${{ '%.3f'|format(insights.feed_kpis.avg_cost_per_lb) }}/lb{% else %}—{% endif %}</div>
-      <div class="muted">
-        {% if insights.feed_kpis.avg_bag_equiv is not none %}
-        ${{ '%.2f'|format(insights.feed_kpis.avg_bag_equiv) }} per {{ insights.bag_weight }}-lb bag
-        {% else %}Add weight (lb) on feed receipts{% endif %}
-      </div>
-    </div>
-    <div class="card kpi">
-      <div class="lbl">Hay Spend &amp; Avg Bale</div>
-      <div class="val">${{ '%.2f'|format(insights.feed_kpis.hay_spend) }}</div>
-      <div class="muted">
-        {% if insights.feed_kpis.hay_avg_bale is not none %}
-        {{ '%.0f'|format(insights.feed_kpis.hay_bales) }} bales · ${{ '%.2f'|format(insights.feed_kpis.hay_avg_bale) }}/bale
-        {% else %}{{ '%.0f'|format(insights.feed_kpis.hay_bales) }} bales logged{% endif %}
-      </div>
-    </div>
-    <div class="card kpi">
-      <div class="lbl">Vendors / Egg Feed Cost</div>
-      <div class="val">{{ insights.feed_kpis.vendor_count }} <span class="muted">vendor{{ '' if insights.feed_kpis.vendor_count == 1 else 's' }}</span></div>
-      <div class="muted">
-        {% if insights.egg_cost_summary.avg_cost_per_dozen is not none %}
-        Eggs: ${{ '%.2f'|format(insights.egg_cost_summary.avg_cost_per_dozen) }}/doz avg
-        {% else %}Log vendor names on purchases{% endif %}
-      </div>
+  <div class="insight-sub-bar">
+    <div class="seg-group" id="insight-sub-tabs" role="tablist" aria-label="Insights sections">
+      <button type="button" class="seg-btn{{ ' on' if active_insight_sub == 'feed' }}" data-sub="feed" onclick="switchInsightSub('feed')">Feed &amp; Prices</button>
+      <button type="button" class="seg-btn{{ ' on' if active_insight_sub == 'batches' }}" data-sub="batches" onclick="switchInsightSub('batches')">Batches &amp; Pricing</button>
+      <button type="button" class="seg-btn{{ ' on' if active_insight_sub == 'herds' }}" data-sub="herds" onclick="switchInsightSub('herds')">Herds &amp; Fiber</button>
+      <button type="button" class="seg-btn{{ ' on' if active_insight_sub == 'cashflow' }}" data-sub="cashflow" onclick="switchInsightSub('cashflow')">Cash Flow &amp; Demand</button>
     </div>
   </div>
 
-  <!-- Preset Calibration Nudges -->
-  {% if insights.preset_calibrations %}
-  <div class="card">
-    <h2>Preset Bag Price Calibration</h2>
-    <p class="muted mb-sm">Your trailing 90-day weighted receipt cost differs by at least 5% from saved {{ insights.bag_weight }}-lb bag planning presets.</p>
-    <div class="insight-nudge-list">
-      {% for cal in insights.preset_calibrations %}
-      <div class="insight-nudge-row">
-        <div>
-          <strong>{{ cal.label }}</strong>
-          <span class="muted"> · Actual ${{ '%.2f'|format(cal.actual_bag_price) }}/bag vs. preset ${{ '%.2f'|format(cal.preset_bag_price) }}/bag</span>
-          <span class="{{ 'delta-up' if cal.delta_pct > 0 else 'delta-down' }}">({{ '%+.1f'|format(cal.delta_pct) }}%)</span>
-          <span class="muted"> · {{ cal.sample_count }} log{{ '' if cal.sample_count == 1 else 's' }}</span>
-        </div>
-        <form method="post" action="/financials/insights/sync-preset-price" class="inline-form">
-          <input type="hidden" name="kind" value="{{ cal.kind }}">
-          <input type="hidden" name="price" value="{{ '%.2f'|format(cal.actual_bag_price) }}">
-          <input type="hidden" name="year" value="{{ selected_year_str }}">
-          <button type="submit" class="btn sm primary">Update Preset to ${{ '%.2f'|format(cal.actual_bag_price) }}/bag</button>
-        </form>
-      </div>
-      {% endfor %}
-    </div>
-  </div>
-  {% endif %}
-
-  <!-- Price Outlier Alerts -->
-  {% if insights.price_outliers %}
-  <div class="card">
-    <h2>Price Outlier Alerts</h2>
-    <div class="notice warn mb-sm">Entries more than 40% above or below the category median $/lb — useful for catching typos (e.g. bags entered as lbs) or sudden supplier price swings.</div>
-    <div class="resp-table">
-    <div class="table-scroll">
-      <table>
-        <thead>
-          <tr><th>Date</th><th>Vendor</th><th>Type</th><th>Allocation</th><th class="text-right">Lbs</th><th class="text-right">Cost</th><th class="text-right">$/lb</th><th class="text-right">Median $/lb</th><th class="text-right">Variance</th></tr>
-        </thead>
-        <tbody>
-          {% for o in insights.price_outliers %}
-          <tr>
-            <td>{{ o.date }}</td>
-            <td>{{ o.vendor }}</td>
-            <td>{{ o.feed_group }}</td>
-            <td><a href="{{ o.source_url }}">{{ o.allocation }}</a></td>
-            <td class="text-right">{{ '%.1f'|format(o.weight_lbs) }}</td>
-            <td class="text-right">${{ '%.2f'|format(o.cost_total) }}</td>
-            <td class="text-right"><strong>${{ '%.3f'|format(o.cost_per_lb) }}</strong></td>
-            <td class="text-right">${{ '%.3f'|format(o.median_per_lb) }}</td>
-            <td class="text-right {{ 'delta-up' if o.pct_diff > 0 else 'delta-down' }}">{{ '%+.0f'|format(o.pct_diff) }}%</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    </div>
-    <div class="resp-cards">
-      {% for o in insights.price_outliers %}
-      <div class="m-card">
-        <div class="m-card-head">
-          <div>
-            <strong>{{ o.vendor }} · {{ o.feed_group }}</strong>
-            <div class="muted">{{ o.date }} · <a href="{{ o.source_url }}">{{ o.allocation }}</a></div>
-          </div>
-          <span class="{{ 'delta-up' if o.pct_diff > 0 else 'delta-down' }}">{{ '%+.0f'|format(o.pct_diff) }}%</span>
-        </div>
-        <div class="m-card-grid">
-          <div class="m-card-kv"><small>Weight / Cost</small><b>{{ '%.1f'|format(o.weight_lbs) }} lb · ${{ '%.2f'|format(o.cost_total) }}</b></div>
-          <div class="m-card-kv"><small>$/lb vs Median</small><b>${{ '%.3f'|format(o.cost_per_lb) }} (med ${{ '%.3f'|format(o.median_per_lb) }})</b></div>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
-  </div>
-  {% endif %}
-
-  <!-- Feed Trend Chart & Feed Type Breakdown -->
-    <div class="card">
-      <h2>Feed $/lb Over Time</h2>
-      {% if insights.feed_chart %}
-      <p class="muted mb-sm">Weighted monthly cost per pound across batch, layer, herd, and feed tax-book logs.</p>
-      <div class="insight-chart-wrap">
-        <svg class="insight-svg" viewBox="0 0 {{ insights.feed_chart.width }} {{ insights.feed_chart.height }}" role="img" aria-label="Monthly weighted feed cost per pound">
-          <line x1="54" y1="18" x2="578" y2="18" stroke="var(--line)" stroke-dasharray="3 3"/>
-          <line x1="54" y1="79" x2="578" y2="79" stroke="var(--line)" stroke-dasharray="3 3"/>
-          <line x1="54" y1="140" x2="578" y2="140" stroke="var(--line)"/>
-          <text x="48" y="22" text-anchor="end" class="insight-grid-label">${{ '%.2f'|format(insights.feed_chart.y_max) }}</text>
-          <text x="48" y="83" text-anchor="end" class="insight-grid-label">${{ '%.2f'|format(insights.feed_chart.y_mid) }}</text>
-          <text x="48" y="144" text-anchor="end" class="insight-grid-label">${{ '%.2f'|format(insights.feed_chart.y_min) }}</text>
-          <polyline fill="none" stroke="var(--green)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="{{ insights.feed_chart.points }}"/>
-          {% set dot_step = (insights.feed_chart.dots|length // 6) + 1 %}
-          {% for d in insights.feed_chart.dots %}
-          <circle cx="{{ d.x }}" cy="{{ d.y }}" r="4.5" fill="var(--green)" stroke="var(--card)" stroke-width="1.5">
-            <title>{{ d.label }}: {{ d.val_str }} ({{ d.bag_str }})</title>
-          </circle>
-          {% if insights.feed_chart.dots|length <= 8 or loop.first or loop.last or (loop.index0 % dot_step == 0) %}
-          <text x="{{ d.x }}" y="160" text-anchor="middle" class="insight-grid-label">{{ d.label }}</text>
-          {% endif %}
-          {% endfor %}
-        </svg>
-      </div>
-      {% elif insights.feed_monthly_series %}
-      <p class="muted mb-sm">Need at least 2 weighted months in {{ ins_yr_lbl }} to draw a trend line.</p>
-      {% else %}
-      <p class="muted">No weighted feed or hay purchases recorded for {{ ins_yr_lbl }} yet.</p>
-      {% endif %}
-
-      {% if insights.feed_monthly_series %}
-      <div class="resp-table mt-md">
-      <div class="table-scroll">
-        <table>
-          <thead>
-            <tr><th>Month</th><th class="text-right">Logs</th><th class="text-right">Lbs</th><th class="text-right">Spend</th><th class="text-right">Avg $/lb</th><th class="text-right">{{ insights.bag_weight }}-lb Eq.</th><th class="text-right">Hay $/bale</th></tr>
-          </thead>
-          <tbody>
-            {% for m in insights.feed_monthly_series %}
-            <tr>
-              <td>{{ m.label }}</td>
-              <td class="text-right">{{ m.count }}</td>
-              <td class="text-right">{{ '%.0f'|format(m.total_lbs) }}</td>
-              <td class="text-right">${{ '%.2f'|format(m.total_spend) }}</td>
-              <td class="text-right">{% if m.avg_per_lb is not none %}${{ '%.3f'|format(m.avg_per_lb) }}{% else %}—{% endif %}</td>
-              <td class="text-right">{% if m.avg_bag_equiv is not none %}${{ '%.2f'|format(m.avg_bag_equiv) }}{% else %}—{% endif %}</td>
-              <td class="text-right">{% if m.hay_avg_bale is not none %}${{ '%.2f'|format(m.hay_avg_bale) }}{% else %}—{% endif %}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      </div>
-      <div class="resp-cards mt-md">
-        {% for m in insights.feed_monthly_series %}
-        <div class="m-card">
-          <div class="m-card-head">
-            <strong>{{ m.label }}</strong>
-            <strong>${{ '%.2f'|format(m.total_spend) }}</strong>
-          </div>
-          <div class="m-card-grid">
-            <div class="m-card-kv"><small>Logs / Lbs</small><b>{{ m.count }} · {{ '%.0f'|format(m.total_lbs) }} lb</b></div>
-            <div class="m-card-kv"><small>Avg $/lb · {{ insights.bag_weight }}-lb Eq.</small><b>{% if m.avg_per_lb is not none %}${{ '%.3f'|format(m.avg_per_lb) }}{% else %}—{% endif %} · {% if m.avg_bag_equiv is not none %}${{ '%.2f'|format(m.avg_bag_equiv) }}{% else %}—{% endif %}</b></div>
-            {% if m.hay_avg_bale is not none %}
-            <div class="m-card-kv"><small>Hay $/bale</small><b>${{ '%.2f'|format(m.hay_avg_bale) }}</b></div>
-            {% endif %}
-          </div>
-        </div>
-        {% endfor %}
-      </div>
-      {% endif %}
-    </div>
-
-    <div class="card">
-      <h2>Feed Unit Cost by Type</h2>
-      {% if insights.feed_by_type %}
-      <p class="muted mb-sm">Weighted unit cost across Starter, Grower, Layer, Scratch, Pasture/Herd Feed, and Hay.</p>
-      <div class="resp-table">
-      <div class="table-scroll">
-        <table>
-          <thead>
-            <tr><th>Type</th><th class="text-right">Logs</th><th class="text-right">Lbs</th><th class="text-right">Spend</th><th class="text-right">Avg $/lb</th><th class="text-right">Bag / Bale</th><th class="text-right">Trend (1st→Last)</th></tr>
-          </thead>
-          <tbody>
-            {% for ft in insights.feed_by_type %}
-            <tr>
-              <td><strong>{{ ft.group }}</strong></td>
-              <td class="text-right">{{ ft.count }}</td>
-              <td class="text-right">{{ '%.0f'|format(ft.total_lbs) }}</td>
-              <td class="text-right">${{ '%.2f'|format(ft.total_spend) }}</td>
-              <td class="text-right">{% if ft.avg_per_lb is not none %}${{ '%.3f'|format(ft.avg_per_lb) }}{% else %}—{% endif %}</td>
-              <td class="text-right">
-                {% if ft.avg_bag_equiv is not none %}${{ '%.2f'|format(ft.avg_bag_equiv) }}/bag{% endif %}
-                {% if ft.avg_per_bale is not none %}{% if ft.avg_bag_equiv is not none %} · {% endif %}${{ '%.2f'|format(ft.avg_per_bale) }}/bale{% endif %}
-                {% if ft.avg_bag_equiv is none and ft.avg_per_bale is none %}—{% endif %}
-              </td>
-              <td class="text-right">
-                {% if ft.delta_pct is not none %}
-                <span class="{{ 'delta-up' if ft.delta_pct > 0 else 'delta-down' }}">{{ '%+.1f'|format(ft.delta_pct) }}%</span>
-                {% else %}—{% endif %}
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      </div>
-      <div class="resp-cards">
-        {% for ft in insights.feed_by_type %}
-        <div class="m-card">
-          <div class="m-card-head">
-            <div>
-              <strong>{{ ft.group }}</strong>
-              <div class="muted">{{ ft.count }} log{{ '' if ft.count == 1 else 's' }} · {{ '%.0f'|format(ft.total_lbs) }} lb</div>
-            </div>
-            <div class="text-right">
-              <strong>${{ '%.2f'|format(ft.total_spend) }}</strong>
-              {% if ft.delta_pct is not none %}<div class="{{ 'delta-up' if ft.delta_pct > 0 else 'delta-down' }}">{{ '%+.1f'|format(ft.delta_pct) }}%</div>{% endif %}
-            </div>
-          </div>
-          <div class="m-card-grid">
-            <div class="m-card-kv"><small>Avg $/lb</small><b>{% if ft.avg_per_lb is not none %}${{ '%.3f'|format(ft.avg_per_lb) }}{% else %}—{% endif %}</b></div>
-            <div class="m-card-kv"><small>Bag / Bale</small><b>{% if ft.avg_bag_equiv is not none %}${{ '%.2f'|format(ft.avg_bag_equiv) }}/bag{% endif %}{% if ft.avg_per_bale is not none %}{% if ft.avg_bag_equiv is not none %} · {% endif %}${{ '%.2f'|format(ft.avg_per_bale) }}/bale{% endif %}{% if ft.avg_bag_equiv is none and ft.avg_per_bale is none %}—{% endif %}</b></div>
-          </div>
-        </div>
-        {% endfor %}
-      </div>
-      {% else %}
-      <p class="muted">No feed type breakdown available yet for {{ ins_yr_lbl }}.</p>
-      {% endif %}
-    </div>
-
-  <!-- Vendor Price Comparison -->
-  <div class="card">
-    <h2>Vendor Price Comparison</h2>
-    {% if insights.vendor_comparison %}
-    <p class="muted mb-sm">Compares weighted grain $/lb and per-bale hay cost across suppliers. Add the supplier name when logging feed to track who gives the best unit price.</p>
-    <div class="resp-table">
-    <div class="table-scroll">
-      <table>
-        <thead>
-          <tr><th>Vendor</th><th>Feed Types</th><th class="text-right">Logs</th><th class="text-right">Total Lbs</th><th class="text-right">Total Spend</th><th class="text-right">Grain $/lb</th><th class="text-right">{{ insights.bag_weight }}-lb Bag Eq.</th><th class="text-right">Overall $/lb</th><th class="text-right">Hay $/bale</th></tr>
-        </thead>
-        <tbody>
-          {% for v in insights.vendor_comparison %}
-          <tr>
-            <td>
-              <strong>{{ v.vendor }}</strong>
-              {% if v.cheapest_grain %}<span class="pill green">Cheapest Grain $/lb</span>{% endif %}
-            </td>
-            <td class="muted">{{ v.feed_types or '—' }}</td>
-            <td class="text-right">{{ v.count }}</td>
-            <td class="text-right">{{ '%.0f'|format(v.total_lbs) }}</td>
-            <td class="text-right">${{ '%.2f'|format(v.total_spend) }}</td>
-            <td class="text-right">{% if v.grain_avg_per_lb is not none %}<strong>${{ '%.3f'|format(v.grain_avg_per_lb) }}</strong>{% else %}—{% endif %}</td>
-            <td class="text-right">{% if v.avg_bag_equiv is not none %}${{ '%.2f'|format(v.avg_bag_equiv) }}{% else %}—{% endif %}</td>
-            <td class="text-right">{% if v.avg_per_lb is not none %}${{ '%.3f'|format(v.avg_per_lb) }}{% else %}—{% endif %}</td>
-            <td class="text-right">{% if v.hay_avg_bale is not none %}${{ '%.2f'|format(v.hay_avg_bale) }}{% else %}—{% endif %}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    </div>
-    <div class="resp-cards">
-      {% for v in insights.vendor_comparison %}
-      <div class="m-card">
-        <div class="m-card-head">
-          <div>
-            <strong>{{ v.vendor }}</strong>
-            {% if v.cheapest_grain %} <span class="pill green">Cheapest Grain $/lb</span>{% endif %}
-            <div class="muted">{{ v.feed_types or '—' }} · {{ v.count }} log{{ '' if v.count == 1 else 's' }}</div>
-          </div>
-          <strong>${{ '%.2f'|format(v.total_spend) }}</strong>
-        </div>
-        <div class="m-card-grid">
-          <div class="m-card-kv"><small>Grain $/lb ({{ insights.bag_weight }}-lb eq)</small><b>{% if v.grain_avg_per_lb is not none %}${{ '%.3f'|format(v.grain_avg_per_lb) }}{% else %}—{% endif %}{% if v.avg_bag_equiv is not none %} · ${{ '%.2f'|format(v.avg_bag_equiv) }}{% endif %}</b></div>
-          <div class="m-card-kv"><small>Total Lbs / Hay $/bale</small><b>{{ '%.0f'|format(v.total_lbs) }} lb{% if v.hay_avg_bale is not none %} · ${{ '%.2f'|format(v.hay_avg_bale) }}/bale{% endif %}</b></div>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
-    {% else %}
-    <p class="muted">No feed receipts logged yet for {{ ins_yr_lbl }}.</p>
-    {% endif %}
-  </div>
-
-  <!-- Enterprise Spend & Cash P&L Scorecard -->
-  <div class="card">
-    <h2>Enterprise Spend &amp; Cash P&amp;L Scorecard</h2>
-    {% if insights.enterprises %}
-    <p class="muted mb-sm">Direct feed, batch receipts, flock/herd expenses, and cash/POS revenue across farm enterprises ({{ ins_yr_lbl }}).</p>
-    <div class="resp-table">
-    <div class="table-scroll">
-      <table>
-        <thead>
-          <tr><th>Enterprise</th><th class="text-right">Feed Spend</th><th class="text-right">Other Direct Spend</th><th class="text-right">Total Cash Out</th><th class="text-right">Revenue</th><th class="text-right">Net Cash</th><th class="text-right">Feed Share</th></tr>
-        </thead>
-        <tbody>
-          {% for ent in insights.enterprises %}
-          <tr>
-            <td>
-              <a href="{{ ent.source_url }}"><strong>{{ ent.name }}</strong></a>
-              <div class="muted">{{ ent.subtitle }}</div>
-            </td>
-            <td class="text-right">${{ '%.2f'|format(ent.feed_spend) }}</td>
-            <td class="text-right">${{ '%.2f'|format(ent.other_spend) }}</td>
-            <td class="text-right"><strong>${{ '%.2f'|format(ent.total_spend) }}</strong></td>
-            <td class="text-right">
-              {% if ent.revenue is not none %}<div>${{ '%.2f'|format(ent.revenue) }}</div>{% else %}<div class="muted">—</div>{% endif %}
-              {% if ent.revenue_note %}<div class="muted">{{ ent.revenue_note }}</div>{% endif %}
-            </td>
-            <td class="text-right">
-              {% if ent.net is not none %}<strong class="{{ 'text-green' if ent.net >= 0 else 'text-red' }}">{{ '-$' if ent.net < 0 else '$' }}{{ '%.2f'|format(ent.net|abs) }}</strong>{% else %}<span class="muted">—</span>{% endif %}
-            </td>
-            <td class="text-right">{% if ent.feed_share_pct is not none %}{{ '%.0f'|format(ent.feed_share_pct) }}%{% else %}—{% endif %}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    </div>
-    <div class="resp-cards">
-      {% for ent in insights.enterprises %}
-      <div class="m-card">
-        <div class="m-card-head">
-          <div>
-            <a href="{{ ent.source_url }}"><strong>{{ ent.name }}</strong></a>
-            <div class="muted">{{ ent.subtitle }}</div>
-          </div>
-          <div class="text-right">
-            {% if ent.net is not none %}<strong class="{{ 'text-green' if ent.net >= 0 else 'text-red' }}">{{ '-$' if ent.net < 0 else '$' }}{{ '%.2f'|format(ent.net|abs) }}</strong>{% else %}<span class="muted">—</span>{% endif %}
-            <div class="muted">{{ '%.0f'|format(ent.feed_share_pct) if ent.feed_share_pct is not none else 0 }}% feed</div>
-          </div>
-        </div>
-        <div class="m-card-grid">
-          <div class="m-card-kv"><small>Cash Out (Feed / Other)</small><b>${{ '%.2f'|format(ent.total_spend) }} (${{ '%.0f'|format(ent.feed_spend) }} / ${{ '%.0f'|format(ent.other_spend) }})</b></div>
-          <div class="m-card-kv"><small>Revenue</small><b>{% if ent.revenue is not none %}${{ '%.2f'|format(ent.revenue) }}{% else %}—{% endif %}{% if ent.revenue_note %} · {{ ent.revenue_note }}{% endif %}</b></div>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
-    {% if insights.untagged_general_spend > 0 %}
-    <p class="muted mt-sm mb-0">General unallocated farm expenses ({{ ins_yr_lbl }}): <strong>${{ '%.2f'|format(insights.untagged_general_spend) }}</strong> (receipts not linked to a specific batch, flock, or herd).</p>
-    {% endif %}
-    {% else %}
-    <p class="muted">No enterprise activity recorded for {{ ins_yr_lbl }} yet.</p>
-    {% endif %}
-  </div>
-
-  <!-- Egg Feed Cost per Dozen by Month -->
-  <div class="card">
-    <h2>Egg Feed Cost per Dozen by Month</h2>
-    {% if insights.egg_cost_summary.total_eggs > 0 or insights.egg_cost_summary.total_feed_cost > 0 %}
-    <div class="toolbar mb-sm">
-      <span class="tag-chip">{{ insights.egg_cost_summary.total_eggs }} usable eggs ({{ '%.1f'|format(insights.egg_cost_summary.total_dozens) }} doz)</span>
-      <span class="tag-chip">Layer feed: ${{ '%.2f'|format(insights.egg_cost_summary.total_feed_cost) }}</span>
-      {% if insights.egg_cost_summary.avg_cost_per_dozen is not none %}
-      <span class="pill green">Avg: ${{ '%.2f'|format(insights.egg_cost_summary.avg_cost_per_dozen) }}/doz{% if insights.egg_cost_summary.tracked_month_count < insights.egg_cost_summary.months|length %} ({{ insights.egg_cost_summary.tracked_month_count }} tracked mo){% endif %}</span>
-      {% endif %}
-      {% if insights.egg_cost_summary.best_month %}
-      <span class="muted">Lowest: {{ insights.egg_cost_summary.best_month.label }} (${{ '%.2f'|format(insights.egg_cost_summary.best_month.cost_per_dozen) }}/doz)</span>
-      {% endif %}
-      {% if insights.egg_cost_summary.worst_month and insights.egg_cost_summary.worst_month != insights.egg_cost_summary.best_month %}
-      <span class="muted">Highest: {{ insights.egg_cost_summary.worst_month.label }} (${{ '%.2f'|format(insights.egg_cost_summary.worst_month.cost_per_dozen) }}/doz)</span>
-      {% endif %}
-    </div>
-    <div class="table-scroll">
-      <table>
-        <thead>
-          <tr><th>Month</th><th class="text-right">Usable Eggs</th><th class="text-right">Dozens</th><th class="text-right">Layer Feed Spend</th><th class="text-right">Feed $/doz</th></tr>
-        </thead>
-        <tbody>
-          {% for m in insights.egg_cost_summary.months %}
-          <tr>
-            <td>{{ m.label }}</td>
-            <td class="text-right">{{ m.usable_eggs }}</td>
-            <td class="text-right">{{ '%.1f'|format(m.dozens) }}</td>
-            <td class="text-right">${{ '%.2f'|format(m.feed_cost) }}</td>
-            <td class="text-right">{% if m.cost_per_dozen is not none %}<strong>${{ '%.2f'|format(m.cost_per_dozen) }}</strong>{% else %}—{% endif %}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else %}
-    <p class="muted">Log daily eggs and layer feed purchases on the Laying Flock screen to track monthly feed cost per dozen.</p>
-    {% endif %}
-  </div>
-
-  <!-- Batch-to-Batch Actuals & FCR Benchmarks -->
-  <div class="card">
-    <h2>Batch-to-Batch Actuals &amp; FCR Benchmarks</h2>
-    {% if insights.batch_benchmarks %}
-    <p class="muted mb-sm">Compares survival, logged feed (including batch-linked feed receipts), actual feed conversion ratio (FCR), dressed yield, and unit meat cost across batches.</p>
-    <div class="resp-table">
-    <div class="table-scroll">
-      <table>
-        <thead>
-          <tr><th>Batch</th><th class="text-right">Survival</th><th class="text-right">Feed Actual vs Plan</th><th class="text-right">Actual FCR</th><th class="text-right">Yield / hd</th><th class="text-right">Cost / lb</th><th class="text-right">Net Cash / Freezer</th></tr>
-        </thead>
-        <tbody>
-          {% for bb in insights.batch_benchmarks %}
-          <tr>
-            <td>
-              <a href="/batches/{{ bb.id }}"><strong>{{ bb.name }}</strong></a>
-              <div class="muted">{{ bb.species_display }}{% if bb.start_date %} · {{ bb.start_date }}{% endif %}</div>
-            </td>
-            <td class="text-right">
-              <div><strong>{{ '%.0f'|format(bb.survival_pct) }}%</strong></div>
-              <div class="muted">{{ bb.surviving_quantity }}/{{ bb.initial_quantity }} hd{% if bb.live_sold_head %} · {{ bb.live_sold_head }} live{% endif %}</div>
-            </td>
-            <td class="text-right">
-              {% if bb.actual_feed_cost is not none %}
-              <div><strong>${{ '%.2f'|format(bb.actual_feed_cost) }}</strong> ({{ '%.0f'|format(bb.logged_feed_lbs) }} lb)</div>
-              <div class="muted">
-                Plan ${{ '%.2f'|format(bb.planned_feed_cost) }}
-                {% if bb.feed_variance_pct is not none %}
-                <span class="{{ 'delta-up' if bb.feed_variance_pct > 0 else 'delta-down' }}">({{ '%+.1f'|format(bb.feed_variance_pct) }}%)</span>
-                {% endif %}
-              </div>
-              {% else %}
-              <div>Plan ${{ '%.2f'|format(bb.planned_feed_cost) }}</div>
-              <div class="muted">{{ '%.0f'|format(bb.planned_feed_lbs) }} lb est.</div>
-              {% endif %}
-            </td>
-            <td class="text-right">
-              {% if bb.actual_fcr is not none %}
-              <strong>{{ '%.2f'|format(bb.actual_fcr) }}</strong>
-              {% else %}—{% endif %}
-            </td>
-            <td class="text-right">
-              {% if bb.harvested_head > 0 %}
-              <div><strong>{{ '%.1f'|format(bb.actual_avg_yield) }} lb</strong></div>
-              <div class="muted">Plan {{ '%.1f'|format(bb.expected_yield) }} lb</div>
-              {% else %}
-              <div class="muted">Plan {{ '%.1f'|format(bb.expected_yield) }} lb</div>
-              {% endif %}
-            </td>
-            <td class="text-right">
-              <div><strong>${{ '%.2f'|format(bb.reconciled_cost_per_lb) }}</strong></div>
-              <div class="muted">Plan ${{ '%.2f'|format(bb.planned_cost_per_lb) }}</div>
-            </td>
-            <td class="text-right">
-              <div class="{{ 'text-green' if bb.actual_cash_profit >= 0 else 'text-red' }}"><strong>{{ '-$' if bb.actual_cash_profit < 0 else '$' }}{{ '%.2f'|format(bb.actual_cash_profit|abs) }}</strong></div>
-              {% if bb.effective_freezer_cost_per_lb is not none %}
-              <div class="muted">${{ '%.2f'|format(bb.effective_freezer_cost_per_lb) }}/lb freezer</div>
-              {% endif %}
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    </div>
-    <div class="resp-cards">
-      {% for bb in insights.batch_benchmarks %}
-      <div class="m-card">
-        <div class="m-card-head">
-          <div>
-            <a href="/batches/{{ bb.id }}"><strong>{{ bb.name }}</strong></a>
-            <div class="muted">{{ bb.species_display }}{% if bb.start_date %} · {{ bb.start_date }}{% endif %}</div>
-          </div>
-          <div class="text-right">
-            <div class="{{ 'text-green' if bb.actual_cash_profit >= 0 else 'text-red' }}"><strong>{{ '-$' if bb.actual_cash_profit < 0 else '$' }}{{ '%.2f'|format(bb.actual_cash_profit|abs) }}</strong></div>
-            {% if bb.effective_freezer_cost_per_lb is not none %}<div class="muted">${{ '%.2f'|format(bb.effective_freezer_cost_per_lb) }}/lb frz</div>{% endif %}
-          </div>
-        </div>
-        <div class="m-card-grid">
-          <div class="m-card-kv"><small>Survival</small><b>{{ '%.0f'|format(bb.survival_pct) }}% ({{ bb.surviving_quantity }}/{{ bb.initial_quantity }} hd{% if bb.live_sold_head %} · {{ bb.live_sold_head }} live{% endif %})</b></div>
-          <div class="m-card-kv"><small>Feed (Actual vs Plan)</small><b>{% if bb.actual_feed_cost is not none %}${{ '%.2f'|format(bb.actual_feed_cost) }} vs ${{ '%.0f'|format(bb.planned_feed_cost) }}{% else %}${{ '%.2f'|format(bb.planned_feed_cost) }} plan{% endif %}</b></div>
-          <div class="m-card-kv"><small>FCR / Yield</small><b>{{ '%.2f'|format(bb.actual_fcr) if bb.actual_fcr is not none else '—' }} · {{ '%.1f'|format(bb.actual_avg_yield) if bb.harvested_head > 0 else '%.1f'|format(bb.expected_yield) }} lb/hd</b></div>
-          <div class="m-card-kv"><small>Cost / lb</small><b>${{ '%.2f'|format(bb.reconciled_cost_per_lb) }} (plan ${{ '%.2f'|format(bb.planned_cost_per_lb) }})</b></div>
-        </div>
-      </div>
-      {% endfor %}
-    </div>
-    {% else %}
-    <p class="muted">No batches in {{ ins_yr_lbl }} yet.</p>
-    {% endif %}
-  </div>
+  {% include "insights/_feed_prices.html" %}
+  {% include "insights/_batches_pricing.html" %}
+  {% include "insights/_herds_fiber.html" %}
+  {% include "insights/_cashflow_demand.html" %}
 </section>
 
 <!-- ==================== MODAL 1: UNIFIED / SPLIT RECEIPT LOGGER ==================== -->
@@ -980,6 +500,7 @@ const FIN_PRESET = {
 
 let finSrcFilter = 'all';
 let finMissingOnly = false;
+let currentInsightSub = {{ active_insight_sub|tojson }};
 let lineSeq = 0;
 let preparedReceiptFile = null;
 
@@ -994,8 +515,95 @@ function switchFinTab(tab) {
   try {
     const url = new URL(window.location.href);
     url.searchParams.set('tab', tab);
+    if (tab === 'insights') {
+      url.searchParams.set('sub', currentInsightSub);
+    } else {
+      url.searchParams.delete('sub');
+    }
     history.replaceState(null, '', url.toString());
   } catch (_) {}
+}
+
+function switchInsightSub(sub) {
+  const valid = ['feed', 'batches', 'herds', 'cashflow'].includes(sub) ? sub : 'feed';
+  currentInsightSub = valid;
+  document.querySelectorAll('#insight-sub-tabs .seg-btn[data-sub]').forEach(btn => {
+    btn.classList.toggle('on', btn.dataset.sub === valid);
+  });
+  ['feed', 'batches', 'herds', 'cashflow'].forEach(name => {
+    const pane = document.getElementById('ins-sub-' + name);
+    if (pane) pane.hidden = (name !== valid);
+  });
+  const viewAllLink = document.getElementById('ins-view-all-link');
+  if (viewAllLink) {
+    viewAllLink.href = '/financials?tab=insights&year=all&sub=' + encodeURIComponent(valid);
+  }
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', 'insights');
+    url.searchParams.set('sub', valid);
+    history.replaceState(null, '', url.toString());
+  } catch (_) {}
+}
+
+function changeInsightsYear(yr) {
+  window.location = '/financials?tab=insights&year=' + encodeURIComponent(yr) + '&sub=' + encodeURIComponent(currentInsightSub || 'feed');
+}
+
+function setFeedScope(scope) {
+  const sc = (scope === 'broad') ? 'broad' : 'species';
+  document.querySelectorAll('#feed-scope-toggle .seg-btn[data-scope]').forEach(btn => {
+    btn.classList.toggle('on', btn.dataset.scope === sc);
+  });
+  document.querySelectorAll('.feed-scope-pane').forEach(pane => {
+    pane.hidden = (pane.dataset.scope !== sc);
+  });
+}
+
+function selectFeedSeries(scope, seriesKey, btn) {
+  const btns = document.querySelectorAll('.ft-series-btn[data-scope="' + scope + '"]');
+  btns.forEach(b => {
+    const isMatch = btn ? (b === btn) : (b.dataset.series === seriesKey);
+    b.classList.toggle('on', isMatch);
+  });
+  document.querySelectorAll('.ft-series-pane[data-scope="' + scope + '"]').forEach(pane => {
+    pane.hidden = (pane.dataset.series !== seriesKey);
+  });
+}
+
+function updateCustomMarginPrices() {
+  const slider = document.getElementById('pm-slider');
+  if (!slider) return;
+  const pct = Math.max(10, Math.min(60, Number(slider.value) || 35));
+  const pctLbl = document.getElementById('pm-slider-pct');
+  if (pctLbl) pctLbl.textContent = String(pct);
+  document.querySelectorAll('.pm-custom-hdr').forEach(el => {
+    el.textContent = pct + '%';
+  });
+  const denom = 1.0 - (pct / 100.0);
+  document.querySelectorAll('.pm-target-val').forEach(el => {
+    const be = parseFloat(el.dataset.be || '0') || 0;
+    const unit = el.dataset.unit || '/lb';
+    if (be > 0 && denom > 0) {
+      el.textContent = '$' + (be / denom).toFixed(2) + unit;
+    }
+  });
+}
+
+function setMarginSlider(val) {
+  const slider = document.getElementById('pm-slider');
+  if (!slider) return;
+  slider.value = String(val);
+  updateCustomMarginPrices();
+}
+
+function switchMillBenchTab(grp, btn) {
+  document.querySelectorAll('#mill-bench-tabs .seg-btn').forEach(b => {
+    b.classList.toggle('on', b === btn);
+  });
+  document.querySelectorAll('.mb-bench-pane').forEach(p => {
+    p.hidden = (p.id !== ('mb-pane-' + grp));
+  });
 }
 
 function setSourceFilter(src, btn) {

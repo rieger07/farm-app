@@ -62,6 +62,7 @@ BATCH_CSV_HEADERS = [
     "meat_sale_revenue",
     "freezer_lbs",
     "payment_method",
+    "historic_incomplete",
     "notes",
 ]
 
@@ -128,6 +129,13 @@ def _parse_int(raw: object, default: int = 0) -> int:
     if not s:
         return default
     return int(round(float(s)))
+
+
+def _parse_bool_flag(raw: object) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    s = str(raw or "").strip().lower()
+    return s in ("1", "true", "yes", "on", "y")
 
 
 def _csv_escape(val: object) -> str:
@@ -223,8 +231,8 @@ def generate_batch_csv_template() -> str:
     w = csv.writer(buf)
     w.writerow(BATCH_CSV_HEADERS)
     sample_rows = [
-        ["Fall Broilers 2025", "cornish cross", "2025-08-10", "30", "3.50", "whole", "2025-10-08", "28", "126.0", "140.00", "450", "198.00", "2", "0", "", "0", "2025-10-12", "550.00", "26.0", "cash", "Historical broiler cohort"],
-        ["Kune Winter Litter 2025", "kunekune pigs", "2025-07-01", "7", "50.00", "shares", "2026-01-10", "4", "420.0", "0.00", "2100", "940.00", "1", "2", "2025-09-15", "450.00", "2026-01-22", "1890.00", "80.0", "venmo", "4 butchered + 2 sold as pets"],
+        ["Fall Broilers 2025", "cornish cross", "2025-08-10", "30", "3.50", "whole", "2025-10-08", "28", "126.0", "140.00", "450", "198.00", "2", "0", "", "0", "2025-10-12", "550.00", "26.0", "cash", "0", "Historical broiler cohort"],
+        ["Kune Winter Litter 2025", "kunekune pigs", "2025-07-01", "7", "50.00", "shares", "2026-01-10", "4", "420.0", "0.00", "2100", "940.00", "1", "2", "2025-09-15", "450.00", "2026-01-22", "1890.00", "80.0", "venmo", "0", "4 butchered + 2 sold as pets"],
     ]
     for row in sample_rows:
         w.writerow([_csv_escape(x) for x in row])
@@ -525,6 +533,7 @@ def parse_batch_csv(raw_bytes: bytes, *, species_catalog: dict) -> dict:
                 "meat_sale_revenue": round(meat_sale_rev, 2),
                 "freezer_lbs": round(freezer_lbs, 2),
                 "payment_method": pm,
+                "historic_incomplete": _parse_bool_flag(row.get("historic_incomplete")),
                 "notes": row.get("notes", ""),
                 "errors": errs,
                 "is_valid": len(errs) == 0,
@@ -587,6 +596,7 @@ def create_historical_batch_record(user_id: int, row: dict) -> int:
             "lifecycle_type": lifecycle,
             "sale_unit": sale_unit,
             "active": False,
+            "historic_incomplete": _parse_bool_flag(row.get("historic_incomplete")),
             "notes": str(row.get("notes") or "").strip(),
         },
         user_id=uid,

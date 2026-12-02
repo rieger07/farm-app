@@ -1,0 +1,378 @@
+<div id="ins-sub-batches"{{ ' hidden' if active_insight_sub != 'batches' }}>
+  <!-- Dynamic Target-Margin Price Recommender -->
+  <div class="card">
+    <h2>Dynamic Target-Margin Price Recommender</h2>
+    <p class="muted mb-sm">Blends trailing actual feed $/lb, completed batch survival %, actual dressed yields, and processing fees (incomplete historic batches excluded automatically).</p>
+    <div class="margin-slider-bar">
+      <label for="pm-slider"><strong>Target Net Margin: <span id="pm-slider-pct">35</span>%</strong></label>
+      <input type="range" id="pm-slider" min="10" max="60" step="1" value="35" oninput="updateCustomMarginPrices()">
+      <div class="seg-group" aria-label="Quick margin presets">
+        <button type="button" class="seg-btn" onclick="setMarginSlider(20)">20%</button>
+        <button type="button" class="seg-btn" onclick="setMarginSlider(35)">35%</button>
+        <button type="button" class="seg-btn" onclick="setMarginSlider(50)">50%</button>
+      </div>
+    </div>
+
+    {% if insights.price_recommender.species_rows %}
+    <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Species</th><th>Data Basis</th><th class="text-right">Survival</th><th class="text-right">Yield / hd</th><th class="text-right">Break-Even</th><th class="text-right">Target @ <span class="pm-custom-hdr">35%</span></th><th class="text-right">20% / 35% / 50%</th><th class="text-right">Current Preset</th></tr>
+        </thead>
+        <tbody>
+          {% for r in insights.price_recommender.species_rows %}
+          <tr>
+            <td>
+              <strong>{{ r.species_display }}</strong>
+              {% if r.excluded_incomplete %}
+              <div class="muted">{{ r.excluded_incomplete }} incomplete batch{{ '' if r.excluded_incomplete == 1 else 'es' }} excluded</div>
+              {% endif %}
+            </td>
+            <td>
+              <span class="pill {{ 'green' if r.basis == 'Actual' else ('amber' if r.basis == 'Blended' else 'gray') }}">{{ r.basis }}</span>
+              {% if r.batch_count %}<div class="muted">{{ r.batch_count }} batch{{ '' if r.batch_count == 1 else 'es' }}</div>{% endif %}
+            </td>
+            <td class="text-right">{{ '%.0f'|format(r.survival_pct) }}%</td>
+            <td class="text-right">{{ '%.1f'|format(r.avg_yield_lbs) }} lb</td>
+            <td class="text-right"><strong>${{ '%.2f'|format(r.breakeven_per_lb) }}/lb</strong><div class="muted">${{ '%.2f'|format(r.cost_per_head) }}/hd</div></td>
+            <td class="text-right"><strong class="pm-target-val text-green" data-be="{{ r.breakeven_per_lb }}" data-unit="/lb">${{ '%.2f'|format(r.price_at_35) }}/lb</strong></td>
+            <td class="text-right muted">${{ '%.2f'|format(r.price_at_20) }} / ${{ '%.2f'|format(r.price_at_35) }} / ${{ '%.2f'|format(r.price_at_50) }}</td>
+            <td class="text-right">
+              <div><strong>${{ '%.2f'|format(r.current_price) }}/lb</strong></div>
+              {% if r.current_margin_pct is not none %}
+              <span class="pill {{ 'red' if r.current_margin_pct < 0 else ('amber' if r.under_margin else 'green') }}">{{ '%+.1f'|format(r.current_margin_pct) }}% margin</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    </div>
+    <div class="resp-cards">
+      {% for r in insights.price_recommender.species_rows %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div>
+            <strong>{{ r.species_display }}</strong>
+            <span class="pill {{ 'green' if r.basis == 'Actual' else ('amber' if r.basis == 'Blended' else 'gray') }}">{{ r.basis }}</span>
+            <div class="muted">{{ '%.0f'|format(r.survival_pct) }}% surv · {{ '%.1f'|format(r.avg_yield_lbs) }} lb/hd</div>
+          </div>
+          <div class="text-right">
+            <strong class="pm-target-val text-green" data-be="{{ r.breakeven_per_lb }}" data-unit="/lb">${{ '%.2f'|format(r.price_at_35) }}/lb</strong>
+            <div class="muted">@ <span class="pm-custom-hdr">35%</span> margin</div>
+          </div>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Break-Even / hd</small><b>${{ '%.2f'|format(r.breakeven_per_lb) }}/lb (${{ '%.2f'|format(r.cost_per_head) }})</b></div>
+          <div class="m-card-kv"><small>Current Preset</small><b>${{ '%.2f'|format(r.current_price) }}/lb{% if r.current_margin_pct is not none %} ({{ '%+.0f'|format(r.current_margin_pct) }}%){% endif %}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% set er = insights.price_recommender.egg_row %}
+    {% if er %}
+    <div class="notice mt-md mb-0">
+      <strong>Laying Flock Eggs ({{ ins_yr_lbl }}):</strong>
+      Feed break-even <b>${{ '%.2f'|format(er.breakeven_per_doz) }}/doz</b> · Target @ <span class="pm-custom-hdr">35%</span> margin: <b class="pm-target-val" data-be="{{ er.breakeven_per_doz }}" data-unit="/doz">${{ '%.2f'|format(er.price_at_35) }}/doz</b>
+      (20%: ${{ '%.2f'|format(er.price_at_20) }} · 35%: ${{ '%.2f'|format(er.price_at_35) }} · 50%: ${{ '%.2f'|format(er.price_at_50) }})
+      {% if er.current_price is not none %} · Linked SKU: <b>${{ '%.2f'|format(er.current_price) }}/doz</b> ({{ '%+.1f'|format(er.current_margin_pct) }}% margin over feed){% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- Batch-to-Batch Actuals & FCR Benchmarks -->
+  <div class="card">
+    <h2>Batch-to-Batch Actuals &amp; FCR Benchmarks</h2>
+    {% if insights.batch_benchmarks %}
+    <p class="muted mb-sm">Compares survival, logged feed, actual FCR, dressed yield, unit meat cost, and realized vs. list sale $/lb across batches.</p>
+    <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Batch</th><th class="text-right">Survival</th><th class="text-right">Feed Actual vs Plan</th><th class="text-right">Actual FCR</th><th class="text-right">Yield / hd</th><th class="text-right">Cost / lb</th><th class="text-right">Realized $/lb</th><th class="text-right">Net Cash / Freezer</th></tr>
+        </thead>
+        <tbody>
+          {% for bb in insights.batch_benchmarks %}
+          <tr>
+            <td>
+              <a href="/batches/{{ bb.id }}"><strong>{{ bb.name }}</strong></a>
+              {% if bb.historic_incomplete %} <span class="pill amber">Partial historic</span>{% endif %}
+              <div class="muted">{{ bb.species_display }}{% if bb.start_date %} · {{ bb.start_date }}{% endif %}</div>
+            </td>
+            <td class="text-right">
+              {% if bb.historic_incomplete %}
+              <span class="muted">Partial</span>
+              {% else %}
+              <div><strong>{{ '%.0f'|format(bb.survival_pct) }}%</strong></div>
+              <div class="muted">{{ bb.surviving_quantity }}/{{ bb.initial_quantity }} hd{% if bb.live_sold_head %} · {{ bb.live_sold_head }} live{% endif %}</div>
+              {% endif %}
+            </td>
+            <td class="text-right">
+              {% if bb.actual_feed_cost is not none %}
+              <div><strong>${{ '%.2f'|format(bb.actual_feed_cost) }}</strong> ({{ '%.0f'|format(bb.logged_feed_lbs) }} lb)</div>
+              {% if not bb.historic_incomplete %}
+              <div class="muted">
+                Plan ${{ '%.2f'|format(bb.planned_feed_cost) }}
+                {% if bb.feed_variance_pct is not none %}
+                <span class="{{ 'delta-up' if bb.feed_variance_pct > 0 else 'delta-down' }}">({{ '%+.1f'|format(bb.feed_variance_pct) }}%)</span>
+                {% endif %}
+              </div>
+              {% endif %}
+              {% else %}
+              <div>Plan ${{ '%.2f'|format(bb.planned_feed_cost) }}</div>
+              <div class="muted">{{ '%.0f'|format(bb.planned_feed_lbs) }} lb est.</div>
+              {% endif %}
+            </td>
+            <td class="text-right">
+              {% if bb.actual_fcr is not none and not bb.historic_incomplete %}
+              <strong>{{ '%.2f'|format(bb.actual_fcr) }}</strong>
+              {% else %}—{% endif %}
+            </td>
+            <td class="text-right">
+              {% if bb.harvested_head > 0 %}
+              <div><strong>{{ '%.1f'|format(bb.actual_avg_yield) }} lb</strong></div>
+              <div class="muted">Plan {{ '%.1f'|format(bb.expected_yield) }} lb</div>
+              {% else %}
+              <div class="muted">Plan {{ '%.1f'|format(bb.expected_yield) }} lb</div>
+              {% endif %}
+            </td>
+            <td class="text-right">
+              {% if bb.historic_incomplete and bb.harvested_head == 0 %}
+              <span class="muted">—</span>
+              {% else %}
+              <div><strong>${{ '%.2f'|format(bb.reconciled_cost_per_lb) }}</strong></div>
+              <div class="muted">Plan ${{ '%.2f'|format(bb.planned_cost_per_lb) }}</div>
+              {% endif %}
+            </td>
+            <td class="text-right">
+              {% if bb.realized_price_per_lb is not none %}
+              <div><strong>${{ '%.2f'|format(bb.realized_price_per_lb) }}</strong></div>
+              {% if bb.list_price_per_lb > 0 %}
+              <div class="muted">List ${{ '%.2f'|format(bb.list_price_per_lb) }}{% if bb.price_vs_list_pct %} ({{ '%+.1f'|format(bb.price_vs_list_pct) }}%){% endif %}</div>
+              {% endif %}
+              {% else %}—{% endif %}
+            </td>
+            <td class="text-right">
+              <div class="{{ 'text-green' if bb.actual_cash_profit >= 0 else 'text-red' }}"><strong>{{ '-$' if bb.actual_cash_profit < 0 else '$' }}{{ '%.2f'|format(bb.actual_cash_profit|abs) }}</strong></div>
+              {% if bb.effective_freezer_cost_per_lb is not none %}
+              <div class="muted">${{ '%.2f'|format(bb.effective_freezer_cost_per_lb) }}/lb freezer</div>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    </div>
+    <div class="resp-cards">
+      {% for bb in insights.batch_benchmarks %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div>
+            <a href="/batches/{{ bb.id }}"><strong>{{ bb.name }}</strong></a>
+            {% if bb.historic_incomplete %} <span class="pill amber">Partial</span>{% endif %}
+            <div class="muted">{{ bb.species_display }}{% if bb.start_date %} · {{ bb.start_date }}{% endif %}</div>
+          </div>
+          <div class="text-right">
+            <div class="{{ 'text-green' if bb.actual_cash_profit >= 0 else 'text-red' }}"><strong>{{ '-$' if bb.actual_cash_profit < 0 else '$' }}{{ '%.2f'|format(bb.actual_cash_profit|abs) }}</strong></div>
+            {% if bb.effective_freezer_cost_per_lb is not none %}<div class="muted">${{ '%.2f'|format(bb.effective_freezer_cost_per_lb) }}/lb frz</div>{% endif %}
+          </div>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Survival</small><b>{% if bb.historic_incomplete %}Partial{% else %}{{ '%.0f'|format(bb.survival_pct) }}% ({{ bb.surviving_quantity }}/{{ bb.initial_quantity }} hd){% endif %}</b></div>
+          <div class="m-card-kv"><small>Feed (Actual vs Plan)</small><b>{% if bb.actual_feed_cost is not none %}${{ '%.2f'|format(bb.actual_feed_cost) }}{% if not bb.historic_incomplete %} vs ${{ '%.0f'|format(bb.planned_feed_cost) }}{% endif %}{% else %}${{ '%.2f'|format(bb.planned_feed_cost) }} plan{% endif %}</b></div>
+          <div class="m-card-kv"><small>FCR / Yield</small><b>{{ '%.2f'|format(bb.actual_fcr) if (bb.actual_fcr is not none and not bb.historic_incomplete) else '—' }} · {{ '%.1f'|format(bb.actual_avg_yield) if bb.harvested_head > 0 else '%.1f'|format(bb.expected_yield) }} lb/hd</b></div>
+          <div class="m-card-kv"><small>Cost / Realized $/lb</small><b>{% if bb.historic_incomplete and bb.harvested_head == 0 %}—{% else %}${{ '%.2f'|format(bb.reconciled_cost_per_lb) }}{% endif %} · {% if bb.realized_price_per_lb is not none %}${{ '%.2f'|format(bb.realized_price_per_lb) }}{% else %}—{% endif %}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">No batches in {{ ins_yr_lbl }} yet.</p>
+    {% endif %}
+  </div>
+
+  <!-- Mortality Timing & Sunk-Feed Impact -->
+  <div class="card">
+    <h2>Mortality Timing &amp; Sunk-Feed Impact</h2>
+    {% set mi = insights.mortality_impact %}
+    {% if mi.total_lost_head > 0 %}
+    <p class="muted mb-sm">Estimates acquisition cost plus daily Starter/Grower feed eaten up to each loss date — separating cheap brooder losses from expensive late-stage losses.</p>
+    <div class="cards four mb-md">
+      <div class="card kpi">
+        <div class="lbl">Sunk Cost of Losses</div>
+        <div class="val text-red">${{ '%.2f'|format(mi.total_sunk_cost) }}</div>
+        <div class="muted">{{ mi.total_lost_head }} head lost</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Sunk Feed Eaten</div>
+        <div class="val">${{ '%.2f'|format(mi.total_sunk_feed_cost) }}</div>
+        <div class="muted">{{ '%.0f'|format(mi.total_sunk_feed_lbs) }} lb eaten before loss</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Avg Cost per Loss</div>
+        <div class="val">${{ '%.2f'|format(mi.avg_cost_per_loss) }}</div>
+        <div class="muted">Acq: ${{ '%.2f'|format(mi.total_sunk_acq_cost) }} total</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Est. Lost Meat Revenue</div>
+        <div class="val">${{ '%.2f'|format(mi.total_lost_revenue) }}</div>
+        <div class="muted">At batch planned yields</div>
+      </div>
+    </div>
+
+    <div class="stage-grid-3">
+      {% for st in mi.stages %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <strong>{{ st.label }}</strong>
+          <strong>${{ '%.2f'|format(st.sunk_cost) }}</strong>
+        </div>
+        <div class="muted">{{ st.head }} head · {{ '%.0f'|format(st.sunk_feed_lbs) }} lb eaten</div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="cards two">
+      <div>
+        <h3>By Species</h3>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Species</th><th class="text-right">Lost (Rate)</th><th class="text-right">Sunk Feed</th><th class="text-right">Sunk Total</th></tr></thead>
+            <tbody>
+              {% for sp in mi.by_species %}
+              <tr>
+                <td><strong>{{ sp.species }}</strong></td>
+                <td class="text-right">{{ sp.lost_head }} ({{ '%.1f'|format(sp.mortality_pct) }}%)</td>
+                <td class="text-right">${{ '%.2f'|format(sp.sunk_feed_cost) }} ({{ '%.0f'|format(sp.sunk_feed_lbs) }} lb)</td>
+                <td class="text-right text-red"><strong>${{ '%.2f'|format(sp.total_sunk_cost) }}</strong></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div>
+        <h3>By Cause</h3>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Reason</th><th class="text-right">Head</th><th class="text-right">Sunk Feed</th><th class="text-right">Sunk Cost</th></tr></thead>
+            <tbody>
+              {% for r in mi.by_reason %}
+              <tr>
+                <td>{{ r.reason }}</td>
+                <td class="text-right">{{ r.head }}</td>
+                <td class="text-right">{{ '%.0f'|format(r.sunk_feed_lbs) }} lb</td>
+                <td class="text-right"><strong>${{ '%.2f'|format(r.total_sunk_cost) }}</strong></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    {% else %}
+    <p class="muted">Zero batch mortality losses recorded in {{ ins_yr_lbl }}.</p>
+    {% endif %}
+  </div>
+
+  <!-- Home Freezer & Kitchen Egg Value Tracker -->
+  <div class="card">
+    <h2>Home Freezer &amp; Kitchen Egg Value Tracker</h2>
+    {% set fv = insights.freezer_value %}
+    {% if fv.total_meat_lbs > 0 or fv.total_home_eggs > 0 %}
+    <div class="cards four mb-md">
+      <div class="card kpi">
+        <div class="lbl">Meat Kept for Freezer</div>
+        <div class="val">{{ '%.1f'|format(fv.total_meat_lbs) }} lb</div>
+        <div class="muted">{% if fv.blended_meat_per_lb is not none %}${{ '%.2f'|format(fv.blended_meat_per_lb) }}/lb net out-of-pocket{% endif %}</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Kitchen / Home Eggs</div>
+        <div class="val">{{ fv.total_home_eggs }}</div>
+        <div class="muted">{{ '%.1f'|format(fv.total_home_dozens) }} doz · ${{ '%.2f'|format(fv.total_egg_retail) }} retail</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Farm-Gate Retail Value</div>
+        <div class="val">${{ '%.2f'|format(fv.total_retail_value) }}</div>
+        <div class="muted">Out-of-pocket: ${{ '%.2f'|format(fv.total_out_of_pocket) }}</div>
+      </div>
+      <div class="card kpi">
+        <div class="lbl">Net Household Savings</div>
+        <div class="val {{ 'text-green' if fv.total_savings >= 0 else 'text-red' }}">{{ '-$' if fv.total_savings < 0 else '$' }}{{ '%.2f'|format(fv.total_savings|abs) }}</div>
+        <div class="muted">Retail value minus net cost</div>
+      </div>
+    </div>
+
+    {% if fv.meat_rows %}
+    <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Batch</th><th class="text-right">Freezer Lbs</th><th class="text-right">Farm-Gate Price</th><th class="text-right">Retail Value</th><th class="text-right">Out-of-Pocket</th><th class="text-right">Effective $/lb</th><th class="text-right">Savings</th></tr>
+        </thead>
+        <tbody>
+          {% for mr in fv.meat_rows %}
+          <tr>
+            <td><a href="/batches/{{ mr.batch_id }}"><strong>{{ mr.name }}</strong></a> <span class="muted">· {{ mr.species_display }}</span></td>
+            <td class="text-right">{{ '%.1f'|format(mr.freezer_lbs) }} lb</td>
+            <td class="text-right">${{ '%.2f'|format(mr.sale_price_per_lb) }}/lb</td>
+            <td class="text-right">${{ '%.2f'|format(mr.retail_value) }}</td>
+            <td class="text-right">${{ '%.2f'|format(mr.out_of_pocket) }}</td>
+            <td class="text-right">
+              {% if mr.effective_per_lb == 0 %}<span class="pill green">$0.00/lb (Free!)</span>
+              {% elif mr.effective_per_lb is not none %}${{ '%.2f'|format(mr.effective_per_lb) }}/lb
+              {% else %}—{% endif %}
+            </td>
+            <td class="text-right {{ 'text-green' if mr.savings >= 0 else 'text-red' }}"><strong>{{ '-$' if mr.savings < 0 else '$' }}{{ '%.2f'|format(mr.savings|abs) }}</strong></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    </div>
+    <div class="resp-cards">
+      {% for mr in fv.meat_rows %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div><a href="/batches/{{ mr.batch_id }}"><strong>{{ mr.name }}</strong></a><div class="muted">{{ '%.1f'|format(mr.freezer_lbs) }} lb @ ${{ '%.2f'|format(mr.sale_price_per_lb) }}/lb</div></div>
+          {% if mr.effective_per_lb == 0 %}<span class="pill green">$0.00/lb Free!</span>{% else %}<strong>${{ '%.2f'|format(mr.effective_per_lb or 0) }}/lb</strong>{% endif %}
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Retail Value / OOP</small><b>${{ '%.2f'|format(mr.retail_value) }} / ${{ '%.2f'|format(mr.out_of_pocket) }}</b></div>
+          <div class="m-card-kv"><small>Net Savings</small><b>{{ '-$' if mr.savings < 0 else '$' }}{{ '%.2f'|format(mr.savings|abs) }}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if fv.egg_rows %}
+    <h3 class="mt-md">Kitchen Eggs Used at Home</h3>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Species</th><th class="text-right">Eggs Kept</th><th class="text-right">Packs</th><th class="text-right">Pack Value</th><th class="text-right">Retail Value</th><th class="text-right">Est. Feed Cost</th></tr></thead>
+        <tbody>
+          {% for er in fv.egg_rows %}
+          <tr>
+            <td><strong>{{ er.species }}</strong></td>
+            <td class="text-right">{{ er.home_eggs }}</td>
+            <td class="text-right">{{ er.packs }} {{ er.pack_unit }}</td>
+            <td class="text-right">${{ '%.2f'|format(er.pack_price) }}{% if er.price_is_est %} <small class="muted">est</small>{% endif %}</td>
+            <td class="text-right"><strong>${{ '%.2f'|format(er.retail_value) }}</strong></td>
+            <td class="text-right">${{ '%.2f'|format(er.est_feed_cost) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    {% else %}
+    <p class="muted">Mark harvested birds/shares or egg logs for Home / Kitchen use to track household freezer value.</p>
+    {% endif %}
+  </div>
+</div>

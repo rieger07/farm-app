@@ -292,6 +292,7 @@ def batch_save_submit(
     starter_bag_price: str = Form(""),
     grower_bag_price: str = Form(""),
     is_archived: str = Form(""),
+    historic_incomplete: str = Form(""),
     notes: str = Form(""),
     next_url: str = Form("/batches"),
     user: dict = Depends(current_user),
@@ -301,6 +302,8 @@ def batch_save_submit(
     bid = int(batch_id) if batch_id.strip() else None
     if bid is not None:
         _get_owned_batch(bid, user)
+    is_incomplete = historic_incomplete.strip() in ("1", "true", "on", "yes")
+    is_archived_flag = is_incomplete or is_archived.strip() in ("1", "true", "on", "yes")
     payload: dict = {
         "name": name.strip(),
         "species": species.strip().lower(),
@@ -311,7 +314,8 @@ def batch_save_submit(
         "sale_price_per_lb": sale_price_per_lb,
         "processing_cost": processing_cost,
         "lifecycle_type": lifecycle_type,
-        "active": is_archived.strip() not in ("1", "true", "on", "yes"),
+        "active": not is_archived_flag,
+        "historic_incomplete": is_incomplete,
         "notes": notes.strip(),
     }
     if sale_unit.strip():

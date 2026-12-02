@@ -8,6 +8,7 @@ from homestead.config import (
     DEFAULT_BARREL_CAPACITY,
     LIFECYCLE_TYPES,
     LIVESTOCK_DATA,
+    format_species_display,
     infer_lifecycle_type,
 )
 from shared.auth import (
@@ -495,28 +496,38 @@ def save_species_preset(
 
 
 def update_species_preset_bag_prices(
-    user_id: int, feed_type: str, bag_price: float
+    user_id: int, feed_type: str, bag_price: float, species_key: str | None = None
 ) -> int:
-    """Sync starter or grower bag price across all species presets for a user."""
+    """Sync starter or grower bag price across matching (or all) species presets for a user."""
     uid = _resolve_user_id(user_id)
     if uid is None:
         return 0
-    get_species_catalog(user_id=uid)
+    catalog = get_species_catalog(user_id=uid)
     clean_price = round(max(0.01, float(bag_price)), 2)
     ft = str(feed_type or "").strip().lower()
+    if ft not in ("starter", "grower"):
+        raise ValueError("Feed type must be starter or grower.")
+    col = "starter_bag_price" if ft == "starter" else "grower_bag_price"
+    clean_sp = str(species_key or "").strip().lower()
     with get_db_connection() as conn:
-        if ft == "starter":
+        if clean_sp:
+            matched_keys = [
+                sp
+                for sp in catalog
+                if sp.lower() == clean_sp or format_species_display(sp).lower() == clean_sp
+            ]
+            if not matched_keys:
+                return 0
+            marks = ",".join("?" * len(matched_keys))
             cur = conn.execute(
-                "UPDATE species_presets SET starter_bag_price = ? WHERE user_id = ?",
-                (clean_price, uid),
-            )
-        elif ft == "grower":
-            cur = conn.execute(
-                "UPDATE species_presets SET grower_bag_price = ? WHERE user_id = ?",
-                (clean_price, uid),
+                f"UPDATE species_presets SET {col} = ? WHERE user_id = ? AND lower(species) IN ({marks})",
+                [clean_price, uid, *[k.lower() for k in matched_keys]],
             )
         else:
-            raise ValueError("Feed type must be starter or grower.")
+            cur = conn.execute(
+                f"UPDATE species_presets SET {col} = ? WHERE user_id = ?",
+                (clean_price, uid),
+            )
         conn.commit()
         return int(cur.rowcount or 0)
 

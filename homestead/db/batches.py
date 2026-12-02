@@ -582,6 +582,9 @@ def _normalize_batch_payload(
         "active": (1 if batch_data.get("active", True) else 0)
         if "active" in batch_data
         else None,
+        "historic_incomplete": (1 if batch_data.get("historic_incomplete") else 0)
+        if "historic_incomplete" in batch_data
+        else None,
         "notes": str(batch_data.get("notes", "")),
     }
 
@@ -642,6 +645,9 @@ def save_batch(
             if norm["active"] is not None:
                 set_clauses.append("active = ?")
                 params.append(norm["active"])
+            if norm["historic_incomplete"] is not None:
+                set_clauses.append("historic_incomplete = ?")
+                params.append(norm["historic_incomplete"])
             if norm["sale_unit"] is not None:
                 set_clauses.append("sale_unit = ?")
                 params.append(norm["sale_unit"])
@@ -661,6 +667,7 @@ def save_batch(
             s_unit = norm["sale_unit"] or "whole"
             cust_butcher = int(norm["customer_pays_butcher"] or 0)
             active_val = 1 if norm["active"] is None else norm["active"]
+            incomplete_val = int(norm["historic_incomplete"] or 0)
             cursor = conn.execute(
                 """
                 INSERT INTO batches (
@@ -669,10 +676,10 @@ def save_batch(
                     starter_weeks, starter_feed_lbs, grower_weeks, grower_feed_lbs,
                     starter_bag_price, grower_bag_price, unit_cost,
                     processing_cost, expected_yield_lbs, sale_price_per_lb,
-                    sale_unit, customer_pays_butcher, active, notes,
+                    sale_unit, customer_pays_butcher, active, historic_incomplete, notes,
                     picking_slug, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     uid,
@@ -698,6 +705,7 @@ def save_batch(
                     s_unit,
                     cust_butcher,
                     active_val,
+                    incomplete_val,
                     norm["notes"],
                     secrets.token_urlsafe(10),
                     datetime.utcnow().isoformat(timespec="seconds"),
