@@ -89,10 +89,12 @@ def _csv_safe(value) -> str:
     return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
 
 
-def _tax_redirect(year: str, msg: str, tab: str = "taxes") -> RedirectResponse:
+def _tax_redirect(year: str, msg: str, tab: str = "taxes", sub: str = "") -> RedirectResponse:
     clean_yr = str(year or "").strip()
     yq = f"&year={quote_plus(clean_yr)}" if clean_yr else ""
-    target = f"/financials?tab={quote_plus(tab)}{yq}&msg={quote_plus(msg)}".replace("\\", "")
+    clean_sub = str(sub or "").strip()
+    sq = f"&sub={quote_plus(clean_sub)}" if (tab == "insights" and clean_sub in ("feed", "batches", "herds", "cashflow")) else ""
+    target = f"/financials?tab={quote_plus(tab)}{yq}{sq}&msg={quote_plus(msg)}".replace("\\", "")
     if not urlparse(target).netloc and not urlparse(target).scheme:
         return RedirectResponse(target, status_code=303)
     return RedirectResponse("/financials", status_code=303)
@@ -237,6 +239,7 @@ def financials_page(
     request: Request,
     msg: str = "",
     tab: str = "",
+    sub: str = "",
     year: str = "",
     include_planned: str = "",
     new: int = 0,
@@ -253,6 +256,7 @@ def financials_page(
         active_tab = "economics"
     else:
         active_tab = "taxes"
+    active_insight_sub = sub if sub in ("feed", "batches", "herds", "cashflow") else "feed"
     include_planned_flag = False if str(include_planned).strip() == "0" else True
 
     all_user_schedules = _schedules_for_user(user["id"], include_archived=True)
@@ -324,6 +328,7 @@ def financials_page(
         year=selected_year,
         schedules=all_user_schedules,
         bag_weight=bag_wt,
+        tax_books=tax_books,
     )
     return _render(
         request,
@@ -331,6 +336,7 @@ def financials_page(
         user,
         "financials",
         active_tab=active_tab,
+        active_insight_sub=active_insight_sub,
         selected_year_str=selected_year_str,
         tax_books=tax_books,
         all_batches=(
@@ -368,7 +374,9 @@ def financials_page(
 def sync_preset_bag_price_submit(
     kind: str = Form(...),
     price: str = Form(...),
+    species_key: str = Form(""),
     year: str = Form(""),
+    sub: str = Form("feed"),
     user: dict = Depends(current_user),
 ):
     _require_financials(user)
@@ -383,14 +391,21 @@ def sync_preset_bag_price_submit(
         raise HTTPException(status_code=400, detail="Bag price must be between $0.01 and $500.00.")
 
     uid = user["id"]
+    clean_sp = str(species_key or "").strip().lower()
     if clean_kind == "layer":
         set_text_setting("layer_bag_price", f"{val:.2f}", user_id=uid)
     elif clean_kind == "scratch":
         set_text_setting("layer_scratch_bag_price", f"{val:.2f}", user_id=uid)
     else:
-        update_species_preset_bag_prices(uid, clean_kind, val)
+        update_species_preset_bag_prices(uid, clean_kind, val, species_key=clean_sp or None)
 
-    return _tax_redirect(year, f"Updated {clean_kind} bag price preset to ${val:.2f}/bag.", tab="insights")
+    target_lbl = f"{clean_sp.title()} {clean_kind}" if clean_sp else clean_kind
+    return _tax_redirect(
+        year,
+        f"Updated {target_lbl} bag price preset to ${val:.2f}/bag.",
+        tab="insights",
+        sub=sub,
+    )
 
 
 @router.post("/api/receipts/parse")

@@ -4889,6 +4889,367 @@ class FarmWebTest(unittest.TestCase):
         self.assertEqual(r_6.status_code, 200)
         self.assertIn("Last 6 mo", r_6.text)
 
+    def test_species_feed_insights_vendor_matrix_preset_sync_and_incomplete_batches(self):
+        from homestead.db.batches import add_batch_feed_log, list_batches
+        from homestead.db.core import get_species_catalog
+        from homestead.insights import compute_farm_insights
+        from homestead.scheduling import compute_batch_schedule
+
+        self.c.post(
+            "/register",
+            data={"display_name": "Steve", "username": "steve", "password": "secret"},
+            follow_redirects=False,
+        )
+
+        # Create Chicken batch (complete), Turkey batch, and 2 Incomplete Historic Cornish Cross batches
+        self.c.post(
+            "/batches/save",
+            data={
+                "name": "Spring Chicks 2026",
+                "species": "chicken chicks",
+                "start_date": "2026-03-01",
+                "initial_quantity": "20",
+                "next_url": "/batches",
+            },
+            follow_redirects=False,
+        )
+        self.c.post(
+            "/batches/save",
+            data={
+                "name": "Thanksgiving Turkeys 2026",
+                "species": "turkey chicks",
+                "start_date": "2026-05-01",
+                "initial_quantity": "15",
+                "next_url": "/batches",
+            },
+            follow_redirects=False,
+        )
+        # Incomplete historic via /batches/save (auto-archives)
+        self.c.post(
+            "/batches/save",
+            data={
+                "name": "Cornish Est #1 (2025)",
+                "species": "cornish cross",
+                "start_date": "2025-05-10",
+                "initial_quantity": "30",
+                "historic_incomplete": "1",
+                "next_url": "/batches",
+            },
+            follow_redirects=False,
+        )
+        # Incomplete historic via /batches/import/quick
+        self.c.post(
+            "/batches/import/quick",
+            data={
+                "name": "Cornish Est #2 (2026)",
+                "species": "cornish cross",
+                "start_date": "2026-04-05",
+                "initial_quantity": "25",
+                "feed_lbs": "350",
+                "feed_cost": "175.00",
+                "historic_incomplete": "1",
+            },
+            follow_redirects=False,
+        )
+
+        batches = {b["name"]: b for b in list_batches(user_id=1)}
+        ch_id = int(batches["Spring Chicks 2026"]["id"])
+        tk_id = int(batches["Thanksgiving Turkeys 2026"]["id"])
+        cc1_id = int(batches["Cornish Est #1 (2025)"]["id"])
+        cc2_id = int(batches["Cornish Est #2 (2026)"]["id"])
+        self.assertEqual(int(batches["Cornish Est #1 (2025)"]["active"]), 0)
+        self.assertEqual(int(batches["Cornish Est #1 (2025)"]["historic_incomplete"]), 1)
+        self.assertEqual(int(batches["Cornish Est #2 (2026)"]["historic_incomplete"]), 1)
+
+        # Log harvests on Spring Chicks so Price Recommender uses Chicken actuals but NOT incomplete Cornish Cross
+        self.c.post(
+            "/batches/log-harvest",
+            data={
+                "batch_id": str(ch_id),
+                "harvest_date": "2026-04-26",
+                "head_count": "20",
+                "dressed_lbs": "90.0",
+                "processing_cost_total": "100.00",
+                "next_url": f"/batches/{ch_id}",
+            },
+            follow_redirects=False,
+        )
+
+        # Multi-vendor, multi-year species-specific starter/grower feed logs
+        add_batch_feed_log(ch_id, "2026-03-05", "starter", bags=2, feed_lbs=100.0, cost_total=44.00, vendor="Runnings")
+        add_batch_feed_log(tk_id, "2026-05-05", "starter", bags=2, feed_lbs=100.0, cost_total=64.00, vendor="Tractor Supply")
+        add_batch_feed_log(tk_id, "2026-06-15", "starter", bags=2, feed_lbs=100.0, cost_total=68.00, vendor="Runnings")
+        add_batch_feed_log(cc1_id, "2025-05-20", "grower", bags=4, feed_lbs=200.0, cost_total=80.00, vendor="Tractor Supply")
+        add_batch_feed_log(cc2_id, "2026-04-20", "grower", bags=4, feed_lbs=200.0, cost_total=96.00, vendor="Tractor Supply")
+        add_batch_feed_log(cc2_id, "2026-05-02", "grower", bags=2, feed_lbs=100.0, cost_total=40.00, vendor="Runnings")
+
+        scheds = [compute_batch_schedule(b) for b in list_batches(user_id=1)]
+        ins26 = compute_farm_insights(1, merchant_id=1, year=2026, schedules=scheds)
+
+        sp_rows = {r["group"]: r for r in ins26["feed_by_species_type"]}
+        self.assertIn("Turkey · Starter", sp_rows)
+        self.assertIn("Chicken · Starter", sp_rows)
+        self.assertIn("Cornish Cross · Grower", sp_rows)
+        self.assertAlmostEqual(sp_rows["Chicken · Starter"]["avg_per_lb"], 0.44, places=2)
+        self.assertAlmostEqual(sp_rows["Turkey · Starter"]["avg_per_lb"], 0.66, places=2)
+        self.assertAlmostEqual(sp_rows["Cornish Cross · Grower"]["yoy_pct"], 19.6, places=1)
+        self.assertIsNotNone(ins26["feed_compare_chart_species"])
+
+        # Vendor x Feed Type apples-to-apples savings check
+        mtx = {m["type_label"]: m for m in ins26["vendor_type_matrix_species"]}
+        self.assertEqual(mtx["Turkey · Starter"]["best_vendor"], "Tractor Supply")
+        self.assertAlmostEqual(mtx["Turkey · Starter"]["potential_savings"], 4.00, places=2)
+        self.assertEqual(mtx["Cornish Cross · Grower"]["best_vendor"], "Runnings")
+        self.assertGreater(ins26["total_potential_savings_species"], 4.0)
+
+        # Species-scoped preset calibration: updating Turkey Starter leaves Chicken Starter untouched
+        turkey_cals = [c for c in ins26["preset_calibrations"] if c["species_key"] == "turkey" and c["kind"] == "starter"]
+        self.assertEqual(len(turkey_cals), 1)
+        self.assertAlmostEqual(turkey_cals[0]["actual_bag_price"], 33.00, places=2)
+
+        orig_chicken_st = float(get_species_catalog(user_id=1)["chicken chicks"]["starter_bag_price"])
+        r_sync = self.c.post(
+            "/financials/insights/sync-preset-price",
+            data={"kind": "starter", "species_key": "turkey", "price": "33.00", "year": "2026", "sub": "feed"},
+            follow_redirects=False,
+        )
+        self.assertEqual(r_sync.status_code, 303)
+        self.assertIn("sub=feed", r_sync.headers["location"])
+        cat_after = get_species_catalog(user_id=1)
+        self.assertAlmostEqual(float(cat_after["turkey chicks"]["starter_bag_price"]), 33.00, places=2)
+        self.assertAlmostEqual(float(cat_after["chicken chicks"]["starter_bag_price"]), orig_chicken_st, places=2)
+
+        # Incomplete Cornish Cross batch banner on Batch Detail & Partial badge on Batches + Insights
+        self.assertIn("Marked as incomplete historic record", self.c.get(f"/batches/{cc2_id}").text)
+        self.assertIn("Partial historic", self.c.get("/batches").text)
+        b_ins = self.c.get("/financials?tab=insights&sub=batches&year=2026").text
+        self.assertIn("Partial historic", b_ins)
+
+    def test_insights_phase2_and_phase3_herds_fiber_mortality_freezer_pricing_cashflow_demand(self):
+        from datetime import date, timedelta
+        from homestead.db.batches import (
+            add_batch_feed_log,
+            add_batch_harvest,
+            add_batch_loss,
+            list_batches,
+            save_batch,
+        )
+        from homestead.db.customers import (
+            create_batch_preorder,
+            save_customer,
+            update_harvest_assignment,
+        )
+        from homestead.db.eggs import add_egg_log, add_layer_feed_log
+        from homestead.db.fiber import add_fiber_lot_output, add_fiber_shearing, save_fiber_mill_lot
+        from homestead.db.herds import add_herd_feed_log, save_herd, save_herd_animal
+        from homestead.insights import compute_farm_insights
+        from homestead.scheduling import compute_batch_schedule
+        from inventory.sales import record_cash_sale
+        from shared.db import get_connection
+
+        self.c.post(
+            "/register",
+            data={"display_name": "Steve", "username": "steve", "password": "secret"},
+            follow_redirects=False,
+        )
+        self.c.get("/financials")
+        from shared.merchants import create_merchant
+        conn_m = get_connection()
+        try:
+            m_row = conn_m.execute(
+                "SELECT merchant_id FROM merchant_members WHERE user_id = 1 LIMIT 1"
+            ).fetchone()
+            mid = int(m_row["merchant_id"]) if m_row else create_merchant("Steve Farm", owner_user_id=1)
+        finally:
+            conn_m.close()
+        yr = date.today().year
+        cur_m = date.today().strftime("%Y-%m")
+
+        # 1. Breeding Pig Herd + 2 Kunekune Litters (Piglet Break-Even + Pre-Order Shares)
+        pig_herd = save_herd(1, "Kune Breeders", species="pig", herd_type="breeding", head_count=3)
+        add_herd_feed_log(1, pig_herd, f"{yr}-02-10", "grain", quantity=10, unit="bags", weight_lbs=500, cost_total=240.00, vendor="Local Mill")
+        k1 = save_batch(
+            {
+                "name": "Spring Kune Litter",
+                "species": "kunekune pigs",
+                "lifecycle_type": "mammal_breeding",
+                "sale_unit": "shares",
+                "quantity": 6,
+                "start_date": f"{yr}-03-01",
+                "unit_cost": 50.00,
+                "active": False,
+            },
+            user_id=1,
+        )
+        k2 = save_batch(
+            {
+                "name": "Fall Kune Litter",
+                "species": "kunekune pigs",
+                "lifecycle_type": "mammal_breeding",
+                "sale_unit": "shares",
+                "quantity": 6,
+                "start_date": f"{yr}-08-01",
+                "unit_cost": 50.00,
+                "active": True,
+            },
+            user_id=1,
+        )
+
+        # 2. Alpaca Fiber Herd + Multi-Year Shearings + Mill Lots + SKU Output
+        alp_herd = save_herd(1, "Alpaca Herd", species="alpaca", herd_type="fiber", head_count=2)
+        cinnamon = save_herd_animal(1, alp_herd, "Cinnamon", color="Medium Fawn", fiber_grade="grade_1", birth_year=2021)
+        shadow = save_herd_animal(1, alp_herd, "Shadow", color="True Black", fiber_grade="grade_2", fleece_factors="suri", birth_year=2020)
+        add_herd_feed_log(1, alp_herd, f"{yr}-03-15", "hay", quantity=10, unit="bales", weight_lbs=500, cost_total=100.00, vendor="Valley Hay")
+
+        sh_25 = add_fiber_shearing(1, alp_herd, animal_id=cinnamon, shear_date=f"{yr - 1}-05-10", fleece_color="Medium Fawn", fiber_grade="grade_1", prime_lbs=4.5, seconds_lbs=1.5, shearing_fee=40.00)
+        sh_26 = add_fiber_shearing(1, alp_herd, animal_id=cinnamon, shear_date=f"{yr}-05-12", fleece_color="Medium Fawn", fiber_grade="grade_2", prime_lbs=5.0, seconds_lbs=1.0, shearing_fee=40.00)
+        sh_sh = add_fiber_shearing(1, alp_herd, animal_id=shadow, shear_date=f"{yr}-05-12", fleece_color="True Black", fiber_grade="grade_2", fleece_factors="suri", prime_lbs=4.0, seconds_lbs=1.0, shearing_fee=40.00)
+
+        conn = get_connection()
+        try:
+            yarn_sku = int(
+                conn.execute(
+                    "INSERT INTO skus (merchant_id, zettle_product_uuid, zettle_variant_uuid, name, variant_name, category, price_cents, sell_mode, active, updated_at) VALUES (?,?,?,?,?,?,?,?,1,?)",
+                    (mid, "alp-p1", "alp-v1", "Alpaca Yarn", "Fawn Skein", "Fiber", 2800, "unit", f"{yr}-01-01T00:00:00"),
+                ).lastrowid
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        lot1 = save_fiber_mill_lot(
+            1,
+            alp_herd,
+            lot_name="Fawn DK Lot",
+            mill_name="Morning Star Mill",
+            color_group="Medium Fawn",
+            status="received",
+            sent_date=f"{yr}-05-20",
+            received_date=f"{yr}-07-19",
+            milling_fee=120.00,
+            shipping_out_cost=20.00,
+            inputs=[{"shearing_id": sh_26, "raw_lbs_used": 6.0}],
+        )
+        add_fiber_lot_output(1, lot1, product_type="yarn_skein", product_name="Fawn DK Skeins", unit="skeins", quantity=12, finished_weight_oz=48.0, ledger_sku_id=yarn_sku)
+
+        # 3. Broiler Batch with Early vs Late Mortality + Sale + Home Freezer + Upcoming 60-day batch
+        b_done = save_batch(
+            {
+                "name": "Summer Cornish 1",
+                "species": "chicken chicks",
+                "quantity": 20,
+                "start_date": f"{yr}-04-01",
+                "unit_cost": 4.00,
+                "expected_yield_lbs": 4.5,
+                "sale_price_per_lb": 6.50,
+                "processing_cost": 5.00,
+                "starter_weeks": 3,
+                "starter_feed_lbs": 3.0,
+                "grower_weeks": 5,
+                "grower_feed_lbs": 12.0,
+                "active": False,
+            },
+            user_id=1,
+        )
+        add_batch_feed_log(b_done, f"{yr}-04-02", "starter", bags=2, feed_lbs=100.0, cost_total=50.00, vendor="Runnings")
+        add_batch_feed_log(b_done, f"{yr}-04-25", "grower", bags=4, feed_lbs=200.0, cost_total=100.00, vendor="Runnings")
+        add_batch_loss(b_done, f"{yr}-04-03", 1, "Shipping stress")  # early day-2 loss
+        add_batch_loss(b_done, f"{yr}-05-20", 1, "Hawk attack")      # late week-7 loss
+        hv_sale = add_batch_harvest(b_done, f"{yr}-05-27", 14, 70.0, 70.00, for_sale=True)
+        hv_frz = add_batch_harvest(b_done, f"{yr}-05-27", 4, 20.0, 20.00, for_sale=False)
+
+        # Active batch whose grower feed / processing falls within next 60 days for Cash-Flow Forecast
+        today = date.today()
+        save_batch(
+            {
+                "name": "Upcoming Cornish",
+                "species": "chicken chicks",
+                "quantity": 30,
+                "start_date": (today - timedelta(days=5)).isoformat(),
+                "starter_weeks": 3,
+                "grower_weeks": 5,
+                "active": True,
+            },
+            user_id=1,
+        )
+
+        # 4. Customers, Repeat Orders, Pre-Order Waitlist, Eggs Home Used & Iron Ledger POS sale
+        cust_a = save_customer(1, "Alice Repeat", phone="555-0001")
+        cust_b = save_customer(1, "Bob New", phone="555-0002")
+        update_harvest_assignment(b_done, hv_sale, customer_id=cust_a, payment_status="paid", pickup_status="picked_up", actual_sale_price=480.00, payment_method="venmo", paid_date=f"{cur_m}-05")
+        create_batch_preorder(1, k2, cust_a, quantity=1, status="reserved", share_fraction=0.5, share_label="half")
+        create_batch_preorder(1, k2, cust_b, quantity=2, status="waitlist", share_fraction=1.0, share_label="whole")
+
+        add_egg_log(1, f"{cur_m}-03", total_collected=36, cracked_unusable=0, home_used=24)
+        add_layer_feed_log(1, f"{cur_m}-02", bags=2, feed_lbs=100.0, cost_total=48.00, vendor="Runnings")
+        record_cash_sale(mid, "p3-pos-1", [{"sku_id": yarn_sku, "quantity": 2}], occurred_at=f"{cur_m}-10T12:00:00", payment_type="card")
+
+        scheds = [compute_batch_schedule(b) for b in list_batches(user_id=1)]
+        ins = compute_farm_insights(1, merchant_id=mid, year=yr, schedules=scheds)
+
+        # Verify Breeding Herd break-even ($240 / 12 offspring = $20.00/hd)
+        bh = ins["herds_fiber"]["breeding_herds"][0]
+        self.assertEqual(bh["litters_count"], 2)
+        self.assertEqual(bh["offspring_started"], 12)
+        self.assertAlmostEqual(bh["cost_per_started"], 20.00, places=2)
+
+        # Verify Alpaca All-In Skein Cost, Aging Curve & Mill Yield %
+        fs = ins["herds_fiber"]["fiber_summary"]
+        self.assertAlmostEqual(fs["direct_per_unit"], 18.33, places=2)  # (80 shear + 140 mill) / 12 = 18.33
+        self.assertAlmostEqual(fs["all_in_per_unit"], 26.67, places=2)  # (100 feed + 80 + 140) / 12 = 26.67
+        self.assertAlmostEqual(fs["avg_retail_per_unit"], 28.00, places=2)
+        cinn_prof = next(p for p in ins["herds_fiber"]["alpaca_profiles"] if p["name"] == "Cinnamon")
+        self.assertEqual(cinn_prof["shearings_count"], 2)
+        self.assertEqual(cinn_prof["grade_trend"], "coarsening")
+        mill_row = ins["herds_fiber"]["mill_benchmarks"]["by_mill"][0]
+        self.assertAlmostEqual(mill_row["yield_pct"], 50.0, places=1)  # 48 oz = 3 lbs / 6 lbs = 50%
+        self.assertEqual(mill_row["avg_turnaround_days"], 60)
+
+        # Verify Early vs Late Mortality Sunk-Feed
+        mi = ins["mortality_impact"]
+        self.assertEqual(mi["total_lost_head"], 2)
+        early_cost = mi["stages"][0]["sunk_cost"]
+        late_cost = mi["stages"][2]["sunk_cost"]
+        self.assertGreater(late_cost, early_cost)
+
+        # Verify Home Freezer + Kitchen Eggs Tracker
+        fv = ins["freezer_value"]
+        self.assertAlmostEqual(fv["total_meat_lbs"], 20.0, places=1)
+        self.assertEqual(fv["total_home_eggs"], 24)
+        self.assertGreater(fv["total_retail_value"], 0.0)
+
+        # Verify Dynamic Price Recommender
+        pr_ch = next(r for r in ins["price_recommender"]["species_rows"] if r["species_display"] == "Chicken")
+        self.assertEqual(pr_ch["basis"], "Actual")
+        self.assertGreater(pr_ch["price_at_50"], pr_ch["price_at_35"])
+        self.assertGreater(pr_ch["price_at_35"], pr_ch["breakeven_per_lb"])
+
+        # Verify Cash Flow & 60-Day Forecast
+        cf = ins["cashflow"]
+        self.assertGreater(cf["total_in"], 500.0)
+        self.assertGreater(cf["forecast_60d"]["projected_60d_total"], 0.0)
+
+        # Verify Customer Retention & Demand Sizing
+        cd = ins["customer_demand"]
+        self.assertEqual(cd["unique_buyers"], 1)
+        self.assertEqual(cd["repeat_buyers"], 1)  # Alice ordered b_done and pre-ordered k2
+        self.assertAlmostEqual(cd["repeat_rate_pct"], 100.0, places=1)
+        kune_dem = next(d for d in cd["species_demand"] if "Kunekune" in d["species"])
+        self.assertGreaterEqual(kune_dem["waitlist_equiv"], 2.0)
+
+        # Verify all 4 Insights sub-views return 200 cleanly
+        for sub_name, expected_hdr in [
+            ("feed", "Vendor × Feed Type Best-Price Matrix"),
+            ("batches", "Dynamic Target-Margin Price Recommender"),
+            ("herds", "Per-Alpaca Fleece Yield"),
+            ("cashflow", "Monthly Cash-Flow Seasonality"),
+        ]:
+            resp = self.c.get(f"/financials?tab=insights&year={yr}&sub={sub_name}")
+            self.assertEqual(resp.status_code, 200, sub_name)
+            self.assertIn(expected_hdr, resp.text, sub_name)
+            self.assertIn('class="resp-cards"', resp.text, sub_name)
+            self.assertNotIn("|safe", resp.text)
+
 
 if __name__ == "__main__":
     unittest.main()

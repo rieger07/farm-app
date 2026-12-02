@@ -24,6 +24,8 @@ from homestead.db.shares import effective_share_weight, list_batch_harvest_share
 
 def get_batch_status_badge(schedule: dict) -> str:
     b = schedule["batch"]
+    if b.get("historic_incomplete"):
+        return "📚 Historic (Partial)"
     if not b["active"]:
         return "⚪ Excluded"
     if schedule.get("is_planned"):
@@ -892,6 +894,7 @@ def compute_batch_schedule(
         "yield_delta_vs_plan": yield_delta_vs_plan,
         "actual_fcr": actual_fcr,
         "is_planned": start_dt > date.today(),
+        "historic_incomplete": bool(batch.get("historic_incomplete")),
         "days_until_start": max(0, (start_dt - date.today()).days),
         "live_sold_head": live_sold_head,
         "live_sales_revenue": live_sales_revenue,

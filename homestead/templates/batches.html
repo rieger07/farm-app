@@ -73,7 +73,13 @@
             </small>
           {% endif %}
         </td>
-        <td><span class="pill {{ ('amber' if s.is_planned else 'green') if b.active else 'gray' }}">{{ s.status_badge if b.active else 'Archived' }}</span></td>
+        <td>
+          {% if b.historic_incomplete %}
+          <span class="pill amber">Partial historic</span>
+          {% else %}
+          <span class="pill {{ ('amber' if s.is_planned else 'green') if b.active else 'gray' }}">{{ s.status_badge if b.active else 'Archived' }}</span>
+          {% endif %}
+        </td>
         <td class="num">
           <div class="row" style="justify-content:flex-end">
             <a href="/batches/{{ b.id }}" class="btn sm">Logs</a>

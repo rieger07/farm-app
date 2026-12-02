@@ -38,6 +38,9 @@
   </div>
 </div>
 {% if msg %}<div class="notice">{{ msg }}</div>{% endif %}
+{% if b.historic_incomplete %}
+<div class="notice warn">Marked as incomplete historic record — logged feed and receipts count toward Feed $/lb and Schedule F Tax Books, while missing harvest/sales data is excluded from yield, survival, FCR, and pricing averages.</div>
+{% endif %}
 {% include "_batch_stage_bar.html" %}
 
 <div class="cards four">
