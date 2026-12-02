@@ -24,6 +24,7 @@ from inventory.marketplaces import (
 from inventory.sales import (
     count_sales,
     delete_quick_sale,
+    earliest_sale_date,
     exclude_zettle_sale,
     export_rows,
     market_insights,
@@ -48,6 +49,7 @@ from inventory.web import (
     _resolve_marketplace_windows,
     _sales_query,
     chart_buckets,
+    chart_granularity,
     local_tz,
     render,
     require,
@@ -130,12 +132,39 @@ def sales_page(
     summary = sales_summary(ctx.merchant_id, rng["since"], rng["until"], utc_windows=utc_windows)
 
     tz = local_tz()
+    today = datetime.now(tz).date()
     hs_all = [] if mp_id else list_homestead_paid_transactions(ctx.merchant_id, tz=tz)
     hs_in_range = [t for t in hs_all if rng["date_from"] <= t["date_str"] <= rng["date_to"]]
     _merge_homestead_into_summary(summary, hs_in_range)
 
+    chart_start = rng["chart_start"]
+    chart_end = rng["chart_end"]
+    if rng["period"] == "all":
+        pos_min = earliest_sale_date(ctx.merchant_id, tz, utc_windows=utc_windows)
+        hs_dates: list[date] = []
+        for ht in hs_all:
+            ds = str(ht.get("date_str") or "").strip()
+            if len(ds) >= 10:
+                try:
+                    hs_dates.append(date.fromisoformat(ds[:10]))
+                except ValueError:
+                    pass
+        candidates = [d for d in (pos_min, min(hs_dates) if hs_dates else None) if d is not None]
+        if candidates:
+            earliest = max(date(2000, 1, 1), min(candidates))
+            chart_end = today + timedelta(days=1)
+            chart_start = min(earliest, today - timedelta(days=6))
+
+    chart_unit = chart_granularity(chart_start, chart_end)
+    last_chart_day = max(chart_start, chart_end - timedelta(days=1))
+    chart_span_label = (
+        f"{chart_start.strftime('%b %Y')} – {last_chart_day.strftime('%b %Y')}"
+        if (rng["period"] == "all" or chart_start.year != last_chart_day.year)
+        else ""
+    )
+
     days = []
-    for b in chart_buckets(rng["chart_start"], rng["chart_end"]):
+    for b in chart_buckets(chart_start, chart_end):
         s0, s1 = utc_bounds(b["d0"], b["d1"])
         d = sales_summary(ctx.merchant_id, s0, s1, utc_windows=utc_windows)
         card_c = int(d["card_cents"])
@@ -176,14 +205,17 @@ def sales_page(
     pos_total_count = count_sales(
         ctx.merchant_id, rng["since"], rng["until"], src, utc_windows=utc_windows
     )
-    today = datetime.now(tz).date()
     for t in pos_txns:
         local = to_local(t["occurred_at"])
+        d_obj = local.date()
+        t["txn_year"] = d_obj.year
+        t["is_rel_day"] = d_obj in (today, today - timedelta(days=1))
         t["date_label"] = (
-            "Today" if local.date() == today
-            else "Yesterday" if local.date() == today - timedelta(days=1)
+            "Today" if d_obj == today
+            else "Yesterday" if d_obj == today - timedelta(days=1)
             else local.strftime("%b %-d")
         )
+        t["date_with_year"] = local.strftime("%b %-d, %Y")
         t["time_label"] = local.strftime("%-I:%M %p").lower()
         t["full_label"] = local.strftime("%a %b %-d, %Y · %-I:%M %p").replace("AM", "am").replace("PM", "pm")
         t["local_dt_input"] = local.strftime("%Y-%m-%dT%H:%M")
@@ -195,18 +227,29 @@ def sales_page(
     for ht in hs_page:
         try:
             d_obj = date.fromisoformat(ht["date_str"])
+            ht["txn_year"] = d_obj.year
+            ht["is_rel_day"] = d_obj in (today, today - timedelta(days=1))
             ht["date_label"] = (
                 "Today" if d_obj == today
                 else "Yesterday" if d_obj == today - timedelta(days=1)
                 else d_obj.strftime("%b %-d")
             )
+            ht["date_with_year"] = d_obj.strftime("%b %-d, %Y")
             ht["full_label"] = f"{d_obj.strftime('%a %b %-d, %Y')} · {ht['time_label']}"
         except ValueError:
+            ht["txn_year"] = today.year
+            ht["is_rel_day"] = False
             ht["date_label"] = ht["date_str"]
+            ht["date_with_year"] = ht["date_str"]
             ht["full_label"] = ht["date_str"]
         ht["sort_id"] = int(ht["record_ids"][0])
 
     txns = sorted([*pos_txns, *hs_page], key=lambda x: (x["sort_ts"], x["sort_id"]), reverse=True)[:limit]
+    show_txn_year = any(t.get("txn_year") != today.year for t in txns)
+    if show_txn_year:
+        for t in txns:
+            if not t.get("is_rel_day"):
+                t["date_label"] = t["date_with_year"]
     total_count = pos_total_count + len(hs_filtered)
 
     sale_dates = list_sale_dates(ctx.merchant_id, tz)
@@ -240,7 +283,8 @@ def sales_page(
         weather_options=WEATHER_OPTIONS,
         today_label=datetime.now(tz).strftime("%-d %b %Y"),
         total_count=total_count, has_more=len(txns) < total_count, next_limit=limit + 25,
-        export_qs=export_qs, weekly=(rng["chart_end"] - rng["chart_start"]).days > 31,
+        export_qs=export_qs, weekly=(chart_unit == "week"),
+        chart_unit=chart_unit, chart_span_label=chart_span_label, show_txn_year=show_txn_year,
         msg=msg,
     )
 

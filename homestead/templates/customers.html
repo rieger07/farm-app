@@ -124,6 +124,7 @@
       {% endif %}
 
       <h3>Assigned livestock ({{ sel_birds|length }})</h3>
+      <div class="table-scroll">
       <table>
         <thead><tr><th>Date</th><th>Batch</th><th class="num">Weight</th><th class="num">Paid / Calc</th><th>Status</th></tr></thead>
         <tbody>
@@ -163,6 +164,7 @@
         {% endfor %}
         </tbody>
       </table>
+      </div>
     {% else %}
       <h2>Customer insights</h2>
       <p class="sub">Select any customer from the directory to view their livestock breakdown (turkeys, chickens, pigs, etc.), actual paid vs. calculated totals, tips/overpayments, and full pickup history.</p>

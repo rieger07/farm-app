@@ -433,7 +433,7 @@ def _compute_enterprise_breakdown(
     )
     layer_cfg = get_layer_settings(uid)
     egg_sku_ids: set[int] = set()
-    for sp_meta in (layer_cfg.get("species_settings") or {}).values():
+    for sp_meta in (layer_cfg.get("species_meta") or {}).values():
         sid = sp_meta.get("ledger_sku_id")
         if sid:
             egg_sku_ids.add(int(sid))
@@ -493,7 +493,7 @@ def _compute_enterprise_breakdown(
             "total_spend": round(layer_feed_spend, 2),
             "revenue": round(layer_rev, 2) if egg_sku_ids else None,
             "net": round(layer_rev - layer_feed_spend, 2) if egg_sku_ids else None,
-            "revenue_note": "" if egg_sku_ids else "Link egg SKU in Settings",
+            "revenue_note": "" if egg_sku_ids else "Link egg SKU in Eggs → Inventory",
             "source_url": "/eggs",
         },
         {
@@ -562,13 +562,18 @@ def _compute_egg_monthly_cost(user_id: int, *, year: int | None) -> dict:
     rows: list[dict] = []
     tot_eggs = 0
     tot_feed = 0.0
+    tracked_eggs = 0
+    tracked_feed = 0.0
     for ym in months:
         eggs = eggs_by_m.get(ym, 0)
         fc = round(feed_by_m.get(ym, 0.0), 2)
         doz = round(eggs / 12.0, 2)
-        cpd = round(fc / doz, 2) if doz > 0 else None
+        cpd = round(fc / doz, 2) if (doz > 0 and fc > 0) else None
         tot_eggs += eggs
         tot_feed += fc
+        if eggs > 0 and fc > 0:
+            tracked_eggs += eggs
+            tracked_feed += fc
         rows.append(
             {
                 "month": ym,
@@ -580,6 +585,7 @@ def _compute_egg_monthly_cost(user_id: int, *, year: int | None) -> dict:
             }
         )
     tot_doz = tot_eggs / 12.0
+    tracked_doz = tracked_eggs / 12.0
     priced_rows = [r for r in rows if r["cost_per_dozen"] is not None]
     best = min(priced_rows, key=lambda r: r["cost_per_dozen"]) if priced_rows else None
     worst = max(priced_rows, key=lambda r: r["cost_per_dozen"]) if priced_rows else None
@@ -588,7 +594,10 @@ def _compute_egg_monthly_cost(user_id: int, *, year: int | None) -> dict:
         "total_eggs": tot_eggs,
         "total_dozens": round(tot_doz, 1),
         "total_feed_cost": round(tot_feed, 2),
-        "avg_cost_per_dozen": round(tot_feed / tot_doz, 2) if tot_doz > 0 else None,
+        "tracked_month_count": len(priced_rows),
+        "tracked_dozens": round(tracked_doz, 1),
+        "tracked_feed_cost": round(tracked_feed, 2),
+        "avg_cost_per_dozen": round(tracked_feed / tracked_doz, 2) if (tracked_doz > 0 and tracked_feed > 0) else None,
         "best_month": best,
         "worst_month": worst,
     }

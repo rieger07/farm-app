@@ -88,6 +88,7 @@
       <a href="/market-day" class="btn sm primary">Pack in Market day →</a>
     </div>
   </div>
+  <div class="table-scroll">
   <table id="pack-table">
     <thead><tr><th style="width:32px"></th><th>Product</th><th class="num">Avg/day</th><th class="num">Pack</th><th class="num">On hand</th></tr></thead>
     <tbody>
@@ -112,6 +113,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
   <script>
   (function () {
     const KEY = 'il_pack_' + {{ (selected_marketplace or 'all')|tojson }};
@@ -155,6 +157,7 @@
     <small class="muted">Net revenue after booth &amp; travel costs</small>
     <a href="/settings#marketplaces" class="right link" style="padding:0">Manage marketplaces →</a>
   </div>
+  <div class="table-scroll">
   <table>
     <thead><tr><th>Marketplace</th><th class="num">Days</th><th class="num">Revenue</th><th class="num">Costs</th><th class="num">Net</th><th class="num">Avg/day</th><th class="num">Avg net/day</th><th>Top item</th></tr></thead>
     <tbody>
@@ -174,6 +177,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
 </details>
 
 {% if mp_analytics.untagged_days and marketplaces %}
@@ -185,6 +189,7 @@
     </div>
     <span class="chev" aria-hidden="true">▾</span>
   </summary>
+  <div class="table-scroll">
   <table>
     <thead><tr><th>Date</th><th class="num">Sales</th><th class="num">Revenue</th><th>Assign marketplace</th></tr></thead>
     <tbody>
@@ -209,6 +214,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
 </details>
 {% endif %}
 
@@ -221,6 +227,7 @@
     </div>
     <span class="chev" aria-hidden="true">▾</span>
   </summary>
+  <div class="table-scroll">
   <table>
     <thead><tr><th>Date</th><th>Marketplace</th><th>Weather</th><th class="num">Revenue</th><th class="num">Cost</th><th class="num">Net</th><th>Notes</th></tr></thead>
     <tbody>
@@ -237,6 +244,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
 </details>
 {% endif %}
 
@@ -246,6 +254,7 @@
       <div><b>Top products by volume</b> <small class="inline muted" style="margin-left:6px">{{ insights.top_by_units|length }}</small></div>
       <span class="chev" aria-hidden="true">▾</span>
     </summary>
+    <div class="table-scroll">
     <table>
       <thead><tr><th>Product</th><th class="num">Units</th><th class="num">Revenue</th></tr></thead>
       <tbody>
@@ -256,6 +265,7 @@
       {% endfor %}
       </tbody>
     </table>
+    </div>
   </details>
 
   <details class="card table-card collapse-card">
@@ -263,6 +273,7 @@
       <div><b>Top products by revenue</b> <small class="inline muted" style="margin-left:6px">{{ insights.top_by_revenue|length }}</small></div>
       <span class="chev" aria-hidden="true">▾</span>
     </summary>
+    <div class="table-scroll">
     <table>
       <thead><tr><th>Product</th><th class="num">Revenue</th><th class="num">Units</th></tr></thead>
       <tbody>
@@ -273,6 +284,7 @@
       {% endfor %}
       </tbody>
     </table>
+    </div>
   </details>
 </div>
 
@@ -285,6 +297,7 @@
       </div>
       <span class="chev" aria-hidden="true">▾</span>
     </summary>
+    <div class="table-scroll">
     <table>
       <thead><tr><th>Product</th><th class="num">Sold</th><th>Last sale</th></tr></thead>
       <tbody>
@@ -295,6 +308,7 @@
       {% endfor %}
       </tbody>
     </table>
+    </div>
   </details>
 
   <details class="card table-card collapse-card">
@@ -302,6 +316,7 @@
       <div><b>Frequently bought together</b> <small class="inline muted" style="margin-left:6px">{{ insights.top_pairs|length }} pairs</small></div>
       <span class="chev" aria-hidden="true">▾</span>
     </summary>
+    <div class="table-scroll">
     <table>
       <thead><tr><th>Product pair</th><th class="num">Baskets</th></tr></thead>
       <tbody>
@@ -312,6 +327,7 @@
       {% endfor %}
       </tbody>
     </table>
+    </div>
   </details>
 </div>
 {% endblock %}

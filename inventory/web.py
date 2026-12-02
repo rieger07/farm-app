@@ -167,19 +167,94 @@ def resolve_range(
             "market_date": ""}
 
 
-def chart_buckets(chart_start: date, chart_end: date) -> list[dict]:
-    """Daily buckets for up to 31 days, weekly buckets beyond that."""
+def chart_granularity(chart_start: date, chart_end: date) -> str:
+    """Choose chart bucket granularity ('day' | 'week' | 'month' | 'quarter' | 'year') from span."""
     n = (chart_end - chart_start).days
-    step = 1 if n <= 31 else 7
-    out, d = [], chart_start
+    if n <= 31:
+        return "day"
+    if n <= 120:
+        return "week"
+    if n <= 735:
+        return "month"
+    if n <= 1830:
+        return "quarter"
+    return "year"
+
+
+def chart_buckets(chart_start: date, chart_end: date) -> list[dict]:
+    """Adaptive buckets (day, week, month, quarter, or year) with unambiguous year labels."""
+    today = datetime.now(local_tz()).date()
+    n = max(1, (chart_end - chart_start).days)
+    last_day = max(chart_start, chart_end - timedelta(days=1))
+    multi_year = chart_start.year != last_day.year
+    granularity = chart_granularity(chart_start, chart_end)
+    out: list[dict] = []
+    d = chart_start
+    prev_year: int | None = None
+
+    if granularity == "month":
+        approx_months = (last_day.year - chart_start.year) * 12 + (last_day.month - chart_start.month) + 1
+        while d < chart_end:
+            nxt_m = d.month + 1
+            nxt_y = d.year + (1 if nxt_m > 12 else 0)
+            nxt_m = 1 if nxt_m > 12 else nxt_m
+            nxt = min(date(nxt_y, nxt_m, 1), chart_end)
+            show_yr = (
+                (not out and (d.year != today.year or multi_year))
+                or d.month == 1
+                or (prev_year is not None and d.year != prev_year)
+                or (multi_year and approx_months <= 14)
+            )
+            label = d.strftime("%b '%y") if show_yr else d.strftime("%b")
+            title = d.strftime("%B %Y")
+            out.append({"d0": d, "d1": nxt, "label": label, "title": title})
+            prev_year = d.year
+            d = nxt
+        return out
+
+    if granularity == "quarter":
+        while d < chart_end:
+            cur_q = (d.month - 1) // 3
+            nxt_m = (cur_q + 1) * 3 + 1
+            nxt_y = d.year + (1 if nxt_m > 12 else 0)
+            nxt_m = 1 if nxt_m > 12 else nxt_m
+            nxt = min(date(nxt_y, nxt_m, 1), chart_end)
+            q_num = cur_q + 1
+            out.append({
+                "d0": d,
+                "d1": nxt,
+                "label": f"Q{q_num} '{d.year % 100:02d}",
+                "title": f"Q{q_num} {d.year}",
+            })
+            d = nxt
+        return out
+
+    if granularity == "year":
+        while d < chart_end:
+            nxt = min(date(d.year + 1, 1, 1), chart_end)
+            out.append({"d0": d, "d1": nxt, "label": str(d.year), "title": str(d.year)})
+            d = nxt
+        return out
+
+    step = 1 if granularity == "day" else 7
     while d < chart_end:
         nxt = min(d + timedelta(days=step), chart_end)
         if step == 7:
-            label, title = d.strftime("%b %-d"), f"Week of {d.strftime('%b %-d')}"
+            show_yr = (
+                (not out and (d.year != today.year or multi_year))
+                or (prev_year is not None and d.year != prev_year)
+            )
+            label = d.strftime("%b %-d '%y") if show_yr else d.strftime("%b %-d")
+            title = f"Week of {d.strftime('%b %-d, %Y')}"
         else:
             label = d.strftime("%a") if n <= 7 else d.strftime("%-d")
-            title = d.strftime("%a %b %-d")
+            title = (
+                d.strftime("%a %b %-d, %Y")
+                if (multi_year or d.year != today.year)
+                else d.strftime("%a %b %-d")
+            )
         out.append({"d0": d, "d1": nxt, "label": label, "title": title})
+        prev_year = d.year
         d = nxt
     return out
 

@@ -1,6 +1,6 @@
 """Sales recording and reporting queries."""
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from inventory.db import get_connection
 from inventory.stock import fmt_qty
@@ -605,6 +605,34 @@ def sales_summary(
         "zettle_count": bucket("zettle", col="n"),
         "zettle_cents": bucket("zettle", col="cents"),
     }
+
+
+def earliest_sale_date(
+    merchant_id: int,
+    tz,
+    utc_windows: list[tuple[str, str]] | None = None,
+) -> date | None:
+    """Return the earliest local sale date across completed POS/cash sales, or None."""
+    win_sql, win_args = _window_filter(utc_windows, alias="")
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            f"SELECT MIN(occurred_at) AS min_ts FROM sales"
+            f" WHERE merchant_id = ? AND status = 'completed'{win_sql}",
+            [int(merchant_id), *win_args],
+        ).fetchone()
+    finally:
+        conn.close()
+    raw = str((row["min_ts"] if row else "") or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(tz).date()
+    except ValueError:
+        return None
 
 
 def daily_totals(merchant_id: int, start_day: datetime, days: int = 7) -> list[dict]:

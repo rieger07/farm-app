@@ -137,6 +137,7 @@
   </form>
   {% set fee_skus = all_skus|selectattr('item_type', 'equalto', 'fee')|list %}
   {% if fee_skus %}
+  <div class="table-scroll">
   <table>
     <thead><tr><th>Excluded item</th><th>Price</th><th></th></tr></thead>
     <tbody>
@@ -155,6 +156,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <small class="muted">No items marked as fees yet (e.g., Card charge).</small>
   {% endif %}
@@ -171,6 +173,7 @@
     <button class="btn primary">Add marketplace</button>
   </form>
   {% if marketplaces %}
+  <div class="table-scroll">
   <table>
     <thead><tr><th>Marketplace</th><th>Location</th><th class="num">Booth fee</th><th class="num">Travel</th><th class="num">Total cost</th><th></th></tr></thead>
     <tbody>
@@ -204,6 +207,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
   {% else %}
   <small class="muted">No marketplaces added yet.</small>
   {% endif %}
@@ -275,7 +279,7 @@
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Location
       <input name="location" id="emp-location" placeholder="Town, address, or stand">
     </label>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+    <div class="fgrid">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Default booth fee ($)
         <input type="number" step="0.01" min="0" name="booth_fee" id="emp-booth">
       </label>

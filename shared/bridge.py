@@ -207,14 +207,20 @@ def get_sku_completed_sales_summary(
     conn: sqlite3.Connection | None = None,
     *,
     year: int | None = None,
+    since_date: str | None = None,
 ) -> tuple[float, float]:
     """Return (units_sold, revenue_dollars) across completed sales for a SKU."""
     owns_conn = conn is None
     c = conn if conn is not None else get_connection()
-    yr_clause = " AND substr(s.occurred_at, 1, 4) = ?" if year is not None else ""
+    clauses: list[str] = []
     params: list[object] = [int(sku_id)]
     if year is not None:
+        clauses.append(" AND substr(s.occurred_at, 1, 4) = ?")
         params.append(f"{int(year):04d}")
+    if since_date:
+        clauses.append(" AND substr(s.occurred_at, 1, 10) >= ?")
+        params.append(str(since_date)[:10])
+    extra_clause = "".join(clauses)
     try:
         row = c.execute(
             f"""
@@ -222,7 +228,7 @@ def get_sku_completed_sales_summary(
                    COALESCE(SUM(si.quantity * si.unit_price_cents), 0) AS rev_cents
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
-            WHERE si.sku_id = ? AND s.status = 'completed'{yr_clause}
+            WHERE si.sku_id = ? AND s.status = 'completed'{extra_clause}
             """,
             tuple(params),
         ).fetchone()

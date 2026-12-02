@@ -49,9 +49,12 @@
 
 <div class="cards two split-3-2">
   <div class="card">
-    <div class="legend"><b>{{ 'Sales by week' if weekly else 'Sales by day' }}</b><span><i class="dot g"></i>Card <i class="dot b"></i>Digital <i class="dot y"></i>Cash <i class="dot m"></i>Check / Other</span></div>
+    <div class="legend">
+      <div><b>Sales by {{ chart_unit }}</b>{% if chart_span_label %} <small class="inline muted">· {{ chart_span_label }}</small>{% endif %}</div>
+      <span><i class="dot g"></i>Card <i class="dot b"></i>Digital <i class="dot y"></i>Cash <i class="dot m"></i>Check / Other</span>
+    </div>
     <div class="chartwrap">
-      <div class="chart" style="min-width: {{ days|length * 26 }}px">
+      <div class="chart" style="min-width: {{ days|length * (46 if chart_unit in ('month', 'quarter', 'year') else 32) }}px">
         {% for d in days %}
         {% set tot = d.card_cents + d.digital_cents + d.cash_cents + d.other_cents %}
         <div class="barcol">
@@ -66,7 +69,7 @@
         {% endfor %}
       </div>
     </div>
-    <small class="muted">Strongest {{ 'week' if weekly else 'day' }}: {{ best.title }} ({{ (best.card_cents + best.digital_cents + best.cash_cents + best.other_cents)|money }}).</small>
+    <small class="muted">Strongest {{ chart_unit }}: {{ best.title }} ({{ (best.card_cents + best.digital_cents + best.cash_cents + best.other_cents)|money }}).</small>
   </div>
   <div class="card">
     <b>Cash, digital, or card. All accounted for.</b>
@@ -119,7 +122,12 @@
   </div>
 
   <div id="sales-list">
+  {% set txn_ns = namespace(yr=None) %}
   {% for t in txns %}
+    {% if show_txn_year and t.txn_year != txn_ns.yr %}
+      {% set txn_ns.yr = t.txn_year %}
+      <div class="year-sep">{{ t.txn_year }}</div>
+    {% endif %}
     <details class="sale">
       <summary>
         <div class="when"><b>{{ t.date_label }}</b><small>{{ t.time_label }}</small></div>
@@ -254,7 +262,7 @@ document.querySelectorAll('#sales-list details.sale').forEach(d => {
   <h2 style="margin-top:0">Edit Quick Sale #<span id="es-id-lbl"></span></h2>
   <form id="es-form" method="post" style="display:flex;flex-direction:column;gap:12px">
     <input type="hidden" name="next_url" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+    <div class="fgrid">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Date &amp; time
         <input type="datetime-local" name="occurred_at_local" id="es-dt" required>
       </label>
@@ -295,7 +303,7 @@ function openEditSale(btn) {
     totalWrap.style.display = 'none';
     items.forEach(it => {
       const row = document.createElement('div');
-      row.style.cssText = 'display:grid;grid-template-columns:1fr 78px 96px;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid var(--line)';
+      row.className = 'edit-item-row';
       const name = document.createElement('b');
       name.style.fontSize = '13px';
       name.textContent = it.name_snapshot || 'Item';

@@ -163,6 +163,7 @@
       <label class="full">Reason<input name="reason" placeholder="Predator, runt, culled..."></label>
       <div class="full"><button class="btn primary sm">+ Add loss</button></div>
     </form>
+    <div class="table-scroll">
     <table>
       <thead><tr><th>Date</th><th class="num">Count</th><th>Reason</th><th></th></tr></thead>
       <tbody>
@@ -176,6 +177,7 @@
       {% endfor %}
       </tbody>
     </table>
+    </div>
   </div>
 </div>
 
@@ -291,6 +293,7 @@
       </form>
       {% set proc_rows = harvests|selectattr('processing_cost_total', 'gt', 0)|list %}
       {% if proc_rows %}
+      <div class="table-scroll">
       <table>
         <thead><tr><th>Date</th><th class="num">Head</th><th class="num">Proc $</th><th>Receipt</th><th></th></tr></thead>
         <tbody>
@@ -305,6 +308,7 @@
         {% endfor %}
         </tbody>
       </table>
+      </div>
       {% endif %}
     </div>
   </div>

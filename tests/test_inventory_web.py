@@ -1824,6 +1824,61 @@ class WebTest(unittest.TestCase):
             self.assertTrue(r_md.headers["location"].startswith("/market-day?msg="))
             self.assertNotIn("evil.com", r_md.headers["location"])
 
+    def test_all_time_sales_adaptive_buckets_and_year_markers(self):
+        from datetime import datetime, timedelta
+        import html as html_lib
+        from inventory.app import local_tz
+        from inventory.sales import record_cash_sale
+        from shared.db import get_connection
+
+        owner = self.client("zach")
+        conn = get_connection()
+        try:
+            cur = conn.execute(
+                "INSERT INTO skus (merchant_id, zettle_product_uuid, zettle_variant_uuid, name, price_cents, active, updated_at) "
+                "VALUES (1, 'hist-p', 'hist-v', 'Maple Jar', 1000, 1, '2026-01-01T00:00:00')"
+            )
+            sku_id = int(cur.lastrowid)
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Multi-year span (>735 days) switches All time chart to quarters with year labels & list year dividers
+        today = datetime.now(local_tz()).date()
+        y_old = today.year - 3
+        y_mid = today.year - 2
+        record_cash_sale(1, "hist-1", [{"sku_id": sku_id, "quantity": 1}], occurred_at=f"{y_old}-10-06T15:00:00", payment_type="cash")
+        record_cash_sale(1, "hist-2", [{"sku_id": sku_id, "quantity": 2}], occurred_at=f"{y_mid}-08-24T15:00:00", payment_type="venmo")
+        record_cash_sale(1, "hist-3", [{"sku_id": sku_id, "quantity": 3}], occurred_at=today.isoformat() + "T14:00:00", payment_type="cash")
+
+        resp = owner.get("/sales?period=all&limit=50")
+        self.assertEqual(resp.status_code, 200)
+        raw_html = resp.text
+        plain = html_lib.unescape(raw_html)
+        self.assertIn("Sales by quarter", plain)
+        self.assertIn("Strongest quarter:", plain)
+        self.assertIn(f"'{y_old % 100:02d}", plain)
+        self.assertIn(f'<div class="year-sep">{y_old}</div>', raw_html)
+        self.assertIn(f'<div class="year-sep">{y_mid}</div>', raw_html)
+        self.assertIn(f"Oct 6, {y_old}", plain)
+        self.assertIn(f"Aug 24, {y_mid}", plain)
+
+        # Mid-span (~13 months) switches All time chart to monthly buckets
+        c2 = get_connection()
+        try:
+            c2.execute("DELETE FROM stock_ledger WHERE sku_id = ?", (sku_id,))
+            c2.execute("DELETE FROM sale_items WHERE sku_id = ?", (sku_id,))
+            c2.execute("DELETE FROM sales WHERE external_id IN ('hist-1', 'hist-2', 'hist-3')")
+            c2.commit()
+        finally:
+            c2.close()
+        m_start = today - timedelta(days=400)
+        record_cash_sale(1, "hist-m1", [{"sku_id": sku_id, "quantity": 2}], occurred_at=m_start.isoformat() + "T15:00:00", payment_type="cash")
+        record_cash_sale(1, "hist-m2", [{"sku_id": sku_id, "quantity": 1}], occurred_at=today.isoformat() + "T15:00:00", payment_type="cash")
+        resp_m = owner.get("/sales?period=all")
+        self.assertEqual(resp_m.status_code, 200)
+        self.assertIn("Sales by month", html_lib.unescape(resp_m.text))
+
 
 if __name__ == "__main__":
     unittest.main()

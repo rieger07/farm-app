@@ -21,6 +21,11 @@ class ThemeGuardrailsTest(unittest.TestCase):
             self.assertIn("--green:#2d5a43", resp.text, label)
             self.assertIn("details.hist-row", resp.text, label)
             self.assertIn(".btn.sm", resp.text, label)
+            self.assertIn(".table-scroll", resp.text, label)
+            self.assertIn(".toolbar", resp.text, label)
+            self.assertIn(".card.kpi .val", resp.text, label)
+            self.assertIn(".resp-cards", resp.text, label)
+            self.assertIn("minmax(0,3fr)", resp.text, label)
 
     def test_both_base_templates_load_theme_before_app_style(self):
         for rel in ("homestead/templates/base.html", "inventory/templates/base.html"):
