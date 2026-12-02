@@ -645,14 +645,24 @@ def list_layer_feed_logs(user_id: int, limit: int = 50) -> list[dict]:
         return out
 
 
+EGG_WINDOW_LABELS: dict[str, str] = {
+    "6m": "Last 6 mo",
+    "12m": "Last 12 mo",
+    "ytd": "This year",
+    "all": "All time",
+}
+
+
 def compute_egg_dashboard(
     user_id: int,
     bag_weight: int = 50,
     species: str | None = None,
+    window: str = "12m",
 ) -> dict:
     """Compute multi-species laying flock headcount, daily egg metrics, loose eggs ready to pack,
     shared feed allocation & economics, and live Iron Ledger carton stock & sales revenue.
     """
+    clean_window = window if window in EGG_WINDOW_LABELS else "12m"
     cfg = get_layer_settings(user_id)
     enabled_species = cfg["enabled_species"]
     if species:
@@ -663,11 +673,11 @@ def compute_egg_dashboard(
     pack_size = int(active_meta["pack_size"])
 
     all_flock_events = list_layer_flock_events(user_id)
-    all_egg_logs_recent = list_egg_logs(user_id, limit=500)
+    all_egg_logs_recent = list_egg_logs(user_id, limit=2000)
     flock_events = [ev for ev in all_flock_events if ev.get("species", "chicken") == active_species]
     egg_logs = [lg for lg in all_egg_logs_recent if lg.get("species", "chicken") == active_species]
     pack_logs = list_egg_pack_logs(user_id, limit=100, species=active_species)
-    feed_logs = list_layer_feed_logs(user_id, limit=100)
+    feed_logs = list_layer_feed_logs(user_id, limit=1000)
     ledger_skus = list_available_ledger_skus()
 
     def _birds_on_date(sp: str, d_iso: str) -> int:
@@ -680,6 +690,14 @@ def compute_egg_dashboard(
 
     today = date.today()
     today_iso = today.isoformat()
+    if clean_window == "6m":
+        window_start_iso: str | None = (today - timedelta(days=182)).isoformat()
+    elif clean_window == "12m":
+        window_start_iso = (today - timedelta(days=365)).isoformat()
+    elif clean_window == "ytd":
+        window_start_iso = date(today.year, 1, 1).isoformat()
+    else:
+        window_start_iso = None
     active_birds_by_species = {sp: _birds_on_date(sp, today_iso) for sp in EGG_SPECIES_ORDER}
     active_hens = active_birds_by_species[active_species]
     total_active_layers = sum(active_birds_by_species.values())
@@ -844,8 +862,17 @@ def compute_egg_dashboard(
         sum(float(f["cost_total"] or 0.0) for f in feed_logs if f.get("feed_type") == "scratch"), 2
     )
 
-    logged_feed_lbs = round(sum(float(f["feed_lbs"] or 0.0) for f in feed_logs), 1)
-    logged_feed_cost = round(sum(float(f["cost_total"] or 0.0) for f in feed_logs), 2)
+    win_feed_logs = [
+        f for f in feed_logs
+        if not window_start_iso or str(f.get("feed_date") or "")[:10] >= window_start_iso
+    ]
+    win_by_day = {
+        d_iso: slot for d_iso, slot in by_day.items()
+        if not window_start_iso or d_iso >= window_start_iso
+    }
+
+    logged_feed_lbs = round(sum(float(f["feed_lbs"] or 0.0) for f in win_feed_logs), 1)
+    logged_feed_cost = round(sum(float(f["cost_total"] or 0.0) for f in win_feed_logs), 2)
 
     # Species-specific share of each feed log entry based on species_tags ("all", "chicken", "waterfowl", etc.)
     def _species_share_for_targets(targets: set[str], d_iso: str = today_iso) -> float:
@@ -872,7 +899,7 @@ def compute_egg_dashboard(
     has_applicable_layer = False
     has_applicable_scratch = False
 
-    for f in feed_logs:
+    for f in win_feed_logs:
         targets = feed_tags_target_species(f.get("species_tags"))
         sh = _species_share_for_targets(targets, str(f.get("feed_date") or today_iso)[:10])
         if sh <= 0:
@@ -899,7 +926,7 @@ def compute_egg_dashboard(
         if sp_layer_lbs > 0 and sp_layer_cost > 0
         else (
             (layer_bought_cost / layer_bought_lbs)
-            if not feed_logs and layer_bought_lbs > 0 and layer_bought_cost > 0
+            if not win_feed_logs and layer_bought_lbs > 0 and layer_bought_cost > 0
             else (cfg["bag_price"] / max(1, bag_weight))
         )
     )
@@ -909,7 +936,7 @@ def compute_egg_dashboard(
         else (cfg["scratch_bag_price"] / max(1, bag_weight))
     )
 
-    # Barn stockpile remaining across all active laying species
+    # Barn stockpile remaining across all active laying species (all-time cumulative)
     layer_dates = [str(f["feed_date"])[:10] for f in feed_logs if (f.get("feed_type") or "layer") == "layer"]
     layer_burned_since_buy = 0.0
     if layer_dates:
@@ -917,7 +944,7 @@ def compute_egg_dashboard(
             d0 = date.fromisoformat(min(layer_dates))
         except ValueError:
             d0 = today
-        span_days = max(1, min(365, (today - d0).days + 1))
+        span_days = max(1, min(3650, (today - d0).days + 1))
         for idx in range(span_days):
             di = (d0 + timedelta(days=idx)).isoformat()
             day_burn = sum(
@@ -939,7 +966,7 @@ def compute_egg_dashboard(
             sd0 = date.fromisoformat(min(scratch_dates))
         except ValueError:
             sd0 = today
-        s_span = max(1, min(365, (today - sd0).days + 1))
+        s_span = max(1, min(3650, (today - sd0).days + 1))
         scratch_burned_since_buy = s_span * cfg["scratch_lbs_per_day"]
     scratch_remaining_lbs = round(max(0.0, scratch_bought_lbs - scratch_burned_since_buy), 1)
     scratch_days_left = (
@@ -948,17 +975,17 @@ def compute_egg_dashboard(
         else None
     )
 
-    # Amortized feed cost eaten by active_species on its active egg-collection days
+    # Amortized feed cost eaten by active_species on its active egg-collection days in window
     consumed_layer_lbs = 0.0
     consumed_scratch_lbs = 0.0
     has_other_tagged_layer_only = bool(
-        [f for f in feed_logs if (f.get("feed_type") or "layer") == "layer"]
+        [f for f in win_feed_logs if (f.get("feed_type") or "layer") == "layer"]
     ) and not has_applicable_layer
     has_other_tagged_scratch_only = bool(
-        [f for f in feed_logs if f.get("feed_type") == "scratch"]
+        [f for f in win_feed_logs if f.get("feed_type") == "scratch"]
     ) and not has_applicable_scratch
 
-    for d_iso in by_day:
+    for d_iso in win_by_day:
         h_d = _birds_on_date(active_species, d_iso) or active_hens
         if not has_other_tagged_layer_only:
             consumed_layer_lbs += h_d * rates_map[active_species]
@@ -983,23 +1010,36 @@ def compute_egg_dashboard(
         feed_cost_source = "estimated"
 
     lifetime_packs_collected = round(lifetime_collected / float(pack_size), 2)
+    window_collected = (
+        lifetime_collected
+        if clean_window == "all"
+        else sum(int(slot["collected"] or 0) for slot in win_by_day.values())
+    )
+    window_packs_collected = round(window_collected / float(pack_size), 2)
     cost_per_dozen = (
-        round(reconciled_feed_cost / lifetime_packs_collected, 2)
-        if lifetime_packs_collected > 0
+        round(reconciled_feed_cost / window_packs_collected, 2)
+        if window_packs_collected > 0
         else 0.0
     )
 
-    # Linked Iron Ledger SKU stats & realized sales revenue for active_species
+    # Linked Iron Ledger SKU stats & realized sales revenue for active_species (scoped to window)
     linked_sku = next((s for s in ledger_skus if s["id"] == active_meta["ledger_sku_id"]), None)
     ledger_dozens_sold = 0.0
     ledger_revenue = 0.0
     if linked_sku:
-        ledger_dozens_sold, ledger_revenue = get_sku_completed_sales_summary(int(linked_sku["id"]))
+        ledger_dozens_sold, ledger_revenue = get_sku_completed_sales_summary(
+            int(linked_sku["id"]), since_date=window_start_iso
+        )
 
     net_egg_profit = round(ledger_revenue - reconciled_feed_cost, 2)
 
     return {
         "settings": cfg,
+        "window": clean_window,
+        "window_label": EGG_WINDOW_LABELS[clean_window],
+        "window_start": window_start_iso,
+        "window_collected": window_collected,
+        "window_dozens_collected": window_packs_collected,
         "active_species": active_species,
         "active_meta": active_meta,
         "enabled_species": enabled_species,

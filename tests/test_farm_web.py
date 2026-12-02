@@ -4275,6 +4275,27 @@ class FarmWebTest(unittest.TestCase):
             data={"species": "chicken", "log_date": "2026-11-16", "total_collected": "120", "cracked_unusable": "0"},
             follow_redirects=False,
         )
+        # Partial month with eggs only ($0 feed) & earlier month with feed only (0 eggs)
+        self.c.post(
+            "/eggs/log",
+            data={"species": "chicken", "log_date": "2026-12-01", "total_collected": "12", "cracked_unusable": "0"},
+            follow_redirects=False,
+        )
+        # Link an Iron Ledger Egg SKU & record a completed 2026 sale so Insights recognizes it
+        from inventory.sales import record_cash_sale
+        from shared.db import get_connection
+        conn = get_connection()
+        try:
+            cur = conn.execute(
+                "INSERT INTO skus (merchant_id, zettle_product_uuid, zettle_variant_uuid, name, variant_name, category, price_cents, sell_mode, active, updated_at) VALUES (?,?,?,?,?,?,?,?,1,?)",
+                (1, "ins-egg-p", "ins-egg-v", "Chicken Eggs", "1 Dozen", "Eggs", 600, "unit", "2026-01-01T00:00:00"),
+            )
+            egg_sku = int(cur.lastrowid)
+            conn.commit()
+        finally:
+            conn.close()
+        self.c.post("/eggs/settings", data={"ledger_sku_id": str(egg_sku), "bag_price": "22.00"}, follow_redirects=False)
+        record_cash_sale(1, "ins-egg-sale-1", [{"sku_id": egg_sku, "quantity": 4}], occurred_at="2026-11-18T14:00:00", payment_type="cash")
 
         # 4. Verify /financials?tab=insights & all sections render cleanly
         ins_resp = self.c.get("/financials?tab=insights&year=2026")
@@ -4290,13 +4311,22 @@ class FarmWebTest(unittest.TestCase):
         self.assertIn("$8.00/bale", ins_html)
         self.assertIn("Enterprise Spend &amp; Cash P&amp;L Scorecard", ins_html)
         self.assertIn("Laying Flocks &amp; Eggs", ins_html)
+        self.assertNotIn("Link egg SKU in Settings", ins_html)
+        self.assertIn("$24.00", ins_html)
         self.assertIn("Alpaca &amp; Fiber Herds", ins_html)
         self.assertIn("Egg Feed Cost per Dozen by Month", ins_html)
         self.assertIn("$13.60", ins_html)  # Oct: $68 / 5 doz
         self.assertIn("$7.70", ins_html)   # Nov: $77 / 10 doz
+        # Avg only divides tracked months (Oct+Nov: ($68+$77) / 15 doz = $9.67), ignoring Dec's $0 feed & Sep's $65 feed-only
+        self.assertIn("$9.67/doz", ins_html)
+        self.assertIn("2 tracked mo", ins_html)
+        self.assertNotIn("Lowest: Dec", ins_html)
         self.assertIn("Batch-to-Batch Actuals &amp; FCR Benchmarks", ins_html)
         self.assertIn("Spring Broilers", ins_html)
         self.assertIn("2.22", ins_html)
+        self.assertIn('class="resp-table"', ins_html)
+        self.assertIn('class="resp-cards"', ins_html)
+        self.assertIn('class="table-scroll"', ins_html)
         self.assertEqual(self.c.get("/financials?tab=insights&year=all").status_code, 200)
 
         # 5. Apply 1-click preset calibration sync for layer feed
@@ -4825,6 +4855,39 @@ class FarmWebTest(unittest.TestCase):
         ]:
             resp = c_staff.get(path, follow_redirects=False) if method == "GET" else c_staff.post(path, follow_redirects=False, **kw)
             self.assertEqual(resp.status_code, 403, f"Expected 403 for staff {method} {path}")
+
+    def test_eggs_rolling_window_and_negative_money_formatting(self):
+        from datetime import date, timedelta
+        from homestead.db.eggs import add_egg_log, add_layer_feed_log, compute_egg_dashboard
+
+        self.c.post(
+            "/register",
+            data={"display_name": "Steve", "username": "steve", "password": "secret"},
+            follow_redirects=False,
+        )
+        today = date.today()
+        old_d = (today - timedelta(days=500)).isoformat()
+        recent_d = (today - timedelta(days=5)).isoformat()
+        add_layer_feed_log(1, old_d, bags=4, feed_lbs=200.0, cost_total=120.0, feed_type="layer", vendor="Old Store", species_tags="chicken")
+        add_layer_feed_log(1, recent_d, bags=1, feed_lbs=50.0, cost_total=24.0, feed_type="layer", vendor="Current Store", species_tags="chicken")
+        add_egg_log(1, old_d, total_collected=24)
+        add_egg_log(1, recent_d, total_collected=12)
+
+        d12 = compute_egg_dashboard(1, window="12m")
+        d_all = compute_egg_dashboard(1, window="all")
+        self.assertEqual(d12["window"], "12m")
+        self.assertAlmostEqual(d12["species_logged_feed_cost"], 24.0, places=2)
+        self.assertAlmostEqual(d_all["species_logged_feed_cost"], 144.0, places=2)
+
+        r_12 = self.c.get("/eggs?window=12m")
+        self.assertEqual(r_12.status_code, 200)
+        self.assertIn("Last 12 mo", r_12.text)
+        self.assertIn("24.00", r_12.text)
+        self.assertNotIn("$-", r_12.text)
+
+        r_6 = self.c.get("/eggs?window=6m")
+        self.assertEqual(r_6.status_code, 200)
+        self.assertIn("Last 6 mo", r_6.text)
 
 
 if __name__ == "__main__":

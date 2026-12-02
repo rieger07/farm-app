@@ -37,11 +37,14 @@ def eggs_page(
     request: Request,
     species: str = "",
     tab: str = "daily",
+    window: str = "12m",
     msg: str = "",
     user: dict = Depends(current_user),
 ):
     bag_weight = get_bag_weight(user_id=user["id"])
-    dash = compute_egg_dashboard(user["id"], bag_weight=bag_weight, species=species or None)
+    dash = compute_egg_dashboard(
+        user["id"], bag_weight=bag_weight, species=species or None, window=window
+    )
     clean_tab = tab if tab in ("daily", "inventory", "flock") else "daily"
     return _render(
         request, "eggs.html", user, "eggs",

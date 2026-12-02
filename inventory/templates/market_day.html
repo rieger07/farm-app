@@ -669,7 +669,7 @@
   <h2 style="margin-top:0">Edit Market Day Details</h2>
   <form method="post" action="/market-day/details" style="display:flex;flex-direction:column;gap:12px">
     <input type="hidden" name="market_date" id="em-orig-date">
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+    <div class="fgrid">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Date
         <input type="date" name="new_market_date" id="em-date" required>
       </label>
@@ -681,7 +681,7 @@
         </select>
       </label>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+    <div class="fgrid-3">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Booth fee ($)
         <input type="number" step="0.01" min="0" name="booth_fee" id="em-booth">
       </label>

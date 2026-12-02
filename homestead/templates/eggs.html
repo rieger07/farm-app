@@ -13,7 +13,7 @@
   <div class="seg-group" role="tablist" aria-label="Laying species">
     {% for sp in dash.enabled_species %}
       {% set sm = dash.species_summaries[sp] %}
-      <a href="/eggs?species={{ sp }}&amp;tab={{ active_tab }}"
+      <a href="/eggs?species={{ sp }}&amp;tab={{ active_tab }}&amp;window={{ dash.window }}"
          class="seg-btn {{ 'on' if sp == dash.active_species }}"
          role="tab" aria-selected="{{ 'true' if sp == dash.active_species else 'false' }}">
         <span>{{ sm.label }}</span>
@@ -45,21 +45,21 @@
     <small>Iron Ledger Cartons</small>
     {% if dash.linked_sku %}
       <div class="big">{{ '%.0f'|format(dash.linked_sku.on_hand) }} {{ dash.pack_unit }}</div>
-      <small>{{ dash.ledger_dozens_sold }} {{ dash.pack_unit }} sold · <b>${{ '%.2f'|format(dash.ledger_revenue) }}</b> sales</small>
+      <small>{{ dash.ledger_dozens_sold }} {{ dash.pack_unit }} sold · <b>{{ dash.ledger_revenue|money }}</b> ({{ dash.window_label }})</small>
     {% else %}
       <div class="big">—</div>
       <small><a href="#inventory" onclick="switchEggTab('inventory');return false" class="link" style="padding:0">Link {{ dash.active_meta.label }} Egg SKU →</a></small>
     {% endif %}
   </div>
   <div class="card">
-    <small>Feed Cost / {{ dash.pack_unit_full }}</small>
+    <small>Feed Cost / {{ dash.pack_unit_full }} · {{ dash.window_label }}</small>
     <div class="big">${{ '%.2f'|format(dash.cost_per_dozen) }}</div>
-    <small>${{ '%.2f'|format(dash.reconciled_feed_cost) }} eaten{% if dash.species_logged_feed_cost > 0 %} (${{ '%.2f'|format(dash.species_logged_feed_cost) }} allocated){% endif %}{% if dash.linked_sku %} · Net <b>${{ '%.2f'|format(dash.net_egg_profit) }}</b>{% endif %}</small>
+    <small>{{ dash.reconciled_feed_cost|money }} eaten{% if dash.species_logged_feed_cost > 0 %} ({{ dash.species_logged_feed_cost|money }} bought · {{ dash.window_label }}){% endif %}{% if dash.linked_sku %} · Net <b>{{ dash.net_egg_profit|money }}</b>{% endif %}</small>
   </div>
 </div>
 
 <!-- Sub-tabs to keep primary daily collection immediate and eliminate vertical form bloat -->
-<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:14px">
+<div class="flex-between mb-md">
   <div class="seg-group" id="egg-subtabs" role="tablist" aria-label="Egg management sections">
     <button type="button" class="seg-btn {{ 'on' if active_tab == 'daily' }}" data-tab="daily" onclick="switchEggTab('daily')">Daily</button>
     <button type="button" class="seg-btn {{ 'on' if active_tab == 'inventory' }}" data-tab="inventory" onclick="switchEggTab('inventory')">
@@ -67,6 +67,12 @@
       {% if dash.ready_dozens > 0 %}<span class="seg-badge">{{ dash.ready_dozens }} {{ dash.pack_unit }}</span>{% endif %}
     </button>
     <button type="button" class="seg-btn {{ 'on' if active_tab == 'flock' }}" data-tab="flock" onclick="switchEggTab('flock')">Flock &amp; Feed</button>
+  </div>
+  <div class="seg-group" role="navigation" aria-label="Egg economics timeframe">
+    {% for wk, wlbl in (('6m', '6 mo'), ('12m', '12 mo'), ('ytd', 'YTD'), ('all', 'All')) %}
+      <a href="/eggs?species={{ dash.active_species }}&amp;tab={{ active_tab }}&amp;window={{ wk }}"
+         class="seg-btn {{ 'on' if dash.window == wk }}">{{ wlbl }}</a>
+    {% endfor %}
   </div>
 </div>
 
@@ -347,7 +353,7 @@
       </div>
       <p class="sub mb-md">
         Total daily burn: <b>{{ '%.1f'|format(dash.total_daily_feed_burn_lbs) }} lb/d</b> ({{ '%.1f'|format(dash.monthly_bags) }} bags/mo)
-        · Total spent: <b>{{ dash.logged_feed_cost|money }} ({{ '%.1f'|format(dash.logged_feed_lbs) }} lb)</b>
+        · Spent ({{ dash.window_label }}): <b>{{ dash.logged_feed_cost|money }} ({{ '%.1f'|format(dash.logged_feed_lbs) }} lb)</b>
       </p>
 
       {% if dash.layer_bought_lbs > 0 or dash.scratch_bought_lbs > 0 %}
@@ -424,8 +430,18 @@ function switchEggTab(tab) {
   try {
     const url = new URL(window.location.href);
     url.searchParams.set('tab', tab);
+    if (!url.searchParams.get('window')) {
+      url.searchParams.set('window', {{ dash.window|tojson }});
+    }
     window.history.replaceState({}, '', url.toString());
   } catch (e) {}
+  document.querySelectorAll('[aria-label="Egg economics timeframe"] a').forEach(a => {
+    try {
+      const u = new URL(a.href, window.location.origin);
+      u.searchParams.set('tab', tab);
+      a.href = u.pathname + u.search;
+    } catch (e) {}
+  });
 }
 function syncFeedTags(changed) {
   const boxes = Array.from(document.querySelectorAll('#feed-tag-chips input[type="checkbox"]'));
