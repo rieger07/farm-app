@@ -6,6 +6,9 @@
   <div><h1>Settings</h1><p class="sub">Shared farm workspace, family access, species presets, notifications, and backups.</p></div>
 </div>
 {% if msg %}<div class="notice{{ ' err' if msg.startswith('Error:') else '' }}">{{ msg }}</div>{% endif %}
+{% if demo_mode %}
+<div class="notice warn mb-md"><b>Demo Mode:</b> External integrations (Google Drive receipts, ntfy alerts, AI receipt OCR), password/member changes, and backup restores are paused in the public sandbox.</div>
+{% endif %}
 
 <div class="card ws-card" id="farm-members">
   <div class="ws-head">

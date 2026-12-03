@@ -21,6 +21,7 @@ from homestead.routes import (
     settings,
 )
 from homestead.web import BASE, _LoginRedirect, templates
+from shared.demo import DemoModeMiddleware, HOMESTEAD_BLOCKED_RULES, HOMESTEAD_DEMO_COOKIE
 from shared.web import RevalidatingStatic, mount_shared_static
 
 
@@ -31,6 +32,13 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Homestead Planner", lifespan=lifespan)
+app.add_middleware(
+    DemoModeMiddleware,
+    app_name="homestead",
+    cookie_name=HOMESTEAD_DEMO_COOKIE,
+    blocked_rules=HOMESTEAD_BLOCKED_RULES,
+    redirect_fallback="/",
+)
 app.mount("/static", RevalidatingStatic(directory=BASE / "static"), name="static")
 mount_shared_static(app, templates)
 

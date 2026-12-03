@@ -21,6 +21,13 @@ from homestead.web import (
     current_user,
     templates,
 )
+from shared.db import is_demo_request
+from shared.demo import (
+    DEMO_SESSION_MAX_AGE,
+    HOMESTEAD_DEMO_COOKIE,
+    ensure_demo_db,
+    is_demo_enabled,
+)
 from shared.web import safe_redirect
 
 router = APIRouter()
@@ -89,6 +96,7 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
     if not user:
         return RedirectResponse("/login?msg=" + quote_plus("Invalid username or password."), status_code=303)
     resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(HOMESTEAD_DEMO_COOKIE)
     _set_session_cookie(resp, request, user["id"])
     return resp
 
@@ -107,6 +115,7 @@ def register_submit(
     except ValueError as exc:
         return RedirectResponse("/login?msg=" + quote_plus(str(exc)), status_code=303)
     resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(HOMESTEAD_DEMO_COOKIE)
     _set_session_cookie(resp, request, user["id"])
     return resp
 
@@ -118,4 +127,50 @@ def logout_submit(request: Request):
         delete_user_session(tok)
     resp = RedirectResponse("/login", status_code=303)
     resp.delete_cookie(COOKIE)
+    resp.delete_cookie(HOMESTEAD_DEMO_COOKIE)
+    return resp
+
+
+@router.get("/demo")
+def demo_enter(request: Request, next: str = "/"):
+    if not is_demo_enabled():
+        return RedirectResponse("/login", status_code=303)
+    ensure_demo_db(force=False)
+    target = "/" if not next or next.startswith(("/demo", "/login", "/logout")) else next
+    resp = safe_redirect(target, fallback="/")
+    resp.set_cookie(
+        HOMESTEAD_DEMO_COOKIE,
+        "1",
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(request),
+        max_age=DEMO_SESSION_MAX_AGE,
+    )
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@router.post("/demo/reset")
+def demo_reset_submit(next_url: str = Form("/")):
+    if not is_demo_request():
+        return RedirectResponse("/demo", status_code=303)
+    did_reset, status = ensure_demo_db(force=True)
+    if did_reset:
+        msg = "Demo environment restored to its clean Meadowbrook baseline."
+    elif status.startswith("cooldown:"):
+        secs = status.split(":", 1)[1]
+        msg = f"Demo was just reset. Please wait {secs}s before resetting again."
+    else:
+        msg = "Demo environment is up to date."
+    dest = "/" if not next_url or next_url.startswith(("/demo", "/login", "/logout")) else next_url
+    return safe_redirect(dest, fallback="/", msg=msg, msg_param="demo_msg")
+
+
+@router.get("/demo/exit")
+@router.post("/demo/exit")
+def demo_exit():
+    resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(HOMESTEAD_DEMO_COOKIE)
+    resp.headers["Cache-Control"] = "no-store"
     return resp

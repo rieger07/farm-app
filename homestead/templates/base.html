@@ -38,7 +38,11 @@
     <div class="who">
       <b>{{ user.merchant_name or user.display_name or user.username }}</b>
       <small>{{ user.display_name or user.username }} · {{ user.role or 'owner' }}{% if user.is_admin %} · super admin{% endif %}</small>
+      {% if demo_mode %}
+      <form method="post" action="/demo/exit"><button class="link">Exit demo</button></form>
+      {% else %}
       <form method="post" action="/logout"><button class="link">Sign out</button></form>
+      {% endif %}
     </div>
   </aside>
   <main class="main">
@@ -46,7 +50,29 @@
       <span>{{ user.merchant_name or 'Homestead Planner' }}</span>
       <span class="pill green">{{ active_count }} active batch{{ '' if active_count == 1 else 'es' }}</span>
     </header>
+    {% if demo_mode %}
+    <div class="demo-banner" role="region" aria-label="Live demo controls">
+      <div class="demo-banner-left">
+        <span class="demo-pill">Live Demo</span>
+        <span><b>Meadowbrook Heritage Farm</b> · Interactive sandbox (resets every {{ demo_reset_hours }}h)</span>
+      </div>
+      <div class="demo-banner-actions">
+        <a href="{{ other_demo_url }}" class="btn sm">Try Iron Ledger Demo ↗</a>
+        <a href="https://www.ironcladsystems.dev/contact" target="_blank" rel="noopener" class="btn sm">Contact us</a>
+        <form method="post" action="/demo/reset" class="inline-form">
+          <input type="hidden" name="next_url" value="{{ request.url.path }}">
+          <button type="submit" class="btn sm">Reset demo</button>
+        </form>
+        <form method="post" action="/demo/exit" class="inline-form">
+          <button type="submit" class="btn sm danger">Exit demo</button>
+        </form>
+      </div>
+    </div>
+    {% endif %}
     <div class="content">
+      {% if demo_mode and request.query_params.get('demo_msg') %}
+      <div class="notice warn">{{ request.query_params.get('demo_msg') }}</div>
+      {% endif %}
       {% if sub_active in ('eggs', 'herds') %}
       <div class="subnav-bar" role="navigation" aria-label="Flock and herd sections">
         <a href="/eggs" class="subnav-pill {{ 'on' if sub_active == 'eggs' }}">Eggs &amp; Laying Flock</a>

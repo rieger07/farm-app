@@ -35,6 +35,8 @@ from homestead.db.workspaces import (
 )
 from homestead.gdrive import GoogleDriveError
 from homestead.scheduling import compute_batch_schedule, get_batch_status_badge
+from shared.db import is_demo_request
+from shared.demo import demo_reset_hours, get_demo_user, iron_ledger_demo_url
 
 BASE = Path(__file__).resolve().parent
 COOKIE = "homestead_session"
@@ -153,12 +155,18 @@ def _render(request: Request, tpl: str, user: dict, active: str, **kw) -> HTMLRe
             "sub_active": active,
             "active_count": active_count,
             "today_iso": date.today().isoformat(),
+            "demo_mode": is_demo_request(),
+            "demo_reset_hours": demo_reset_hours(),
+            "other_demo_url": iron_ledger_demo_url(),
             **kw,
         },
     )
 
 
 def optional_user(request: Request) -> dict | None:
+    if is_demo_request():
+        demo_u = get_demo_user()
+        return resolve_homestead_workspace(demo_u) if demo_u else None
     tok = request.cookies.get(COOKIE)
     user = get_user_by_session_token(tok) if tok else None
     if not user:
@@ -471,6 +479,8 @@ async def _resolve_receipt_attachment(
 ) -> tuple[str, str, str | None]:
     manual_url = (receipt_url or "").strip()
     if receipt_file and receipt_file.filename:
+        if is_demo_request():
+            return manual_url, "", "File uploads are disabled in Demo Mode."
         raw = await receipt_file.read()
         if raw:
             try:

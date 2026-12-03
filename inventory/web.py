@@ -19,6 +19,8 @@ from inventory.merchants import (
 )
 from inventory.sales import money
 from shared.auth import create_user_session, get_user_by_session_token
+from shared.db import is_demo_request
+from shared.demo import demo_reset_hours, get_demo_user, homestead_demo_url
 
 
 BASE = Path(__file__).parent
@@ -292,6 +294,13 @@ class Forbidden(Exception):
 
 
 def current_ctx(request: Request) -> Ctx:
+    if is_demo_request():
+        demo_u = get_demo_user()
+        if not demo_u:
+            raise NeedsLogin()
+        membership = get_membership(demo_u["id"], is_admin=False)
+        workspaces = list_user_merchants(demo_u["id"], is_admin=False)
+        return Ctx(demo_u, membership, workspaces)
     user = get_user_by_session_token(request.cookies.get(COOKIE, ""))
     if not user:
         raise NeedsLogin()
@@ -354,6 +363,9 @@ def render(request: Request, name: str, ctx: Ctx, active: str, **extra):
             "billing_sub": sub,
             "billing_grace": grace_flag == "grace",
             "nav": nav,
+            "demo_mode": is_demo_request(),
+            "demo_reset_hours": demo_reset_hours(),
+            "other_demo_url": homestead_demo_url(),
             **extra,
         },
     )
