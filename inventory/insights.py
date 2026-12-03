@@ -336,6 +336,7 @@ def suggest_pack_list(
     until_iso: str,
     tz,
     utc_windows: list[tuple[str, str]] | None = None,
+    season_months: tuple[int, ...] | None = None,
 ) -> dict:
     """Build a suggested pack list per market day with 1.25x (or 1.5x if sold out) buffer & stock shortage flags."""
     import math
@@ -362,7 +363,8 @@ def suggest_pack_list(
         stock_rows = conn.execute(
             """
             SELECT k.id AS sku_id,
-                   COALESCE(SUM(l.delta), 0) AS on_hand
+                   COALESCE(SUM(l.delta), 0) AS on_hand,
+                   SUM(CASE WHEN COALESCE(l.reason, '') != 'sale' THEN 1 ELSE 0 END) AS tracked_entries
             FROM skus k
             LEFT JOIN stock_ledger l ON l.sku_id = k.id
             WHERE k.merchant_id = ? AND k.active = 1
@@ -385,13 +387,21 @@ def suggest_pack_list(
         conn.close()
 
     on_hand_by_sku = {int(r["sku_id"]): float(r["on_hand"] or 0) for r in stock_rows}
+    tracked_by_sku = {
+        int(r["sku_id"]): (int(r["tracked_entries"] or 0) > 0 or float(r["on_hand"] or 0) > 0)
+        for r in stock_rows
+    }
+    month_filter = set(season_months) if season_months else None
     days_seen: set[str] = set()
     by_key: dict[tuple, dict] = {}
     sold_by_day_sku: dict[tuple[str, int], float] = {}
 
     for r in rows:
         dt = datetime.fromisoformat(str(r["occurred_at"]).replace("Z", "")[:19]).replace(tzinfo=timezone.utc)
-        d_str = dt.astimezone(tz).date().isoformat()
+        local_d = dt.astimezone(tz).date()
+        if month_filter is not None and local_d.month not in month_filter:
+            continue
+        d_str = local_d.isoformat()
         days_seen.add(d_str)
         sid = int(r["sku_id"]) if r["sku_id"] is not None else None
         name = str(r["name_snapshot"] or "Item")
@@ -432,8 +442,10 @@ def suggest_pack_list(
         sid = entry["sku_id"]
         avg_day = entry["total_qty"] / n_days
         on_hand = on_hand_by_sku.get(sid) if sid is not None else None
+        stock_tracked = bool(tracked_by_sku.get(sid, False)) if sid is not None else False
         booth_sold_out = sid is not None and sid in booth_sellout_skus
-        sold_out = (on_hand is not None and on_hand <= 1e-6) or booth_sold_out
+        home_sold_out = stock_tracked and on_hand is not None and on_hand <= 1e-6
+        sold_out = home_sold_out or booth_sold_out
         mult = 1.5 if sold_out else 1.25
         if entry["sell_mode"] == "lb_stock_lb":
             pack_qty = fmt_qty(math.ceil(avg_day * mult * 2) / 2.0)
@@ -442,7 +454,7 @@ def suggest_pack_list(
             pack_qty = max(1, math.ceil(avg_day * mult))
             unit = "units"
         short_by = 0
-        if on_hand is not None and on_hand < pack_qty:
+        if stock_tracked and on_hand is not None and on_hand < pack_qty:
             short_by = fmt_qty(pack_qty - max(0.0, on_hand))
             if short_by > 0:
                 short_count += 1
@@ -454,7 +466,8 @@ def suggest_pack_list(
                 "avg_per_day": round(avg_day, 1),
                 "pack_qty": pack_qty,
                 "unit": unit,
-                "on_hand": fmt_qty(on_hand) if on_hand is not None else None,
+                "stock_tracked": stock_tracked,
+                "on_hand": fmt_qty(on_hand) if (on_hand is not None and stock_tracked) else None,
                 "sold_out": sold_out,
                 "booth_sold_out": booth_sold_out,
                 "short_by": short_by,

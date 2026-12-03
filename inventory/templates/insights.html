@@ -83,6 +83,10 @@
   <div class="filters" style="border-bottom:1px solid var(--line)">
     <small class="muted">Avg/day × 1.25 buffer (1.5× if sold out)</small>
     <div class="right row" style="align-items:center">
+      <div class="seg-group" role="group" aria-label="Pack list history window">
+        <a href="{{ ins_href(pack_mode='period') }}" class="seg-btn {{ 'on' if pack_mode == 'period' }}">Recent ({{ period_label }})</a>
+        <a href="{{ ins_href(pack_mode='season') }}" class="seg-btn {{ 'on' if pack_mode == 'season' }}">{{ seasonal.current_season.label }} history</a>
+      </div>
       <button type="button" class="link" style="padding:0" onclick="resetPackChecks()">Reset checks</button>
       <button type="button" class="btn sm" id="copy-pack-btn" onclick="copyPackList()">Copy pack list</button>
       <a href="/market-day" class="btn sm primary">Pack in Market day →</a>
@@ -102,14 +106,16 @@
         <td class="num">{{ it.avg_per_day }}</td>
         <td class="num"><b>{{ it.pack_qty }}</b> <small class="inline">{{ it.unit }}</small></td>
         <td class="num">
-          {% if it.on_hand is not none %}
+          {% if not it.stock_tracked %}
+            <span class="muted">Untracked</span>
+          {% elif it.on_hand is not none %}
             {{ it.on_hand }}
             {% if it.short_by %}<span class="pill red" style="margin-left:6px">Short {{ it.short_by }}</span>{% endif %}
           {% else %}—{% endif %}
         </td>
       </tr>
     {% else %}
-      <tr><td colspan="5" class="empty">No sales history in this period to build a pack list yet.</td></tr>
+      <tr><td colspan="5" class="empty">No sales history in this window to build a pack list yet.</td></tr>
     {% endfor %}
     </tbody>
   </table>
@@ -143,6 +149,191 @@
     };
   })();
   </script>
+</details>
+
+<details class="card table-card collapse-card" open style="margin-bottom:16px">
+  <summary>
+    <div>
+      <b>Seasonal product performance</b>
+      <small class="inline muted" style="margin-left:6px">All-time velocity normalized per sale day{% if seasonal.has_data %} · {{ seasonal.date_min }} to {{ seasonal.date_max }} · {{ seasonal.observed_seasons_count }}/4 seasons{% endif %}</small>
+    </div>
+    <span class="chev" aria-hidden="true">▾</span>
+  </summary>
+  <div class="filters season-toolbar">
+    <div class="seg-group" role="group" aria-label="Seasonal grouping granularity">
+      <a href="{{ ins_href(season_view='seasons') }}" class="seg-btn {{ 'on' if season_view == 'seasons' }}">4 Seasons</a>
+      <a href="{{ ins_href(season_view='months') }}" class="seg-btn {{ 'on' if season_view == 'months' }}">12 Months</a>
+    </div>
+    <div class="seg-group" role="group" aria-label="Sales source">
+      <a href="{{ ins_href(season_src='all') }}" class="seg-btn {{ 'on' if seasonal.source == 'all' }}">All</a>
+      <a href="{{ ins_href(season_src='pos') }}" class="seg-btn {{ 'on' if seasonal.source == 'pos' }}">POS &amp; Quick Sale</a>
+      <a href="{{ ins_href(season_src='homestead') }}" class="seg-btn {{ 'on' if seasonal.source == 'homestead' }}">Homestead</a>
+    </div>
+    <div class="seg-group" role="group" aria-label="Product or category view">
+      <a href="{{ ins_href(season_group='item') }}" class="seg-btn {{ 'on' if seasonal.group_by == 'item' }}">Items</a>
+      <a href="{{ ins_href(season_group='category') }}" class="seg-btn {{ 'on' if seasonal.group_by == 'category' }}">Categories</a>
+    </div>
+    <div class="seg-group" role="group" aria-label="Metric normalization">
+      <a href="{{ ins_href(season_metric='revenue') }}" class="seg-btn {{ 'on' if seasonal.metric == 'revenue' }}">$/day</a>
+      <a href="{{ ins_href(season_metric='units') }}" class="seg-btn {{ 'on' if seasonal.metric == 'units' }}">Units/day</a>
+    </div>
+  </div>
+
+  {% if not seasonal.has_data %}
+  <div class="empty">No completed sales recorded yet{% if selected_mp_name %} for {{ selected_mp_name }}{% endif %}. Seasonal patterns appear as you record sales across seasons.</div>
+  {% else %}
+  <div class="season-body">
+    {% if seasonal.observed_seasons_count < 2 %}
+    <div class="notice mb-md">Only <b>1 season</b> of sales history is recorded so far{% if selected_mp_name %} at {{ selected_mp_name }}{% endif %}. Seasonal lift badges (Peak × vs. Year-round staple) unlock automatically once sales span 2+ seasons.</div>
+    {% endif %}
+
+    <div class="cards two mb-md">
+      <div class="card mb-0">
+        <div class="flex-between mb-sm">
+          <div>
+            <b>Best right now · {{ seasonal.current_season.label }}</b>
+            <small class="muted">{{ seasonal.current_season.months_label }} · {{ seasonal.seasons_meta | selectattr('key', 'equalto', seasonal.current_season.key) | map(attribute='active_days') | first }} active sale day(s)</small>
+          </div>
+          <a href="{{ ins_href(pack_mode='season') }}" class="btn sm">Use in Pack List</a>
+        </div>
+        {% for sp in seasonal.current_spotlight %}
+        <div class="season-spot-row">
+          <div>
+            <b>{{ sp.label }}</b>
+            <span class="pill {{ sp.badge_tone }}">{{ sp.badge_text }}</span>
+          </div>
+          <div class="text-right">
+            <b>{{ sp.rate_display }}</b>
+            <small class="muted">{{ sp.share_pct }}% of season</small>
+          </div>
+        </div>
+        {% else %}
+        <small class="muted">No historical sales recorded in {{ seasonal.current_season.label }} yet.</small>
+        {% endfor %}
+      </div>
+
+      <div class="card mb-0">
+        <div class="flex-between mb-sm">
+          <div>
+            <b>Up next · {{ seasonal.next_season.label }}</b>
+            <small class="muted">{{ seasonal.next_season.months_label }} · Prep stock ahead</small>
+          </div>
+          <span class="pill amber">Next season</span>
+        </div>
+        {% for sp in seasonal.next_spotlight %}
+        <div class="season-spot-row">
+          <div>
+            <b>{{ sp.label }}</b>
+            <span class="pill {{ sp.badge_tone }}">{{ sp.badge_text }}</span>
+          </div>
+          <div class="text-right">
+            <b>{{ sp.rate_display }}</b>
+            <small class="muted">{{ sp.share_pct }}% of season</small>
+          </div>
+        </div>
+        {% else %}
+        <small class="muted">No historical sales recorded in {{ seasonal.next_season.label }} yet.</small>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="resp-table">
+      <div class="table-scroll">
+        {% if season_view == 'months' %}
+        <table>
+          <thead>
+            <tr>
+              <th>{{ 'Category' if seasonal.group_by == 'category' else 'Item' }}</th>
+              <th>Peak</th>
+              {% for ml in seasonal.month_labels %}
+              <th class="num">{{ ml }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in seasonal.rows %}
+            <tr>
+              <td>
+                <b>{{ r.label }}</b>
+                {% if r.source_tag == 'homestead' %}<span class="pill gray">Homestead</span>{% endif %}
+                <small class="muted">{{ r.total_rev_cents|money }} · {{ r.total_units }} units</small>
+              </td>
+              <td><span class="pill {{ r.badge_tone }}">{{ r.peak_month_label }}</span></td>
+              {% for mc in r.months %}
+              <td class="num heat-cell heat-{{ mc.heat }}{{ ' heat-peak' if mc.is_peak }}">{{ mc.rate_display }}</td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <table>
+          <thead>
+            <tr>
+              <th>{{ 'Category' if seasonal.group_by == 'category' else 'Item' }}</th>
+              <th>Seasonal Pattern</th>
+              {% for sm in seasonal.seasons_meta %}
+              <th class="num">{{ sm.label }}<small>{{ sm.active_days }}d</small></th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in seasonal.rows %}
+            <tr>
+              <td>
+                <b>{{ r.label }}</b>
+                {% if r.source_tag == 'homestead' %}<span class="pill gray">Homestead</span>{% endif %}
+                <small class="muted">{{ r.total_rev_cents|money }} · {{ r.total_units }} units</small>
+              </td>
+              <td><span class="pill {{ r.badge_tone }}">{{ r.badge_text }}</span></td>
+              {% for sm in seasonal.seasons_meta %}
+              {% set sc = r.seasons[sm.key] %}
+              <td class="num heat-cell heat-{{ sc.heat }}{{ ' heat-peak' if sc.is_peak }}">
+                <b>{{ sc.rate_display }}</b>
+                {% if sc.days > 0 and sc.rev_cents > 0 %}<small class="muted">{{ sc.rev_cents|money }} · {{ sc.share_pct }}%</small>{% endif %}
+              </td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="resp-cards">
+      {% for r in seasonal.rows %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div>
+            <b>{{ r.label }}</b>
+            <small class="muted">{{ r.total_rev_cents|money }} · {{ r.total_units }} units{% if r.source_tag == 'homestead' %} · Homestead{% endif %}</small>
+          </div>
+          <span class="pill {{ r.badge_tone }}">{{ r.badge_text if season_view == 'seasons' else ('Peak: ' ~ r.peak_month_label) }}</span>
+        </div>
+        <div class="m-card-grid">
+          {% if season_view == 'months' %}
+            {% for mc in r.top_months %}
+            <div class="m-card-kv heat-cell heat-{{ mc.heat }}{{ ' heat-peak' if mc.is_peak }}">
+              <small>{{ mc.label }}</small>
+              <b>{{ mc.rate_display }} ({{ mc.rev_cents|money }})</b>
+            </div>
+            {% endfor %}
+          {% else %}
+            {% for sm in seasonal.seasons_meta %}
+            {% set sc = r.seasons[sm.key] %}
+            <div class="m-card-kv heat-cell heat-{{ sc.heat }}{{ ' heat-peak' if sc.is_peak }}">
+              <small>{{ sm.label }} ({{ sm.active_days }}d)</small>
+              <b>{{ sc.rate_display }}{% if sc.rev_cents > 0 %} · {{ sc.share_pct }}%{% endif %}</b>
+            </div>
+            {% endfor %}
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
 </details>
 
 <details class="card table-card collapse-card" style="margin-bottom:16px">

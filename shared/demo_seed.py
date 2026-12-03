@@ -786,11 +786,52 @@ def seed_demo_database(
         (demo_uid, mgr_uid, mgr_uid, now_utc, now_utc),
     )
 
-    # 9. Iron Ledger Sales History (~40 days) & Stock Ledger Reconciliation
+    # 9. Iron Ledger Sales History (All 4 seasons across ~335 days + Stock Ledger Reconciliation)
+    # Build clear seasonal velocity profiles while preserving recent sales & Honey stock = 3.
     sale_events: list[tuple[datetime, str, str, list[tuple[str, int]]]] = []
-    for d_off in range(-40, 0):
+    for d_off in range(-335, 0):
         tx_day = ref + timedelta(days=d_off)
-        count = 2 + (1 if tx_day.weekday() == 5 else 0) + (rng.randint(0, 1))
+        m = tx_day.month
+        is_recent = d_off >= -45
+        # Weekend / Saturday market boost plus ~1-2 sale days per week earlier in the year
+        if tx_day.weekday() == 5:
+            count = 3 + rng.randint(0, 1)
+        elif is_recent:
+            count = 2 + rng.randint(0, 1)
+        elif tx_day.weekday() in (2, 4):
+            count = 1
+        else:
+            continue
+
+        if m in (3, 4, 5):  # Spring: Chicken & Duck eggs surge
+            pick_pool = (
+                ["eggs_chicken"] * 5
+                + ["eggs_duck"] * 4
+                + ["chicken_whole"] * 2
+                + ["pork_sausage", "honey_jar", "alpaca_yarn"]
+            )
+        elif m in (6, 7, 8):  # Summer: Pasture Chicken & Totes surge
+            pick_pool = (
+                ["chicken_whole"] * 5
+                + ["market_tote"] * 4
+                + ["eggs_chicken"] * 4
+                + ["eggs_duck", "pork_chops"]
+            )
+        elif m in (9, 10, 11):  # Fall: Honey & Pork Chops surge
+            pick_pool = (
+                ["pork_chops"] * 5
+                + ["honey_jar"] * 4
+                + ["eggs_chicken"] * 4
+                + ["pork_sausage", "chicken_whole", "alpaca_yarn"]
+            )
+        else:  # Winter: Alpaca Yarn & Breakfast Sausage surge
+            pick_pool = (
+                ["alpaca_yarn"] * 5
+                + ["pork_sausage"] * 5
+                + ["eggs_chicken"] * 4
+                + ["pork_chops", "honey_jar"]
+            )
+
         for _ in range(count):
             hr = rng.randint(9, 16)
             mn = rng.randint(0, 59)
@@ -801,27 +842,11 @@ def seed_demo_database(
                 src = "cash"
                 r_pm = rng.random()
                 pm = "cash" if r_pm < 0.55 else ("venmo" if r_pm < 0.85 else "paypal")
-            pick_pool = [
-                "eggs_chicken",
-                "eggs_chicken",
-                "eggs_duck",
-                "chicken_whole",
-                "pork_chops",
-                "pork_sausage",
-                "alpaca_yarn",
-                "market_tote",
-            ]
             chosen_key = rng.choice(pick_pool)
-            lines = [(chosen_key, rng.randint(1, 2))]
+            lines = [(chosen_key, 1 if chosen_key in ("honey_jar", "chicken_whole") else rng.randint(1, 2))]
             if rng.random() < 0.3:
                 lines.append(("eggs_chicken", 1))
             sale_events.append((when, src, pm, lines))
-
-    # Add exactly 5 Honey jar sales across the last 25 days so initial=8 -> ending stock=3
-    for h_off in (-24, -17, -11, -6, -3):
-        sale_events.append(
-            (datetime.combine(ref + timedelta(days=h_off), time(11, 30, 0)), "cash", "cash", [("honey_jar", 1)])
-        )
 
     sold_counts: dict[str, int] = {k: 0 for k in sku_map}
     for _, _, _, lines in sale_events:
@@ -831,7 +856,7 @@ def seed_demo_database(
 
     # Seed initial stock accounting for prior egg packs (+43) and yarn mill output (+14)
     extra_restocks = {"eggs_chicken": 43, "alpaca_yarn": 14}
-    init_date = _iso_dt(ref + timedelta(days=-45), 8, 0)
+    init_date = _iso_dt(ref + timedelta(days=-345), 8, 0)
     for k, (sid, _, _, target_stock) in sku_map.items():
         needed = max(target_stock + sold_counts[k] - extra_restocks.get(k, 0), 4)
         conn.execute(

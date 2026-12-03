@@ -148,6 +148,20 @@ details.collapse-card[open]>summary .chev{transform:rotate(180deg)}
 .cal-foot{display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:var(--muted)}
 .cal-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:4px;vertical-align:middle}
 
+/* Seasonal product performance heatmap & spotlights */
+.season-toolbar{border-bottom:1px solid var(--line);flex-wrap:wrap;gap:8px}
+.season-body{padding:14px 16px}
+.season-spot-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--line)}
+.season-spot-row:first-of-type{border-top:0;padding-top:2px}
+.heat-cell{border-radius:6px;transition:background-color .15s}
+.heat-0{color:var(--muted)}
+.heat-1{background:rgba(45,90,67,.06)}
+.heat-2{background:rgba(45,90,67,.12)}
+.heat-3{background:rgba(45,90,67,.20)}
+.heat-4{background:rgba(45,90,67,.30);font-weight:700}
+.heat-peak{box-shadow:inset 0 0 0 1.5px var(--green)}
+.m-card-kv.heat-cell{padding:6px 8px}
+
 @media(max-width:860px){
   .filters{flex-wrap:wrap;padding:10px 12px;gap:8px}
   .filters input{flex:1 1 100%;max-width:none}

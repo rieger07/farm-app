@@ -14,6 +14,7 @@ from inventory.insights import (
     recommend_cash_drawer,
     suggest_pack_list,
 )
+from inventory.seasonal import seasonal_product_performance
 from inventory.market_day import delete_market_day_safely
 from inventory.marketplaces import (
     WEATHER_OPTIONS,
@@ -297,6 +298,11 @@ def insights_page(
     date_to: str = Query("", alias="to"),
     market_date: str = Query("", alias="date"),
     marketplace: str = Query(""),
+    season_src: str = Query("all"),
+    season_group: str = Query("item"),
+    season_view: str = Query("seasons"),
+    season_metric: str = Query("revenue"),
+    pack_mode: str = Query("period"),
     msg: str = "",
     ctx: Ctx = Depends(require("insights")),
 ):
@@ -310,9 +316,55 @@ def insights_page(
     drawer = recommend_cash_drawer(
         ctx.merchant_id, rng["since"], rng["until"], local_tz(), utc_windows=utc_windows
     )
-    pack_list = suggest_pack_list(
-        ctx.merchant_id, rng["since"], rng["until"], local_tz(), utc_windows=utc_windows
+    clean_season_view = season_view if season_view in ("seasons", "months") else "seasons"
+    clean_pack_mode = pack_mode if pack_mode in ("period", "season") else "period"
+    seasonal = seasonal_product_performance(
+        ctx.merchant_id,
+        local_tz(),
+        marketplace_id=mp_id,
+        source=season_src,
+        group_by=season_group,
+        metric=season_metric,
     )
+    if clean_pack_mode == "season":
+        all_rng = _sales_query("all", "", "")
+        _, all_utc_windows = _resolve_marketplace_windows(ctx.merchant_id, marketplace, all_rng)
+        pack_list = suggest_pack_list(
+            ctx.merchant_id,
+            all_rng["since"],
+            all_rng["until"],
+            local_tz(),
+            utc_windows=all_utc_windows,
+            season_months=tuple(seasonal["current_season"]["months"]),
+        )
+    else:
+        pack_list = suggest_pack_list(
+            ctx.merchant_id, rng["since"], rng["until"], local_tz(), utc_windows=utc_windows
+        )
+
+    def _ins_href(**updates: str) -> str:
+        params: dict[str, str] = {
+            "period": rng["period"],
+            "marketplace": str(mp_id or ""),
+            "season_src": seasonal["source"],
+            "season_group": seasonal["group_by"],
+            "season_view": clean_season_view,
+            "season_metric": seasonal["metric"],
+            "pack_mode": clean_pack_mode,
+        }
+        if rng["period"] == "custom":
+            params["from"] = rng["date_from"]
+            params["to"] = rng["date_to"]
+        elif rng["period"] == "day":
+            params["date"] = rng["market_date"] or datetime.now(local_tz()).date().isoformat()
+        for k, v in updates.items():
+            if v is None:
+                params.pop(k, None)
+            else:
+                params[k] = str(v)
+        clean_params = [(k, v) for k, v in params.items() if v != ""]
+        return "/insights?" + urlencode(clean_params) if clean_params else "/insights"
+
     marketplaces = list_marketplaces(ctx.merchant_id)
     selected_mp_name = next((m["name"] for m in marketplaces if str(m["id"]) == str(mp_id or "")), "")
     for so in data["sellouts"]:
@@ -331,6 +383,10 @@ def insights_page(
         mp_analytics=mp_analytics,
         drawer=drawer,
         pack_list=pack_list,
+        seasonal=seasonal,
+        season_view=clean_season_view,
+        pack_mode=clean_pack_mode,
+        ins_href=_ins_href,
         marketplaces=marketplaces,
         selected_marketplace=str(mp_id or ""),
         selected_mp_name=selected_mp_name,

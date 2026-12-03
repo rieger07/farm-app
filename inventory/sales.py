@@ -856,7 +856,8 @@ def market_insights(
             WHERE k.merchant_id = ? AND k.active = 1
               AND COALESCE(k.item_type, 'product') != 'fee'
             GROUP BY k.id
-            HAVING COALESCE(SUM(l.delta), 0) <= 1e-6
+            HAVING SUM(CASE WHEN COALESCE(l.reason, '') != 'sale' THEN 1 ELSE 0 END) > 0
+               AND COALESCE(SUM(l.delta), 0) <= 1e-6
             """,
             (int(merchant_id),),
         ).fetchall()
