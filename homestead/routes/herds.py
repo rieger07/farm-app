@@ -32,6 +32,7 @@ from homestead.db.herds import (
     HERD_FEED_UNITS,
     HERD_SPECIES,
     HERD_TYPES,
+    classify_animal_role,
     delete_herd,
     delete_herd_animal,
     delete_herd_feed_log,
@@ -42,8 +43,10 @@ from homestead.db.herds import (
     save_herd,
     save_herd_animal,
     toggle_herd_animal_active,
+    update_batch_lineage,
 )
-from homestead.web import _render, _resolve_receipt_attachment, current_user
+from homestead.scheduling import get_batch_status_badge
+from homestead.web import _render, _resolve_receipt_attachment, _schedules_for_user, current_user
 
 router = APIRouter()
 
@@ -120,6 +123,90 @@ def herds_page(
     )
     can_manage = (user.get("role") or "owner") in ("owner", "manager")
 
+    linked_batches: list[dict] = []
+    linkable_batches: list[dict] = []
+    animal_litters: dict[int, list[dict]] = {}
+    dam_options: list[dict] = []
+    sire_options: list[dict] = []
+    if selected_herd:
+        sh_id = int(selected_herd["id"])
+        sh_sp = str(selected_herd.get("species") or "").lower()
+        anm_by_id = {int(a["id"]): a for a in animals}
+        for a in animals:
+            a_view = {**a, "role_kind": classify_animal_role(a.get("sex_role"))}
+            dam_options.append(a_view)
+            sire_options.append(a_view)
+        dam_options.sort(key=lambda a: (0 if a["role_kind"] == "dam" else 1, 0 if a["active"] else 1, a["name"].lower()))
+        sire_options.sort(key=lambda a: (0 if a["role_kind"] == "sire" else 1, 0 if a["active"] else 1, a["name"].lower()))
+
+        for s in _schedules_for_user(uid, include_archived=True):
+            b = s["batch"]
+            bid = int(b["id"])
+            if b.get("source_herd_id") == sh_id:
+                dam_id = int(b["dam_animal_id"]) if b.get("dam_animal_id") else None
+                sire_id = int(b["sire_animal_id"]) if b.get("sire_animal_id") else None
+                dam_nm = anm_by_id.get(dam_id, {}).get("name", "") if dam_id else ""
+                sire_nm = anm_by_id.get(sire_id, {}).get("name", "") if sire_id else ""
+                linked_batches.append(
+                    {
+                        "id": bid,
+                        "name": str(b["name"]),
+                        "start_date": str(b.get("start_date") or ""),
+                        "species": str(b.get("species") or ""),
+                        "active": bool(b.get("active", 1)),
+                        "historic_incomplete": bool(b.get("historic_incomplete")),
+                        "status_badge": get_batch_status_badge(s),
+                        "initial_quantity": int(s["initial_quantity"]),
+                        "surviving_quantity": int(s["surviving_quantity"]),
+                        "harvested_head": int(s["harvested_head"]),
+                        "actual_sales_revenue": round(float(s.get("actual_sales_revenue") or 0.0), 2),
+                        "dam_animal_id": dam_id,
+                        "sire_animal_id": sire_id,
+                        "dam_name": dam_nm,
+                        "sire_name": sire_nm,
+                    }
+                )
+                for aid_val, role_lbl in ((dam_id, "Dam"), (sire_id, "Sire")):
+                    if aid_val:
+                        animal_litters.setdefault(aid_val, []).append(
+                            {
+                                "id": bid,
+                                "name": str(b["name"]),
+                                "start_date": str(b.get("start_date") or ""),
+                                "role": role_lbl,
+                                "initial_quantity": int(s["initial_quantity"]),
+                                "surviving_quantity": int(s["surviving_quantity"]),
+                                "survival_pct": float(s.get("survival_pct") or 0.0),
+                            }
+                        )
+            else:
+                b_sp = str(b.get("species") or "").lower()
+                sp_match = (sh_sp == "pig" and any(k in b_sp for k in ("pig", "hog", "kunekune", "swine"))) or (sh_sp in b_sp)
+                linkable_batches.append(
+                    {
+                        "id": bid,
+                        "name": str(b["name"]),
+                        "start_date": str(b.get("start_date") or ""),
+                        "species": str(b.get("species") or ""),
+                        "current_herd_id": b.get("source_herd_id"),
+                        "sp_match": sp_match,
+                    }
+                )
+        linked_batches.sort(key=lambda x: (x["start_date"], x["id"]), reverse=True)
+        linkable_batches.sort(
+            key=lambda x: (
+                0 if (x["sp_match"] and not x["current_herd_id"]) else (1 if x["sp_match"] else 2),
+                x["start_date"],
+                x["id"],
+            ),
+            reverse=False,
+        )
+        # Put newest matching dates first within each priority tier
+        linkable_batches.sort(key=lambda x: x["start_date"], reverse=True)
+        linkable_batches.sort(
+            key=lambda x: 0 if (x["sp_match"] and not x["current_herd_id"]) else (1 if x["sp_match"] else 2)
+        )
+
     return _render(
         request,
         "herds.html",
@@ -131,6 +218,11 @@ def herds_page(
         is_alpaca_herd=is_alpaca_herd,
         active_tab=clean_tab,
         animals=animals,
+        dam_options=dam_options,
+        sire_options=sire_options,
+        linked_batches=linked_batches,
+        linkable_batches=linkable_batches,
+        animal_litters=animal_litters,
         feed_logs=feed_logs,
         fiber_dash=fiber_dash,
         bag_weight=get_bag_weight(user_id=uid),
@@ -489,3 +581,35 @@ def herd_mill_output_delete_submit(
         raise HTTPException(status_code=404, detail="Herd not found.")
     delete_fiber_lot_output(user["id"], output_id)
     return _herd_redirect(herd_id, "Removed finished output (and reversed Iron Ledger restock).", tab="mill")
+
+
+@router.post("/herds/{herd_id}/link-batch")
+def herd_link_batch_submit(
+    herd_id: int,
+    batch_id: int = Form(...),
+    dam_animal_id: str = Form(""),
+    sire_animal_id: str = Form(""),
+    action: str = Form("link"),
+    user: dict = Depends(current_user),
+):
+    _require_herd_manage(user)
+    uid = user["id"]
+    if not get_herd(uid, herd_id):
+        raise HTTPException(status_code=404, detail="Herd not found.")
+    act = str(action or "link").strip().lower()
+    if act == "unlink":
+        ok = update_batch_lineage(uid, batch_id, None, None, None)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Batch not found.")
+        return _herd_redirect(herd_id, "Unlinked batch from herd.")
+
+    dam_id = int(dam_animal_id.strip()) if dam_animal_id.strip().isdigit() else None
+    sire_id = int(sire_animal_id.strip()) if sire_animal_id.strip().isdigit() else None
+    try:
+        ok = update_batch_lineage(uid, batch_id, herd_id, dam_id, sire_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Batch not found.")
+        msg = "Linked batch & saved breeding parents."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return _herd_redirect(herd_id, msg)

@@ -43,7 +43,11 @@ from homestead.db.eggs import (
     normalize_egg_species,
 )
 from homestead.db.expenses import get_google_drive_connection
-from homestead.db.herds import get_herd
+from homestead.db.herds import (
+    get_batch_lineage_display,
+    get_herd,
+    get_lineage_picker_options,
+)
 from homestead.scheduling import compute_batch_schedule, get_batch_status_badge
 from homestead.web import (
     _batch_stage_info,
@@ -85,14 +89,18 @@ def batches_page(
                 "unit_cost": suggested_unit,
                 "sale_unit": "shares" if herd["species"] == "pig" else "whole",
                 "customer_pays_butcher": herd["species"] == "pig",
+                "source_herd_id": int(herd["id"]),
                 "notes": f"From {herd['name']} (trailing 12m upkeep: ${t12:,.2f})",
             }
+    lineage_herds, lineage_animals_by_herd = get_lineage_picker_options(user["id"])
     return _render(
         request, "batches.html", user, "batches",
         schedules=schedules,
         po_counts=po_counts,
         species_catalog=species_catalog,
         litter_preset=litter_preset,
+        lineage_herds=lineage_herds,
+        lineage_animals_by_herd=lineage_animals_by_herd,
         msg=msg,
     )
 
@@ -157,6 +165,7 @@ def batch_detail_page(request: Request, batch_id: int, msg: str = "", user: dict
         for sa in list_batch_sales(batch_id)
     ]
 
+    lineage_herds, lineage_animals_by_herd = get_lineage_picker_options(user["id"])
     return _render(
         request, "batch_detail.html", user, "batches",
         b=b, s=s, gcal_url=gcal_url, gcal_arrival_url=gcal_arrival_url,
@@ -178,6 +187,9 @@ def batch_detail_page(request: Request, batch_id: int, msg: str = "", user: dict
         gdrive_connected=bool(get_google_drive_connection(user["id"])),
         species_catalog=get_species_catalog(user_id=user["id"]),
         payment_methods=HOMESTEAD_PAYMENT_METHODS,
+        batch_lineage=get_batch_lineage_display(user["id"], b),
+        lineage_herds=lineage_herds,
+        lineage_animals_by_herd=lineage_animals_by_herd,
         msg=msg,
     )
 
@@ -293,6 +305,9 @@ def batch_save_submit(
     grower_bag_price: str = Form(""),
     is_archived: str = Form(""),
     historic_incomplete: str = Form(""),
+    source_herd_id: str | None = Form(None),
+    dam_animal_id: str | None = Form(None),
+    sire_animal_id: str | None = Form(None),
     notes: str = Form(""),
     next_url: str = Form("/batches"),
     user: dict = Depends(current_user),
@@ -318,6 +333,13 @@ def batch_save_submit(
         "historic_incomplete": is_incomplete,
         "notes": notes.strip(),
     }
+    for key, raw_val in (
+        ("source_herd_id", source_herd_id),
+        ("dam_animal_id", dam_animal_id),
+        ("sire_animal_id", sire_animal_id),
+    ):
+        if raw_val is not None:
+            payload[key] = int(raw_val.strip()) if raw_val.strip().isdigit() else None
     if sale_unit.strip():
         payload["sale_unit"] = sale_unit.strip()
         payload["customer_pays_butcher"] = customer_pays_butcher.strip() in ("1", "true", "on", "yes")
@@ -332,8 +354,12 @@ def batch_save_submit(
     ):
         if raw.strip():
             payload[k] = cast(raw)
-    save_batch(payload, batch_id=bid, user_id=user["id"])
-    return safe_redirect(next_url, fallback="/batches", msg=f"Saved {name.strip()}.")
+    try:
+        save_batch(payload, batch_id=bid, user_id=user["id"])
+        msg_txt = f"Saved {name.strip()}."
+    except ValueError as exc:
+        msg_txt = f"Error: {exc}"
+    return safe_redirect(next_url, fallback="/batches", msg=msg_txt)
 
 
 @router.post("/batches/{batch_id}/toggle-active")

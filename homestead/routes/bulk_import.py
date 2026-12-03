@@ -24,7 +24,7 @@ from homestead.db.expenses import (
     get_google_drive_connection,
     list_recent_vendors,
 )
-from homestead.db.herds import list_herds
+from homestead.db.herds import get_lineage_picker_options, list_herds
 from homestead.db.workspaces import can_access_homestead_page
 from homestead.receipt_allocation import (
     BatchOwnershipError,
@@ -95,10 +95,13 @@ def _bulk_batches_context(
     msg: str = "",
 ) -> dict:
     uid = user["id"]
+    lineage_herds, lineage_animals_by_herd = get_lineage_picker_options(uid)
     return {
         "active_tab": active_tab if active_tab in ("quick", "csv") else "quick",
         "species_catalog": get_species_catalog(user_id=uid),
         "payment_methods": HOMESTEAD_PAYMENT_METHODS,
+        "lineage_herds": lineage_herds,
+        "lineage_animals_by_herd": lineage_animals_by_herd,
         "csv_preview": csv_preview,
         "csv_error": csv_error,
         "msg": msg,
@@ -322,6 +325,9 @@ def bulk_batches_quick_submit(
     freezer_lbs: str = Form("0"),
     payment_method: str = Form("cash"),
     historic_incomplete: str = Form(""),
+    source_herd_id: str = Form(""),
+    dam_animal_id: str = Form(""),
+    sire_animal_id: str = Form(""),
     notes: str = Form(""),
     user: dict = Depends(current_user),
 ):
@@ -351,6 +357,9 @@ def bulk_batches_quick_submit(
                 "freezer_lbs": freezer_lbs,
                 "payment_method": payment_method,
                 "historic_incomplete": historic_incomplete,
+                "source_herd_id": source_herd_id,
+                "dam_animal_id": dam_animal_id,
+                "sire_animal_id": sire_animal_id,
                 "notes": notes,
             },
         )

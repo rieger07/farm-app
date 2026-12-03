@@ -135,6 +135,9 @@ function filterBatchRows() {
   if (lp.quantity) document.getElementById('bm-qty').value = String(lp.quantity);
   if (lp.unit_cost !== undefined && lp.unit_cost !== null) document.getElementById('bm-ucost').value = Number(lp.unit_cost).toFixed(2);
   if (lp.notes) document.getElementById('bm-notes').value = lp.notes;
+  if (lp.source_herd_id && typeof setBatchLineageValues === 'function') {
+    setBatchLineageValues(lp.source_herd_id, '', '');
+  }
 })();
 </script>
 {% endif %}

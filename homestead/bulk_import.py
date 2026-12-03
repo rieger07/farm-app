@@ -18,7 +18,12 @@ from homestead.db.batches import (
 from homestead.db.core import get_bag_weight, get_db_connection, get_species_catalog
 from homestead.db.customers import update_harvest_assignment
 from homestead.db.expenses import EXPENSE_CATEGORIES
-from homestead.db.herds import normalize_herd_feed_category, normalize_herd_feed_unit
+from homestead.db.herds import (
+    list_herd_animals,
+    list_herds,
+    normalize_herd_feed_category,
+    normalize_herd_feed_unit,
+)
 from homestead.db.shares import normalize_sale_unit
 from homestead.scheduling import compute_batch_schedule
 from shared.bridge import normalize_homestead_payment_method
@@ -63,6 +68,9 @@ BATCH_CSV_HEADERS = [
     "freezer_lbs",
     "payment_method",
     "historic_incomplete",
+    "source_herd",
+    "dam_animal",
+    "sire_animal",
     "notes",
 ]
 
@@ -231,8 +239,8 @@ def generate_batch_csv_template() -> str:
     w = csv.writer(buf)
     w.writerow(BATCH_CSV_HEADERS)
     sample_rows = [
-        ["Fall Broilers 2025", "cornish cross", "2025-08-10", "30", "3.50", "whole", "2025-10-08", "28", "126.0", "140.00", "450", "198.00", "2", "0", "", "0", "2025-10-12", "550.00", "26.0", "cash", "0", "Historical broiler cohort"],
-        ["Kune Winter Litter 2025", "kunekune pigs", "2025-07-01", "7", "50.00", "shares", "2026-01-10", "4", "420.0", "0.00", "2100", "940.00", "1", "2", "2025-09-15", "450.00", "2026-01-22", "1890.00", "80.0", "venmo", "0", "4 butchered + 2 sold as pets"],
+        ["Fall Broilers 2025", "cornish cross", "2025-08-10", "30", "3.50", "whole", "2025-10-08", "28", "126.0", "140.00", "450", "198.00", "2", "0", "", "0", "2025-10-12", "550.00", "26.0", "cash", "0", "", "", "", "Historical broiler cohort"],
+        ["Kune Winter Litter 2025", "kunekune pigs", "2025-07-01", "7", "50.00", "shares", "2026-01-10", "4", "420.0", "0.00", "2100", "940.00", "1", "2", "2025-09-15", "450.00", "2026-01-22", "1890.00", "80.0", "venmo", "0", "Kune Breeders", "", "", "4 butchered + 2 sold as pets"],
     ]
     for row in sample_rows:
         w.writerow([_csv_escape(x) for x in row])
@@ -534,6 +542,9 @@ def parse_batch_csv(raw_bytes: bytes, *, species_catalog: dict) -> dict:
                 "freezer_lbs": round(freezer_lbs, 2),
                 "payment_method": pm,
                 "historic_incomplete": _parse_bool_flag(row.get("historic_incomplete")),
+                "source_herd": row.get("source_herd", ""),
+                "dam_animal": row.get("dam_animal", ""),
+                "sire_animal": row.get("sire_animal", ""),
                 "notes": row.get("notes", ""),
                 "errors": errs,
                 "is_valid": len(errs) == 0,
@@ -584,23 +595,51 @@ def create_historical_batch_record(user_id: int, row: dict) -> int:
     )
     lifecycle = str(row.get("lifecycle_type") or defaults.get("lifecycle_type") or infer_lifecycle_type(sp))
 
-    bid = save_batch(
-        {
-            "name": str(row.get("name") or "Historical Batch").strip(),
-            "species": sp,
-            "start_date": start_d,
-            "quantity": init_qty,
-            "unit_cost": unit_cost,
-            "expected_yield_lbs": avg_yield,
-            "processing_cost": avg_proc,
-            "lifecycle_type": lifecycle,
-            "sale_unit": sale_unit,
-            "active": False,
-            "historic_incomplete": _parse_bool_flag(row.get("historic_incomplete")),
-            "notes": str(row.get("notes") or "").strip(),
-        },
-        user_id=uid,
-    )
+    # Optional lineage resolution by ID or name
+    src_hid = None
+    dam_id = None
+    sire_id = None
+    if str(row.get("source_herd_id") or "").strip().isdigit():
+        src_hid = int(str(row["source_herd_id"]).strip())
+    elif str(row.get("source_herd") or "").strip():
+        matched_h = _match_named_record(str(row["source_herd"]), list_herds(uid, include_inactive=True))
+        if matched_h:
+            src_hid = int(matched_h["id"])
+
+    def _resolve_animal_id(id_key: str, name_key: str) -> int | None:
+        raw_id = str(row.get(id_key) or "").strip()
+        if raw_id.isdigit():
+            return int(raw_id)
+        raw_nm = str(row.get(name_key) or "").strip()
+        if not raw_nm:
+            return None
+        pool = list_herd_animals(uid, herd_id=src_hid, include_inactive=True)
+        matched_a = _match_named_record(raw_nm, pool)
+        return int(matched_a["id"]) if matched_a else None
+
+    dam_id = _resolve_animal_id("dam_animal_id", "dam_animal")
+    sire_id = _resolve_animal_id("sire_animal_id", "sire_animal")
+
+    batch_payload: dict = {
+        "name": str(row.get("name") or "Historical Batch").strip(),
+        "species": sp,
+        "start_date": start_d,
+        "quantity": init_qty,
+        "unit_cost": unit_cost,
+        "expected_yield_lbs": avg_yield,
+        "processing_cost": avg_proc,
+        "lifecycle_type": lifecycle,
+        "sale_unit": sale_unit,
+        "active": False,
+        "historic_incomplete": _parse_bool_flag(row.get("historic_incomplete")),
+        "notes": str(row.get("notes") or "").strip(),
+    }
+    if src_hid or dam_id or sire_id:
+        batch_payload["source_herd_id"] = src_hid
+        batch_payload["dam_animal_id"] = dam_id
+        batch_payload["sire_animal_id"] = sire_id
+
+    bid = save_batch(batch_payload, user_id=uid)
 
     bag_weight = max(1, int(get_bag_weight(user_id=uid) or DEFAULT_BAG_WEIGHT))
     saved_batch = next(b for b in list_batches(user_id=uid) if int(b["id"]) == bid)
