@@ -9,6 +9,7 @@ from homestead.db.core import (
     set_text_setting,
 )
 from shared.bridge import (
+    adjust_ledger_sku,
     delete_ledger_entry,
     get_sku_completed_sales_summary,
     list_active_ledger_skus,
@@ -30,6 +31,7 @@ EGG_SPECIES_DEFAULTS = {
         "pack_unit_full": "Dozen",
         "pack_unit_plural": "Dozens",
         "quick_add": [6, 12, 18, 24],
+        "home_quick_add": [2, 4, 6, 12],
         "default_feed_per_bird_day": 0.25,
     },
     "duck": {
@@ -44,6 +46,7 @@ EGG_SPECIES_DEFAULTS = {
         "pack_unit_full": "Half-Dozen",
         "pack_unit_plural": "Half-Dozens (6-pk)",
         "quick_add": [1, 2, 4, 6],
+        "home_quick_add": [1, 2, 4, 6],
         "default_feed_per_bird_day": 0.35,
     },
     "goose": {
@@ -58,6 +61,7 @@ EGG_SPECIES_DEFAULTS = {
         "pack_unit_full": "4-Pack",
         "pack_unit_plural": "4-Packs",
         "quick_add": [1, 2, 4],
+        "home_quick_add": [1, 2, 4],
         "default_feed_per_bird_day": 0.50,
     },
 }
@@ -387,20 +391,152 @@ def add_egg_log(
         return int(cur.lastrowid)
 
 
-def delete_egg_log(user_id: int, log_id: int) -> bool:
+def _pack_unit_for_size(pack_size: int) -> str:
+    ps = max(1, int(pack_size or 1))
+    if ps == 12:
+        return "dz"
+    if ps == 6:
+        return "half-dz"
+    if ps == 4:
+        return "4-pk"
+    if ps == 1:
+        return "egg"
+    return f"{ps}-pk"
+
+
+def deduct_home_eggs(
+    user_id: int,
+    log_date: str,
+    count: int,
+    source: str = "loose",
+    notes: str = "",
+    created_by: int | None = None,
+    species: str = "chicken",
+) -> dict:
+    """Deduct loose eggs or packed Iron Ledger cartons for home / kitchen use."""
+    sp = normalize_egg_species(species)
+    src = "carton" if str(source or "").strip().lower() == "carton" else "loose"
+    qty = int(count or 0)
+    if qty <= 0:
+        raise ValueError(
+            "Enter at least 1 egg to deduct for home use."
+            if src == "loose"
+            else "Enter at least 1 carton to deduct for home use."
+        )
+
+    cfg = get_layer_settings(user_id)
+    meta = cfg["species_meta"][sp]
+    pack_size = max(1, int(meta["pack_size"]))
+    clean_date = (log_date or date.today().isoformat()).strip()[:10]
+    actor = int(created_by if created_by is not None else user_id)
+    now_iso = datetime.utcnow().isoformat(timespec="seconds")
+
     with get_db_connection() as conn:
+        if src == "carton":
+            sku_id = meta["ledger_sku_id"]
+            if not sku_id:
+                raise ValueError(
+                    f"Link a {meta['label']} Egg SKU in Iron Ledger first before deducting packed cartons."
+                )
+            home_packs = qty
+            eggs_deducted = home_packs * pack_size
+            sku_id, ledger_entry_id = adjust_ledger_sku(
+                int(sku_id),
+                -home_packs,
+                note=f"Home / kitchen use ({home_packs} {meta['pack_unit']} {meta['label']} eggs · {clean_date})",
+                created_by=actor,
+                created_at=now_iso,
+                conn=conn,
+            )
+            if not ledger_entry_id:
+                raise ValueError(f"Linked {meta['label']} Iron Ledger SKU was not found.")
+        else:
+            sku_id = None
+            ledger_entry_id = None
+            home_packs = 0
+            eggs_deducted = qty
+
+        cur = conn.execute(
+            """
+            INSERT INTO egg_logs (
+                user_id, species, log_date, total_collected, cracked_unusable, home_used,
+                home_source, home_packs, ledger_sku_id, ledger_entry_id,
+                notes, created_by, created_at
+            ) VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(user_id),
+                sp,
+                clean_date,
+                eggs_deducted,
+                src,
+                home_packs,
+                sku_id,
+                ledger_entry_id,
+                str(notes or "").strip(),
+                actor,
+                now_iso,
+            ),
+        )
+        conn.commit()
+        return {
+            "log_id": int(cur.lastrowid),
+            "species": sp,
+            "source": src,
+            "eggs_deducted": eggs_deducted,
+            "packs_deducted": home_packs,
+            "pack_size": pack_size,
+            "pack_unit": meta["pack_unit"],
+            "synced_to_ledger": bool(ledger_entry_id),
+            "ledger_entry_id": ledger_entry_id,
+        }
+
+
+def delete_egg_log(
+    user_id: int, log_id: int, return_detail: bool = False
+) -> bool | dict:
+    """Remove an egg log or home-use deduction, reversing any linked Iron Ledger adjustment."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT total_collected, home_used,
+                   COALESCE(NULLIF(home_source, ''), 'loose') AS home_source,
+                   ledger_entry_id
+            FROM egg_logs
+            WHERE id = ? AND user_id = ?
+            """,
+            (int(log_id), int(user_id)),
+        ).fetchone()
+        if not row:
+            if return_detail:
+                return {"deleted": False, "reversed_ledger": False, "is_home_deduction": False}
+            return False
+
+        reversed_ledger = False
+        if row["ledger_entry_id"]:
+            delete_ledger_entry(int(row["ledger_entry_id"]), conn=conn)
+            reversed_ledger = True
+
         cur = conn.execute(
             "DELETE FROM egg_logs WHERE id = ? AND user_id = ?",
             (int(log_id), int(user_id)),
         )
         conn.commit()
-        return cur.rowcount > 0
+        deleted = cur.rowcount > 0
+        if return_detail:
+            return {
+                "deleted": deleted,
+                "reversed_ledger": reversed_ledger,
+                "is_home_deduction": int(row["total_collected"] or 0) == 0 and int(row["home_used"] or 0) > 0,
+            }
+        return deleted
 
 
 def list_egg_logs(user_id: int, limit: int = 90, species: str | None = None) -> list[dict]:
-    sp_clause = " AND COALESCE(el.species, 'chicken') = ?" if species else ""
+    filter_sp = bool(species and str(species).strip().lower() != "all")
+    sp_clause = " AND COALESCE(el.species, 'chicken') = ?" if filter_sp else ""
     params: list = [int(user_id)]
-    if species:
+    if filter_sp:
         params.append(normalize_egg_species(species))
     params.append(int(limit))
     with get_db_connection() as conn:
@@ -408,6 +544,8 @@ def list_egg_logs(user_id: int, limit: int = 90, species: str | None = None) -> 
             f"""
             SELECT el.*,
                    COALESCE(el.species, 'chicken') AS species,
+                   COALESCE(NULLIF(el.home_source, ''), 'loose') AS home_source,
+                   COALESCE(el.home_packs, 0) AS home_packs,
                    COALESCE(NULLIF(u.display_name, ''), u.username, '') AS logged_by
             FROM egg_logs el
             LEFT JOIN users u ON u.id = COALESCE(el.created_by, el.user_id)
@@ -420,12 +558,14 @@ def list_egg_logs(user_id: int, limit: int = 90, species: str | None = None) -> 
         out = []
         for r in rows:
             d = dict(r)
-            d["good_packable"] = max(
-                0,
-                int(d["total_collected"] or 0)
-                - int(d["cracked_unusable"] or 0)
-                - int(d["home_used"] or 0),
-            )
+            tot = int(d["total_collected"] or 0)
+            cracked = int(d["cracked_unusable"] or 0)
+            home = int(d["home_used"] or 0)
+            src = d["home_source"]
+            packs = int(d["home_packs"] or 0)
+            d["is_home_deduction"] = tot == 0 and home > 0
+            d["good_packable"] = max(0, tot - cracked - (home if src != "carton" else 0))
+            d["home_pack_unit"] = _pack_unit_for_size(home // packs) if src == "carton" and packs > 0 else ""
             out.append(d)
         return out
 
@@ -538,9 +678,7 @@ def list_egg_pack_logs(user_id: int, limit: int = 30, species: str | None = None
         for r in rows:
             d = dict(r)
             ps = int(d.get("pack_size") or 12)
-            d["pack_unit"] = (
-                "dz" if ps == 12 else ("half-dz" if ps == 6 else ("4-pk" if ps == 4 else ("egg" if ps == 1 else f"{ps}-pk")))
-            )
+            d["pack_unit"] = _pack_unit_for_size(ps)
             out.append(d)
         return out
 
@@ -712,6 +850,7 @@ def compute_egg_dashboard(
                        COALESCE(SUM(total_collected), 0) AS tot,
                        COALESCE(SUM(cracked_unusable), 0) AS cr,
                        COALESCE(SUM(home_used), 0) AS hm,
+                       COALESCE(SUM(CASE WHEN COALESCE(NULLIF(home_source, ''), 'loose') != 'carton' THEN home_used ELSE 0 END), 0) AS hm_loose,
                        COALESCE(SUM(CASE WHEN substr(log_date, 1, 10) = ? THEN total_collected ELSE 0 END), 0) AS today_tot
                 FROM egg_logs WHERE user_id = ?
                 GROUP BY COALESCE(species, 'chicken')
@@ -739,9 +878,9 @@ def compute_egg_dashboard(
     total_today_eggs_all = 0
     for sp in EGG_SPECIES_ORDER:
         s_meta = cfg["species_meta"][sp]
-        es = egg_sums_by_sp.get(sp, {"tot": 0, "cr": 0, "hm": 0, "today_tot": 0})
+        es = egg_sums_by_sp.get(sp, {"tot": 0, "cr": 0, "hm": 0, "hm_loose": 0, "today_tot": 0})
         ps = pack_sums_by_sp.get(sp, {"packs": 0, "eggs": 0})
-        sp_good = max(0, int(es["tot"] or 0) - int(es["cr"] or 0) - int(es["hm"] or 0))
+        sp_good = max(0, int(es["tot"] or 0) - int(es["cr"] or 0) - int(es.get("hm_loose", es["hm"]) or 0))
         sp_loose = max(0, sp_good - int(ps["eggs"] or 0))
         sp_ready = sp_loose // int(s_meta["pack_size"])
         sp_today = int(es["today_tot"] or 0)
@@ -777,12 +916,13 @@ def compute_egg_dashboard(
         slot["home"] += hm_val
         slot["good"] += gd_val
 
-    cur_es = egg_sums_by_sp.get(active_species, {"tot": 0, "cr": 0, "hm": 0, "today_tot": 0})
+    cur_es = egg_sums_by_sp.get(active_species, {"tot": 0, "cr": 0, "hm": 0, "hm_loose": 0, "today_tot": 0})
     cur_ps = pack_sums_by_sp.get(active_species, {"packs": 0, "eggs": 0})
     lifetime_collected = int(cur_es["tot"] or 0)
     lifetime_cracked = int(cur_es["cr"] or 0)
     lifetime_home = int(cur_es["hm"] or 0)
-    lifetime_good = max(0, lifetime_collected - lifetime_cracked - lifetime_home)
+    lifetime_home_loose = int(cur_es.get("hm_loose", lifetime_home) or 0)
+    lifetime_good = max(0, lifetime_collected - lifetime_cracked - lifetime_home_loose)
     lifetime_packed_dz = int(cur_ps["packs"] or 0)
     lifetime_packed_eggs = int(cur_ps["eggs"] or 0)
 
@@ -794,7 +934,13 @@ def compute_egg_dashboard(
     today_eggs = today_slot["collected"]
     today_lay_rate = round((today_eggs / active_hens) * 100, 1) if active_hens > 0 else 0.0
     today_last_logged_by = next(
-        (lg["logged_by"] for lg in all_egg_logs_recent if str(lg["log_date"])[:10] == today_iso and lg.get("logged_by")),
+        (
+            lg["logged_by"]
+            for lg in all_egg_logs_recent
+            if str(lg["log_date"])[:10] == today_iso
+            and int(lg.get("total_collected") or 0) > 0
+            and lg.get("logged_by")
+        ),
         "",
     )
 
@@ -985,7 +1131,9 @@ def compute_egg_dashboard(
         [f for f in win_feed_logs if f.get("feed_type") == "scratch"]
     ) and not has_applicable_scratch
 
-    for d_iso in win_by_day:
+    for d_iso, slot in win_by_day.items():
+        if int(slot.get("collected") or 0) <= 0:
+            continue
         h_d = _birds_on_date(active_species, d_iso) or active_hens
         if not has_other_tagged_layer_only:
             consumed_layer_lbs += h_d * rates_map[active_species]
@@ -1015,6 +1163,11 @@ def compute_egg_dashboard(
         if clean_window == "all"
         else sum(int(slot["collected"] or 0) for slot in win_by_day.values())
     )
+    window_home_eggs = (
+        lifetime_home
+        if clean_window == "all"
+        else sum(int(slot["home"] or 0) for slot in win_by_day.values())
+    )
     window_packs_collected = round(window_collected / float(pack_size), 2)
     cost_per_dozen = (
         round(reconciled_feed_cost / window_packs_collected, 2)
@@ -1039,6 +1192,7 @@ def compute_egg_dashboard(
         "window_label": EGG_WINDOW_LABELS[clean_window],
         "window_start": window_start_iso,
         "window_collected": window_collected,
+        "window_home_eggs": window_home_eggs,
         "window_dozens_collected": window_packs_collected,
         "active_species": active_species,
         "active_meta": active_meta,
@@ -1055,6 +1209,7 @@ def compute_egg_dashboard(
         "pack_unit_full": active_meta["pack_unit_full"],
         "pack_unit_plural": active_meta["pack_unit_plural"],
         "quick_add": active_meta["quick_add"],
+        "home_quick_add": active_meta["home_quick_add"],
         "today_iso": today_iso,
         "today_eggs": today_eggs,
         "today_lay_rate": today_lay_rate,

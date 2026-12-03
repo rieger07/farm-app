@@ -33,7 +33,10 @@
         <a href="/eggs?tab=inventory" class="pill amber" style="text-decoration:none">{{ egg_dash.total_ready_packs }} ready to pack →</a>
       {% endif %}
     </div>
-    <a href="/eggs" class="link" id="radar-eggs-hub-link" style="padding:0;font-weight:600;white-space:nowrap">Eggs Hub →</a>
+    <div class="row" style="gap:10px;flex-wrap:nowrap">
+      <a href="/eggs?species={{ egg_dash.active_species }}#home-use" class="link" id="radar-eggs-home-link" style="padding:0;font-weight:600;white-space:nowrap">− Home use</a>
+      <a href="/eggs" class="link" id="radar-eggs-hub-link" style="padding:0;font-weight:600;white-space:nowrap">Eggs Hub →</a>
+    </div>
   </div>
 
   {% if egg_dash.enabled_species|length > 1 %}
@@ -88,6 +91,8 @@ function selectRadarEggSpecies(btn) {
   if (inp) inp.placeholder = label + ' eggs collected';
   const hub = document.getElementById('radar-eggs-hub-link');
   if (hub) hub.href = '/eggs?species=' + encodeURIComponent(sp);
+  const home = document.getElementById('radar-eggs-home-link');
+  if (home) home.href = '/eggs?species=' + encodeURIComponent(sp) + '#home-use';
   document.querySelectorAll('#radar-species-pills .seg-btn').forEach(b => b.classList.toggle('on', b === btn));
 }
 </script>

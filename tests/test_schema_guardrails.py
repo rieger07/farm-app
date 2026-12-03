@@ -214,6 +214,10 @@ class SchemaGuardrailsTest(unittest.TestCase):
             eg_cols = {r["name"] for r in c2.execute("PRAGMA table_info(egg_logs)").fetchall()}
             self.assertIn("species", eg_cols)
             self.assertIn("created_by", eg_cols)
+            self.assertIn("home_source", eg_cols)
+            self.assertIn("home_packs", eg_cols)
+            self.assertIn("ledger_sku_id", eg_cols)
+            self.assertIn("ledger_entry_id", eg_cols)
 
             bf_cols = {r["name"] for r in c2.execute("PRAGMA table_info(batch_feed_logs)").fetchall()}
             self.assertIn("vendor", bf_cols)

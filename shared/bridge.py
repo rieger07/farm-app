@@ -170,15 +170,17 @@ def list_active_ledger_skus(
         return out
 
 
-def restock_ledger_sku(
+def _append_ledger_entry(
     sku_id: int,
     delta: float,
+    *,
+    reason: str,
     note: str = "",
     created_by: int | None = None,
     created_at: str | None = None,
     conn: sqlite3.Connection | None = None,
 ) -> tuple[int | None, int | None]:
-    """Append a 'restock' stock_ledger entry for an existing SKU. Returns (sku_id, ledger_entry_id)."""
+    """Append a stock_ledger entry for an existing SKU. Returns (sku_id, ledger_entry_id)."""
     owns_conn = conn is None
     c = conn if conn is not None else get_connection()
     ts = created_at or datetime.utcnow().isoformat(timespec="seconds")
@@ -193,12 +195,13 @@ def restock_ledger_sku(
             """
             INSERT INTO stock_ledger (
                 merchant_id, sku_id, delta, reason, note, created_by, created_at
-            ) VALUES (?, ?, ?, 'restock', ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(sku_row["merchant_id"]),
                 int(sku_id),
                 delta,
+                reason,
                 str(note or "").strip(),
                 int(created_by) if created_by is not None else None,
                 ts,
@@ -210,6 +213,46 @@ def restock_ledger_sku(
     finally:
         if owns_conn:
             c.close()
+
+
+def restock_ledger_sku(
+    sku_id: int,
+    delta: float,
+    note: str = "",
+    created_by: int | None = None,
+    created_at: str | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> tuple[int | None, int | None]:
+    """Append a 'restock' stock_ledger entry for an existing SKU. Returns (sku_id, ledger_entry_id)."""
+    return _append_ledger_entry(
+        sku_id,
+        delta,
+        reason="restock",
+        note=note,
+        created_by=created_by,
+        created_at=created_at,
+        conn=conn,
+    )
+
+
+def adjust_ledger_sku(
+    sku_id: int,
+    delta: float,
+    note: str = "",
+    created_by: int | None = None,
+    created_at: str | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> tuple[int | None, int | None]:
+    """Append an 'adjustment' stock_ledger entry for an existing SKU. Returns (sku_id, ledger_entry_id)."""
+    return _append_ledger_entry(
+        sku_id,
+        delta,
+        reason="adjustment",
+        note=note,
+        created_by=created_by,
+        created_at=created_at,
+        conn=conn,
+    )
 
 
 def delete_ledger_entry(
