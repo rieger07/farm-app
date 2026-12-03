@@ -285,6 +285,11 @@ def delete_herd(user_id: int, herd_id: int) -> bool:
         ).fetchall()
         for o in outs:
             delete_ledger_entry(int(o["ledger_entry_id"]), conn=conn)
+        conn.execute(
+            "UPDATE batches SET source_herd_id = NULL, dam_animal_id = NULL, sire_animal_id = NULL"
+            " WHERE user_id = ? AND source_herd_id = ?",
+            (uid, hid),
+        )
         cur = conn.execute(
             "DELETE FROM herds WHERE id = ? AND user_id = ?",
             (hid, uid),
@@ -422,13 +427,215 @@ def toggle_herd_animal_active(user_id: int, animal_id: int, active: bool) -> boo
 
 
 def delete_herd_animal(user_id: int, animal_id: int) -> bool:
+    uid = int(user_id)
+    aid = int(animal_id)
     with get_db_connection() as conn:
+        conn.execute(
+            "UPDATE batches SET dam_animal_id = NULL WHERE user_id = ? AND dam_animal_id = ?",
+            (uid, aid),
+        )
+        conn.execute(
+            "UPDATE batches SET sire_animal_id = NULL WHERE user_id = ? AND sire_animal_id = ?",
+            (uid, aid),
+        )
         cur = conn.execute(
             "DELETE FROM herd_animals WHERE id = ? AND user_id = ?",
-            (int(animal_id), int(user_id)),
+            (aid, uid),
         )
         conn.commit()
         return cur.rowcount > 0
+
+
+_DAM_ROLE_KEYWORDS = ("sow", "female", "dam", "doe", "ewe", "cow", "gilt", "hen", "mare", "mother")
+_SIRE_ROLE_KEYWORDS = ("boar", "male", "sire", "buck", "ram", "bull", "rooster", "stallion", "father")
+_NEUTRAL_ROLE_KEYWORDS = ("gelding", "barrow", "wether", "steer", "capon")
+
+
+def classify_animal_role(sex_role: str | None) -> str:
+    """Return 'dam', 'sire', or '' based on natural role text (checking 'female' before 'male')."""
+    clean = str(sex_role or "").strip().lower()
+    if not clean or any(kw in clean for kw in _NEUTRAL_ROLE_KEYWORDS):
+        return ""
+    if any(kw in clean for kw in _DAM_ROLE_KEYWORDS):
+        return "dam"
+    if any(kw in clean for kw in _SIRE_ROLE_KEYWORDS):
+        return "sire"
+    return ""
+
+
+def get_lineage_picker_options(
+    user_id: int,
+) -> tuple[list[dict], dict[str, list[dict]]]:
+    """Return (herds_list, animals_by_herd_id_str) for batch/litter lineage pickers."""
+    uid = int(user_id)
+    herds = list_herds(uid, include_inactive=True)
+    herds_sorted = sorted(
+        herds,
+        key=lambda h: (
+            0 if h.get("herd_type") == "breeding" else 1,
+            0 if h.get("active") else 1,
+            str(h.get("name") or "").lower(),
+            int(h["id"]),
+        ),
+    )
+    lineage_herds = [
+        {
+            "id": int(h["id"]),
+            "name": str(h["name"]),
+            "species": str(h.get("species") or ""),
+            "species_label": str(h.get("species_label") or ""),
+            "herd_type": str(h.get("herd_type") or "breeding"),
+            "active": bool(h.get("active", 1)),
+        }
+        for h in herds_sorted
+    ]
+    animals = list_herd_animals(uid, include_inactive=True)
+    by_herd: dict[str, list[dict]] = {}
+    for a in animals:
+        hid_key = str(int(a["herd_id"]))
+        role_txt = str(a.get("sex_role") or "")
+        by_herd.setdefault(hid_key, []).append(
+            {
+                "id": int(a["id"]),
+                "herd_id": int(a["herd_id"]),
+                "name": str(a["name"]),
+                "sex_role": role_txt,
+                "role_kind": classify_animal_role(role_txt),
+                "active": bool(a.get("active", 1)),
+            }
+        )
+    return lineage_herds, by_herd
+
+
+def resolve_batch_lineage(
+    user_id: int,
+    source_herd_id: int | None,
+    dam_animal_id: int | None,
+    sire_animal_id: int | None,
+    *,
+    conn=None,
+) -> tuple[int | None, int | None, int | None]:
+    """Validate ownership & herd membership for (source_herd_id, dam_animal_id, sire_animal_id)."""
+    uid = int(user_id)
+    hid = int(source_herd_id) if source_herd_id else None
+    dam = int(dam_animal_id) if dam_animal_id else None
+    sire = int(sire_animal_id) if sire_animal_id else None
+
+    if dam is not None and sire is not None and dam == sire:
+        raise ValueError("Dam and Sire cannot be the same animal.")
+
+    owns_conn = conn is None
+    c = conn if conn is not None else get_db_connection()
+    try:
+        derived_herd: int | None = None
+        for label, aid in (("Dam", dam), ("Sire", sire)):
+            if aid is None:
+                continue
+            row = c.execute(
+                "SELECT id, herd_id FROM herd_animals WHERE id = ? AND user_id = ?",
+                (aid, uid),
+            ).fetchone()
+            if not row:
+                raise ValueError(f"{label} breeder animal not found.")
+            a_herd = int(row["herd_id"])
+            if hid is not None and a_herd != hid:
+                raise ValueError(f"{label} must belong to the selected Source Herd.")
+            if derived_herd is not None and a_herd != derived_herd:
+                raise ValueError("Dam and Sire must belong to the same herd.")
+            derived_herd = a_herd
+
+        if hid is None and derived_herd is not None:
+            hid = derived_herd
+
+        if hid is not None:
+            h_row = c.execute(
+                "SELECT id FROM herds WHERE id = ? AND user_id = ?",
+                (hid, uid),
+            ).fetchone()
+            if not h_row:
+                raise ValueError("Source Herd not found.")
+        return hid, dam, sire
+    finally:
+        if owns_conn:
+            c.close()
+
+
+def update_batch_lineage(
+    user_id: int,
+    batch_id: int,
+    source_herd_id: int | None,
+    dam_animal_id: int | None = None,
+    sire_animal_id: int | None = None,
+) -> bool:
+    """Attach or clear Source Herd, Dam, and Sire on an owned batch."""
+    uid = int(user_id)
+    bid = int(batch_id)
+    with get_db_connection() as conn:
+        hid, dam, sire = resolve_batch_lineage(
+            uid, source_herd_id, dam_animal_id, sire_animal_id, conn=conn
+        )
+        cur = conn.execute(
+            """
+            UPDATE batches
+            SET source_herd_id = ?, dam_animal_id = ?, sire_animal_id = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (hid, dam, sire, bid, uid),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def get_batch_lineage_display(user_id: int, batch: dict) -> dict | None:
+    """Resolve display metadata for a batch's linked herd, dam, and sire."""
+    hid = batch.get("source_herd_id")
+    dam_id = batch.get("dam_animal_id")
+    sire_id = batch.get("sire_animal_id")
+    if not (hid or dam_id or sire_id):
+        return None
+    uid = int(user_id)
+    with get_db_connection() as conn:
+        herd_row = (
+            conn.execute(
+                "SELECT id, name, species FROM herds WHERE id = ? AND user_id = ?",
+                (int(hid), uid),
+            ).fetchone()
+            if hid
+            else None
+        )
+        dam_row = (
+            conn.execute(
+                "SELECT id, herd_id, name, sex_role, active FROM herd_animals WHERE id = ? AND user_id = ?",
+                (int(dam_id), uid),
+            ).fetchone()
+            if dam_id
+            else None
+        )
+        sire_row = (
+            conn.execute(
+                "SELECT id, herd_id, name, sex_role, active FROM herd_animals WHERE id = ? AND user_id = ?",
+                (int(sire_id), uid),
+            ).fetchone()
+            if sire_id
+            else None
+        )
+    if not (herd_row or dam_row or sire_row):
+        return None
+    eff_herd_id = (
+        int(herd_row["id"])
+        if herd_row
+        else int((dam_row or sire_row)["herd_id"])
+    )
+    return {
+        "herd_id": eff_herd_id,
+        "herd_name": str(herd_row["name"]) if herd_row else f"Herd #{eff_herd_id}",
+        "dam_id": int(dam_row["id"]) if dam_row else None,
+        "dam_name": str(dam_row["name"]) if dam_row else "",
+        "dam_role": str(dam_row["sex_role"] or "") if dam_row else "",
+        "sire_id": int(sire_row["id"]) if sire_row else None,
+        "sire_name": str(sire_row["name"]) if sire_row else "",
+        "sire_role": str(sire_row["sex_role"] or "") if sire_row else "",
+    }
 
 
 def add_herd_feed_log(

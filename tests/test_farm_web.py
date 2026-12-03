@@ -5250,6 +5250,393 @@ class FarmWebTest(unittest.TestCase):
             self.assertIn('class="resp-cards"', resp.text, sub_name)
             self.assertNotIn("|safe", resp.text)
 
+    def test_herd_to_litter_and_parent_lineage_flow(self):
+        import importlib
+        from homestead.db.batches import list_batches
+        from homestead.db.core import get_species_catalog
+        from homestead.db.herds import (
+            add_herd_feed_log,
+            classify_animal_role,
+            get_batch_lineage_display,
+            list_herd_animals,
+            list_herds,
+        )
+        from homestead.bulk_import import create_historical_batch_record, parse_batch_csv
+        from homestead.insights import compute_farm_insights
+        from homestead.web import _schedules_for_user
+        from shared.db import get_connection
+
+        # classify_animal_role handles female/sow before male/boar
+        self.assertEqual(classify_animal_role("Female"), "dam")
+        self.assertEqual(classify_animal_role("Breeding Sow"), "dam")
+        self.assertEqual(classify_animal_role("Boar"), "sire")
+        self.assertEqual(classify_animal_role("Male"), "sire")
+        self.assertEqual(classify_animal_role("Gelding"), "")
+
+        self.c.post(
+            "/register",
+            data={"display_name": "Steve", "username": "steve", "password": "secret"},
+            follow_redirects=False,
+        )
+
+        # 1. Create a Kune breeding herd (Penelope=Sow, Wilbur=Boar) & an Alpaca herd (Luna=Female)
+        self.assertEqual(
+            self.c.post(
+                "/herds/save",
+                data={
+                    "name": "Kune Breeders",
+                    "species": "pig",
+                    "herd_type": "breeding",
+                    "head_count": "2",
+                },
+                follow_redirects=False,
+            ).status_code,
+            303,
+        )
+        self.assertEqual(
+            self.c.post(
+                "/herds/save",
+                data={
+                    "name": "Alpaca Herd",
+                    "species": "alpaca",
+                    "herd_type": "fiber",
+                    "head_count": "1",
+                },
+                follow_redirects=False,
+            ).status_code,
+            303,
+        )
+        herds = {h["name"]: h for h in list_herds(1)}
+        kune_id = herds["Kune Breeders"]["id"]
+        alp_id = herds["Alpaca Herd"]["id"]
+
+        for payload in (
+            {"name": "Penelope", "sex_role": "Sow", "birth_year": "2023"},
+            {"name": "Wilbur", "sex_role": "Boar", "birth_year": "2022"},
+        ):
+            self.assertEqual(
+                self.c.post(f"/herds/{kune_id}/animals/save", data=payload, follow_redirects=False).status_code,
+                303,
+            )
+        self.assertEqual(
+            self.c.post(
+                f"/herds/{alp_id}/animals/save",
+                data={"name": "Luna", "sex_role": "Female", "birth_year": "2022"},
+                follow_redirects=False,
+            ).status_code,
+            303,
+        )
+
+        kune_animals = {a["name"]: a for a in list_herd_animals(1, herd_id=kune_id)}
+        penelope_id = kune_animals["Penelope"]["id"]
+        wilbur_id = kune_animals["Wilbur"]["id"]
+        luna_id = list_herd_animals(1, herd_id=alp_id)[0]["id"]
+
+        # 2. /batches?from_herd={id} prefills source_herd_id in litter_preset
+        r_prefill = self.c.get(f"/batches?from_herd={kune_id}")
+        self.assertEqual(r_prefill.status_code, 200)
+        self.assertIn(f'"source_herd_id": {kune_id}', r_prefill.text)
+
+        # 3. Create litter via /batches/save with source_herd_id, dam_animal_id, sire_animal_id
+        r_save = self.c.post(
+            "/batches/save",
+            data={
+                "name": "Kune Spring 2024",
+                "species": "kunekune pig",
+                "start_date": "2024-06-01",
+                "initial_quantity": "8",
+                "unit_cost": "10",
+                "avg_dressed_weight": "120",
+                "sale_price_per_lb": "5.00",
+                "processing_cost": "150",
+                "lifecycle_type": "direct_arrival",
+                "is_archived": "1",
+                "source_herd_id": str(kune_id),
+                "dam_animal_id": str(penelope_id),
+                "sire_animal_id": str(wilbur_id),
+                "notes": "2024 litter",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_save.status_code, 303)
+        b1 = next(b for b in list_batches(1) if b["name"] == "Kune Spring 2024")
+        self.assertEqual(b1["source_herd_id"], kune_id)
+        self.assertEqual(b1["dam_animal_id"], penelope_id)
+        self.assertEqual(b1["sire_animal_id"], wilbur_id)
+
+        # Log 1 mortality, 4 harvested head (480 lb dressed), and $1600 sales on b1
+        self.assertEqual(
+            self.c.post(
+                "/batches/log-loss",
+                data={"batch_id": b1["id"], "loss_date": "2024-06-15", "count": "1", "reason": "Weak piglet"},
+                follow_redirects=False,
+            ).status_code,
+            303,
+        )
+        self.assertEqual(
+            self.c.post(
+                "/batches/log-harvest",
+                data={
+                    "batch_id": b1["id"],
+                    "harvest_date": "2024-12-01",
+                    "head_count": "4",
+                    "dressed_lbs": "480",
+                    "processing_cost_total": "400",
+                },
+                follow_redirects=False,
+            ).status_code,
+            303,
+        )
+        self.assertEqual(
+            self.c.post(
+                "/batches/log-sale",
+                data={
+                    "batch_id": b1["id"],
+                    "entry_date": "2024-12-10",
+                    "allocation_type": "Customer Sale",
+                    "weight_lbs": "320",
+                    "revenue": "1600",
+                    "payment_method": "cash",
+                },
+                follow_redirects=False,
+            ).status_code,
+            303,
+        )
+
+        # Editing b1 WITHOUT lineage params preserves existing lineage
+        self.c.post(
+            "/batches/save",
+            data={
+                "batch_id": str(b1["id"]),
+                "name": "Kune Spring 2024",
+                "species": "kunekune pig",
+                "start_date": "2024-06-01",
+                "initial_quantity": "8",
+                "unit_cost": "10",
+                "avg_dressed_weight": "120",
+                "sale_price_per_lb": "5.00",
+                "processing_cost": "150",
+                "lifecycle_type": "direct_arrival",
+                "is_archived": "1",
+                "notes": "Updated note only",
+            },
+            follow_redirects=False,
+        )
+        b1_after = next(b for b in list_batches(1) if b["id"] == b1["id"])
+        self.assertEqual(b1_after["source_herd_id"], kune_id)
+        self.assertEqual(b1_after["dam_animal_id"], penelope_id)
+        self.assertEqual(b1_after["sire_animal_id"], wilbur_id)
+
+        # Validation: cross-herd Dam (Luna from Alpaca Herd with Kune Breeders) & same-animal rejected cleanly
+        r_cross = self.c.post(
+            "/batches/save",
+            data={
+                "batch_id": str(b1["id"]),
+                "name": "Kune Spring 2024",
+                "species": "kunekune pig",
+                "start_date": "2024-06-01",
+                "initial_quantity": "8",
+                "lifecycle_type": "direct_arrival",
+                "source_herd_id": str(kune_id),
+                "dam_animal_id": str(luna_id),
+            },
+            follow_redirects=False,
+        )
+        self.assertIn("Error%3A", r_cross.headers["location"])
+        r_same = self.c.post(
+            "/batches/save",
+            data={
+                "batch_id": str(b1["id"]),
+                "name": "Kune Spring 2024",
+                "species": "kunekune pig",
+                "start_date": "2024-06-01",
+                "initial_quantity": "8",
+                "lifecycle_type": "direct_arrival",
+                "source_herd_id": str(kune_id),
+                "dam_animal_id": str(penelope_id),
+                "sire_animal_id": str(penelope_id),
+            },
+            follow_redirects=False,
+        )
+        self.assertIn("Error%3A", r_same.headers["location"])
+
+        # 4. Quick Historical Batch import with explicit herd + dam + sire (marked historic_incomplete)
+        r_quick = self.c.post(
+            "/batches/import/quick",
+            data={
+                "name": "Kune Partial 2023",
+                "species": "pig",
+                "start_date": "2023-05-10",
+                "initial_quantity": "6",
+                "sale_unit": "pig_share",
+                "historic_incomplete": "1",
+                "feed_cost": "200",
+                "meat_sale_revenue": "500",
+                "source_herd_id": str(kune_id),
+                "dam_animal_id": str(penelope_id),
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_quick.status_code, 303)
+        b_quick = next(b for b in list_batches(1) if b["name"] == "Kune Partial 2023")
+        self.assertEqual(b_quick["source_herd_id"], kune_id)
+        self.assertEqual(b_quick["dam_animal_id"], penelope_id)
+        self.assertIsNone(b_quick["sire_animal_id"])
+        self.assertTrue(bool(b_quick["historic_incomplete"]))
+
+        # 5. CSV import resolves source_herd, dam_animal, sire_animal by name
+        csv_bytes = (
+            "name,species,start_date,initial_quantity,harvest_date,harvested_head,dressed_lbs,"
+            "meat_sale_revenue,source_herd,dam_animal,sire_animal\n"
+            "Kune CSV 2025,pig,2025-04-01,6,2025-10-15,5,550,2200,Kune Breeders,Penelope,Wilbur\n"
+        ).encode("utf-8")
+        preview = parse_batch_csv(csv_bytes, species_catalog=get_species_catalog(user_id=1))
+        self.assertEqual(len(preview["rows"]), 1)
+        self.assertTrue(preview["rows"][0]["is_valid"])
+        bid_csv = create_historical_batch_record(1, preview["rows"][0])
+        b_csv = next(b for b in list_batches(1) if b["id"] == bid_csv)
+        self.assertEqual(b_csv["source_herd_id"], kune_id)
+        self.assertEqual(b_csv["dam_animal_id"], penelope_id)
+        self.assertEqual(b_csv["sire_animal_id"], wilbur_id)
+
+        # 6. Create an unlinked batch & verify /herds/{id}/link-batch (link, update parents, unlink)
+        self.c.post(
+            "/batches/save",
+            data={
+                "name": "Retroactive Pig Batch",
+                "species": "kunekune pig",
+                "start_date": "2024-09-01",
+                "initial_quantity": "5",
+                "lifecycle_type": "direct_arrival",
+                "is_archived": "1",
+            },
+            follow_redirects=False,
+        )
+        b_retro = next(b for b in list_batches(1) if b["name"] == "Retroactive Pig Batch")
+        self.assertIsNone(b_retro["source_herd_id"])
+
+        r_link = self.c.post(
+            f"/herds/{kune_id}/link-batch",
+            data={
+                "batch_id": str(b_retro["id"]),
+                "dam_animal_id": str(penelope_id),
+                "sire_animal_id": str(wilbur_id),
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_link.status_code, 303)
+        b_retro = next(b for b in list_batches(1) if b["id"] == b_retro["id"])
+        self.assertEqual(b_retro["source_herd_id"], kune_id)
+        self.assertEqual(b_retro["dam_animal_id"], penelope_id)
+        self.assertEqual(b_retro["sire_animal_id"], wilbur_id)
+
+        # Verify /herds shows linked batches & litter counts, and /batches/{id} shows lineage pills
+        herds_html = self.c.get(f"/herds?herd_id={kune_id}").text
+        self.assertIn("Litters &amp; Offspring Batches", herds_html)
+        self.assertIn("Kune Spring 2024", herds_html)
+        self.assertIn("Retroactive Pig Batch", herds_html)
+        self.assertIn("4 litters", herds_html)
+
+        detail_html = self.c.get(f"/batches/{b_retro['id']}").text
+        self.assertIn("Kune Breeders", detail_html)
+        self.assertIn("Penelope", detail_html)
+        self.assertIn("Wilbur", detail_html)
+
+        # Unlink b_retro cleanly
+        self.assertEqual(
+            self.c.post(
+                f"/herds/{kune_id}/link-batch",
+                data={"batch_id": str(b_retro["id"]), "action": "unlink"},
+                follow_redirects=False,
+            ).status_code,
+            303,
+        )
+        b_retro = next(b for b in list_batches(1) if b["id"] == b_retro["id"])
+        self.assertIsNone(b_retro["source_herd_id"])
+        self.assertIsNone(b_retro["dam_animal_id"])
+        self.assertIsNone(b_retro["sire_animal_id"])
+
+        # 7. Migration 0011 backfill test: "From <Herd>" notes only
+        self.c.post(
+            "/batches/save",
+            data={
+                "name": "Note-Backfill Litter",
+                "species": "kunekune pig",
+                "start_date": "2024-03-01",
+                "initial_quantity": "4",
+                "lifecycle_type": "mammal_breeding",
+                "is_archived": "1",
+                "notes": "From Kune Breeders (2 breeders). 12m upkeep.",
+            },
+            follow_redirects=False,
+        )
+        b_note = next(b for b in list_batches(1) if b["name"] == "Note-Backfill Litter")
+        self.assertIsNone(b_note["source_herd_id"])
+        mig11 = importlib.import_module("shared.db.migrations.0011_batch_herd_lineage")
+        with get_connection() as conn:
+            mig11.upgrade(conn)
+            conn.commit()
+        b_note_after = next(b for b in list_batches(1) if b["id"] == b_note["id"])
+        b_retro_after = next(b for b in list_batches(1) if b["id"] == b_retro["id"])
+        self.assertEqual(b_note_after["source_herd_id"], kune_id)
+        self.assertIsNone(b_retro_after["source_herd_id"])
+
+        # 8. Insights Herds & Fiber: all-time fallback + breeder scorecard
+        add_herd_feed_log(1, kune_id, "2026-02-01", "grain", 6, "bag", 300.0, 240.0, vendor="Farm Supply")
+        ins_2026 = compute_farm_insights(
+            1, year=2026, schedules=_schedules_for_user(1, include_archived=True)
+        )["herds_fiber"]
+        kune_row_2026 = next(r for r in ins_2026["breeding_herds"] if r["id"] == kune_id)
+        self.assertEqual(kune_row_2026["litters_count"], 0)
+        # Linked b1 (8), b_quick (6), b_csv (6), plus backfilled b_note (4) -> 4 litters, 24 started
+        self.assertEqual(kune_row_2026["all_time_litters_count"], 4)
+        self.assertEqual(kune_row_2026["all_time_offspring_started"], 24)
+        self.assertAlmostEqual(kune_row_2026["all_time_cost_per_started"], 10.0, places=2)
+
+        resp_ins_2026 = self.c.get("/financials?tab=insights&year=2026&sub=herds")
+        self.assertEqual(resp_ins_2026.status_code, 200)
+        self.assertIn("All-time: 4 litters (24 hd)", resp_ins_2026.text)
+        self.assertIn("All-time: $10.00/hd", resp_ins_2026.text)
+        self.assertIn("Sow &amp; Boar Productivity Scorecard", resp_ins_2026.text)
+
+        scorecard = {r["animal_id"]: r for r in ins_2026["breeder_scorecard"]}
+        # Penelope has b1 (8 hd, 1 loss, 4 harv/480 lb, $1600), b_quick (incomplete 6 hd, $500), b_csv (6 hd, 5 harv/550 lb, $2200)
+        p_sc = scorecard[penelope_id]
+        self.assertEqual(p_sc["litters_count"], 3)
+        self.assertEqual(p_sc["offspring_started"], 20)
+        self.assertAlmostEqual(p_sc["avg_litter_size"], 6.7, places=1)
+        # Survival excludes b_quick (incomplete): complete = 8 + 6 = 14 placed, 13 surviving -> 92.9%
+        self.assertAlmostEqual(p_sc["survival_pct"], 92.9, places=1)
+        # Avg dressed lbs: (480 + 550) / (4 + 5) = 1030 / 9 = 114.4
+        self.assertAlmostEqual(p_sc["avg_dressed_lbs"], 114.4, places=1)
+        self.assertAlmostEqual(p_sc["revenue_total"], 4300.0, places=2)
+
+        # Wilbur has b1 + b_csv = 2 litters, 14 hd, avg 7.0, 92.9% surv, 114.4 avg lb, $3800 rev
+        w_sc = scorecard[wilbur_id]
+        self.assertEqual(w_sc["litters_count"], 2)
+        self.assertEqual(w_sc["offspring_started"], 14)
+        self.assertAlmostEqual(w_sc["revenue_total"], 3800.0, places=2)
+
+        # 9. Deleting an animal or herd nulls batch lineage without deleting batches
+        self.assertEqual(
+            self.c.post(f"/herds/{kune_id}/animals/{wilbur_id}/delete", follow_redirects=False).status_code,
+            303,
+        )
+        b1_after_sire_del = next(b for b in list_batches(1) if b["id"] == b1["id"])
+        self.assertEqual(b1_after_sire_del["source_herd_id"], kune_id)
+        self.assertEqual(b1_after_sire_del["dam_animal_id"], penelope_id)
+        self.assertIsNone(b1_after_sire_del["sire_animal_id"])
+        self.assertIsNotNone(get_batch_lineage_display(1, b1_after_sire_del))
+
+        self.assertEqual(
+            self.c.post(f"/herds/{kune_id}/delete", follow_redirects=False).status_code,
+            303,
+        )
+        b1_after_herd_del = next(b for b in list_batches(1) if b["id"] == b1["id"])
+        self.assertIsNone(b1_after_herd_del["source_herd_id"])
+        self.assertIsNone(b1_after_herd_del["dam_animal_id"])
+        self.assertIsNone(b1_after_herd_del["sire_animal_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -677,7 +677,8 @@
     {% if animals %}
     <div class="hist-list">
       {% for a in animals %}
-      <details class="hist-row">
+      {% set my_litters = animal_litters.get(a.id, []) %}
+      <details class="hist-row" id="anm-{{ a.id }}">
         <summary>
           <div class="hist-left">
             <b>{{ a.name }}{% if not a.active %} <span class="pill gray">Retired</span>{% endif %}</b>
@@ -688,6 +689,7 @@
             </small>
           </div>
           <div class="hist-right">
+            {% if my_litters %}<span class="pill green">{{ my_litters|length }} litter{{ '' if my_litters|length == 1 else 's' }}</span>{% endif %}
             {% if a.color %}<span class="fleece-pill"><span class="fleece-dot" data-swatch="{{ a.color_code }}"></span>{{ a.color }}</span>{% endif %}
             {% if a.fiber_grade_label %}<span class="pill blue">{{ a.fiber_grade_label }}</span>{% endif %}
             <span class="hist-chev" aria-hidden="true">▾</span>
@@ -701,6 +703,14 @@
             </div>
             {% endif %}
             {% if a.notes %}{{ a.notes }}{% else %}<small class="muted">No notes yet.</small>{% endif %}
+            {% if my_litters %}
+            <div class="row mt-sm">
+              <small class="muted">Litters:</small>
+              {% for lt in my_litters %}
+              <a href="/batches/{{ lt.id }}" class="pill gray">{{ lt.name }} ({{ lt.role }} · {{ lt.surviving_quantity }}/{{ lt.initial_quantity }} hd)</a>
+              {% endfor %}
+            </div>
+            {% endif %}
           </div>
           {% if can_manage %}
           <div class="row">
@@ -777,6 +787,186 @@
     {% endif %}
   </div>
 </div>
+
+{% if selected_herd.herd_type == 'breeding' or linked_batches %}
+<div class="card mt-md">
+  <div class="flex-between mb-sm">
+    <div>
+      <h2 class="mb-0">Litters &amp; Offspring Batches</h2>
+      <small class="muted">Link litters or grow-out batches to <b>{{ selected_herd.name }}</b> and assign Sow (Dam) &amp; Boar (Sire) for unit-cost &amp; lineage tracking.</small>
+    </div>
+    {% if can_manage %}
+    <a href="/batches?from_herd={{ selected_herd.id }}" class="btn sm primary">+ Start Litter Batch</a>
+    {% endif %}
+  </div>
+
+  {% if can_manage and linkable_batches %}
+  <form method="post" action="/herds/{{ selected_herd.id }}/link-batch" class="fgrid mb-md">
+    <label>Link Existing Batch
+      <select name="batch_id" required>
+        <option value="">— Select batch to link —</option>
+        {% for lb in linkable_batches %}
+        <option value="{{ lb.id }}">{{ lb.name }} ({{ lb.species|species_name }} · {{ lb.start_date }}){% if lb.current_herd_id %} [Reassign herd]{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Dam / Sow / Mother
+      <select name="dam_animal_id">
+        <option value="">— Unspecified —</option>
+        {% for opt in dam_options %}
+        <option value="{{ opt.id }}">{{ opt.name }}{% if opt.sex_role %} ({{ opt.sex_role }}){% endif %}{% if not opt.active %} [Retired]{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Sire / Boar / Father
+      <select name="sire_animal_id">
+        <option value="">— Unspecified —</option>
+        {% for opt in sire_options %}
+        <option value="{{ opt.id }}">{{ opt.name }}{% if opt.sex_role %} ({{ opt.sex_role }}){% endif %}{% if not opt.active %} [Retired]{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="row full">
+      <button type="submit" class="btn sm primary">Link batch &amp; assign parents</button>
+    </div>
+  </form>
+  {% endif %}
+
+  {% if linked_batches %}
+  <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Litter / Batch</th>
+            <th>Started</th>
+            <th class="num">Head</th>
+            <th class="num">Realized Sales</th>
+            <th>Sow (Dam) &amp; Boar (Sire)</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for lb in linked_batches %}
+          <tr>
+            <td>
+              <a href="/batches/{{ lb.id }}"><b>{{ lb.name }}</b></a>
+              <span class="pill {{ 'green' if lb.active else 'gray' }}">{{ lb.status_badge }}</span>
+              {% if lb.historic_incomplete %}<span class="pill amber">Partial historic</span>{% endif %}
+            </td>
+            <td>{{ lb.start_date }}</td>
+            <td class="num">
+              {{ lb.surviving_quantity }} / {{ lb.initial_quantity }}
+              {% if lb.harvested_head %}<br><small class="muted">{{ lb.harvested_head }} harvested</small>{% endif %}
+            </td>
+            <td class="num">{{ lb.actual_sales_revenue|money }}</td>
+            <td>
+              {% if can_manage %}
+              <form method="post" action="/herds/{{ selected_herd.id }}/link-batch" class="row">
+                <input type="hidden" name="batch_id" value="{{ lb.id }}">
+                <select name="dam_animal_id" aria-label="Dam for {{ lb.name }}">
+                  <option value="">Dam: —</option>
+                  {% for opt in dam_options %}
+                  <option value="{{ opt.id }}"{% if lb.dam_animal_id == opt.id %} selected{% endif %}>{{ opt.name }}{% if not opt.active %} [Ret]{% endif %}</option>
+                  {% endfor %}
+                </select>
+                <select name="sire_animal_id" aria-label="Sire for {{ lb.name }}">
+                  <option value="">Sire: —</option>
+                  {% for opt in sire_options %}
+                  <option value="{{ opt.id }}"{% if lb.sire_animal_id == opt.id %} selected{% endif %}>{{ opt.name }}{% if not opt.active %} [Ret]{% endif %}</option>
+                  {% endfor %}
+                </select>
+                <button type="submit" class="btn sm">Save</button>
+              </form>
+              {% else %}
+              {% if lb.dam_name %}<span class="pill green">Dam: {{ lb.dam_name }}</span>{% endif %}
+              {% if lb.sire_name %}<span class="pill blue">Sire: {{ lb.sire_name }}</span>{% endif %}
+              {% if not lb.dam_name and not lb.sire_name %}<span class="muted">Unspecified</span>{% endif %}
+              {% endif %}
+            </td>
+            <td>
+              {% if can_manage %}
+              <form method="post" action="/herds/{{ selected_herd.id }}/link-batch" class="inline-form"
+                    onsubmit='return confirm({{ ("Unlink " ~ lb.name ~ " from " ~ selected_herd.name ~ "?")|tojson }})'>
+                <input type="hidden" name="batch_id" value="{{ lb.id }}">
+                <input type="hidden" name="action" value="unlink">
+                <button type="submit" class="btn sm danger">Unlink</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="resp-cards">
+    {% for lb in linked_batches %}
+    <div class="m-card">
+      <div class="m-card-head">
+        <div>
+          <a href="/batches/{{ lb.id }}"><b>{{ lb.name }}</b></a>
+          <div class="row mt-sm">
+            {% if lb.dam_name %}<span class="pill green">Dam: {{ lb.dam_name }}</span>{% endif %}
+            {% if lb.sire_name %}<span class="pill blue">Sire: {{ lb.sire_name }}</span>{% endif %}
+            {% if not lb.dam_name and not lb.sire_name %}<span class="pill gray">No parents assigned</span>{% endif %}
+          </div>
+        </div>
+        <span class="pill {{ 'green' if lb.active else 'gray' }}">{{ lb.status_badge }}</span>
+      </div>
+      <div class="m-card-grid">
+        <div class="m-card-kv"><small>Started</small><b>{{ lb.start_date }}</b></div>
+        <div class="m-card-kv"><small>Surviving / Placed</small><b>{{ lb.surviving_quantity }} / {{ lb.initial_quantity }}</b></div>
+        <div class="m-card-kv"><small>Harvested</small><b>{{ lb.harvested_head }} hd</b></div>
+        <div class="m-card-kv"><small>Realized Sales</small><b>{{ lb.actual_sales_revenue|money }}</b></div>
+      </div>
+      {% if can_manage %}
+      <details class="hist-row">
+        <summary>
+          <div class="hist-left"><b>Assign / Update Parents</b></div>
+          <div class="hist-right"><span class="hist-chev" aria-hidden="true">▾</span></div>
+        </summary>
+        <div class="hist-body">
+          <form method="post" action="/herds/{{ selected_herd.id }}/link-batch" class="fgrid">
+            <input type="hidden" name="batch_id" value="{{ lb.id }}">
+            <label>Dam (Sow / Mother)
+              <select name="dam_animal_id">
+                <option value="">— Unspecified —</option>
+                {% for opt in dam_options %}
+                <option value="{{ opt.id }}"{% if lb.dam_animal_id == opt.id %} selected{% endif %}>{{ opt.name }}{% if not opt.active %} [Retired]{% endif %}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Sire (Boar / Father)
+              <select name="sire_animal_id">
+                <option value="">— Unspecified —</option>
+                {% for opt in sire_options %}
+                <option value="{{ opt.id }}"{% if lb.sire_animal_id == opt.id %} selected{% endif %}>{{ opt.name }}{% if not opt.active %} [Retired]{% endif %}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <div class="row full">
+              <button type="submit" class="btn sm primary">Save parents</button>
+            </div>
+          </form>
+          <form method="post" action="/herds/{{ selected_herd.id }}/link-batch" class="inline-form mt-sm"
+                onsubmit='return confirm({{ ("Unlink " ~ lb.name ~ " from " ~ selected_herd.name ~ "?")|tojson }})'>
+            <input type="hidden" name="batch_id" value="{{ lb.id }}">
+            <input type="hidden" name="action" value="unlink">
+            <button type="submit" class="btn sm danger">Unlink batch</button>
+          </form>
+        </div>
+      </details>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">No litters or offspring batches linked to {{ selected_herd.name }} yet. Link an existing batch above or tap <b>+ Start Litter Batch</b>.</div>
+  {% endif %}
+</div>
+{% endif %}
 {% endif %}
 {% endif %}
 

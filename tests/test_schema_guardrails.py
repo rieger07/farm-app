@@ -240,6 +240,9 @@ class SchemaGuardrailsTest(unittest.TestCase):
             self.assertIn("customer_pays_butcher", b_cols)
             self.assertIn("butcher_name", b_cols)
             self.assertIn("historic_incomplete", b_cols)
+            self.assertIn("source_herd_id", b_cols)
+            self.assertIn("dam_animal_id", b_cols)
+            self.assertIn("sire_animal_id", b_cols)
 
             po_cols = {r["name"] for r in c2.execute("PRAGMA table_info(batch_preorders)").fetchall()}
             self.assertIn("share_fraction", po_cols)

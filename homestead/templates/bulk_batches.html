@@ -64,6 +64,30 @@
             <input type="checkbox" name="historic_incomplete" value="1" style="width:auto;margin-top:3px">
             <span><b>Incomplete historic records</b> — Check this if you only have estimated feed receipts or partial numbers (missing harvest weights/sales). Feed costs still feed into $/lb and Tax Books, without skewing yield, FCR, survival, or pricing benchmarks.</span>
           </label>
+          {% if lineage_herds %}
+          <label class="full">Source Herd / Flock <small class="muted">(optional — links historic litter back to breeding stock)</small>
+            <select name="source_herd_id" id="hb-herd" onchange="syncHbLineagePickers()">
+              <option value="">— None (standalone batch) —</option>
+              {% for h in lineage_herds %}
+              <option value="{{ h.id }}" data-species="{{ h.species }}">{{ h.name }} ({{ h.species|species_name }} · {{ h.herd_type }})</option>
+              {% endfor %}
+            </select>
+          </label>
+          <div id="hb-parents-wrap" class="full" hidden>
+            <div class="fgrid">
+              <label>Dam / Sow / Mother
+                <select name="dam_animal_id" id="hb-dam">
+                  <option value="">— Unspecified —</option>
+                </select>
+              </label>
+              <label>Sire / Boar / Father
+                <select name="sire_animal_id" id="hb-sire">
+                  <option value="">— Unspecified —</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          {% endif %}
           <label class="full">Notes
             <input name="notes" placeholder="e.g. Sold 2 live as pets in 2025, butchered 4 in Jan 2026">
           </label>
@@ -138,7 +162,7 @@
       <a href="/batches/import/template.csv" class="btn sm">Download CSV Template</a>
     </div>
     <p class="muted mb-md">
-      Columns: <code>name, species, start_date, initial_quantity, unit_cost, sale_unit, harvest_date, harvested_head, dressed_lbs, processing_cost, feed_lbs, feed_cost, losses, live_sold_head, live_sale_date, live_sale_revenue, meat_sale_date, meat_sale_revenue, freezer_lbs, payment_method, historic_incomplete, notes</code>
+      Columns: <code>name, species, start_date, initial_quantity, unit_cost, sale_unit, harvest_date, harvested_head, dressed_lbs, processing_cost, feed_lbs, feed_cost, losses, live_sold_head, live_sale_date, live_sale_revenue, meat_sale_date, meat_sale_revenue, freezer_lbs, payment_method, historic_incomplete, source_herd, dam_animal, sire_animal, notes</code>
     </p>
     <form method="post" action="/batches/import/csv-preview" enctype="multipart/form-data" class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
       <input type="file" name="csv_file" accept=".csv,text/csv" required>
@@ -203,6 +227,10 @@
 <script>
 const HB_CATALOG = {{ species_catalog|tojson }};
 const HB_CSV_ROWS = {{ (csv_preview.rows if csv_preview else [])|tojson }};
+const HB_LINEAGE_ANIMALS = {{ (lineage_animals_by_herd or {})|tojson }};
+function syncHbLineagePickers(selectedDamId, selectedSireId) {
+  hsSyncLineagePickers('hb', HB_LINEAGE_ANIMALS, selectedDamId, selectedSireId);
+}
 
 function switchHbTab(tab) {
   document.querySelectorAll('.tab-bar .seg-btn[data-tab]').forEach(btn => {

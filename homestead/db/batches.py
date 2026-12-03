@@ -14,7 +14,18 @@ from homestead.db.shares import (
     normalize_paid_date,
     normalize_sale_unit,
 )
+from homestead.db.herds import resolve_batch_lineage
 from shared.bridge import normalize_homestead_payment_method
+
+
+def _opt_pos_int(val: object) -> int | None:
+    if val is None or val == "":
+        return None
+    try:
+        iv = int(val)
+        return iv if iv > 0 else None
+    except (TypeError, ValueError):
+        return None
 
 
 def list_batches(user_id: int | None = None) -> list[dict]:
@@ -585,6 +596,12 @@ def _normalize_batch_payload(
         "historic_incomplete": (1 if batch_data.get("historic_incomplete") else 0)
         if "historic_incomplete" in batch_data
         else None,
+        "has_source_herd": "source_herd_id" in batch_data,
+        "source_herd_id": _opt_pos_int(batch_data.get("source_herd_id")),
+        "has_dam": "dam_animal_id" in batch_data,
+        "dam_animal_id": _opt_pos_int(batch_data.get("dam_animal_id")),
+        "has_sire": "sire_animal_id" in batch_data,
+        "sire_animal_id": _opt_pos_int(batch_data.get("sire_animal_id")),
         "notes": str(batch_data.get("notes", "")),
     }
 
@@ -596,8 +613,27 @@ def save_batch(
 ) -> int:
     uid = _resolve_user_id(user_id)
     norm = _normalize_batch_payload(batch_data, user_id=uid)
+    has_lineage = norm["has_source_herd"] or norm["has_dam"] or norm["has_sire"]
     with get_db_connection() as conn:
         if batch_id is not None:
+            if has_lineage and uid is not None:
+                cur_row = conn.execute(
+                    "SELECT source_herd_id, dam_animal_id, sire_animal_id FROM batches WHERE id = ? AND user_id = ?",
+                    (int(batch_id), uid),
+                ).fetchone()
+                raw_hid = norm["source_herd_id"] if norm["has_source_herd"] else (cur_row["source_herd_id"] if cur_row else None)
+                if norm["has_source_herd"] and norm["source_herd_id"] is None:
+                    raw_dam = norm["dam_animal_id"] if norm["has_dam"] else None
+                    raw_sire = norm["sire_animal_id"] if norm["has_sire"] else None
+                else:
+                    raw_dam = norm["dam_animal_id"] if norm["has_dam"] else (cur_row["dam_animal_id"] if cur_row else None)
+                    raw_sire = norm["sire_animal_id"] if norm["has_sire"] else (cur_row["sire_animal_id"] if cur_row else None)
+                val_hid, val_dam, val_sire = resolve_batch_lineage(
+                    uid, raw_hid, raw_dam, raw_sire, conn=conn
+                )
+            else:
+                val_hid = val_dam = val_sire = None
+
             set_clauses = [
                 "name = ?",
                 "species = ?",
@@ -654,6 +690,9 @@ def save_batch(
             if norm["customer_pays_butcher"] is not None:
                 set_clauses.append("customer_pays_butcher = ?")
                 params.append(norm["customer_pays_butcher"])
+            if has_lineage and uid is not None:
+                set_clauses.extend(["source_herd_id = ?", "dam_animal_id = ?", "sire_animal_id = ?"])
+                params.extend([val_hid, val_dam, val_sire])
             params.append(int(batch_id))
             conn.execute(
                 f"UPDATE batches SET {', '.join(set_clauses)} WHERE id = ?",
@@ -668,6 +707,12 @@ def save_batch(
             cust_butcher = int(norm["customer_pays_butcher"] or 0)
             active_val = 1 if norm["active"] is None else norm["active"]
             incomplete_val = int(norm["historic_incomplete"] or 0)
+            if has_lineage and uid is not None:
+                val_hid, val_dam, val_sire = resolve_batch_lineage(
+                    uid, norm["source_herd_id"], norm["dam_animal_id"], norm["sire_animal_id"], conn=conn
+                )
+            else:
+                val_hid, val_dam, val_sire = norm["source_herd_id"], norm["dam_animal_id"], norm["sire_animal_id"]
             cursor = conn.execute(
                 """
                 INSERT INTO batches (
@@ -676,10 +721,11 @@ def save_batch(
                     starter_weeks, starter_feed_lbs, grower_weeks, grower_feed_lbs,
                     starter_bag_price, grower_bag_price, unit_cost,
                     processing_cost, expected_yield_lbs, sale_price_per_lb,
-                    sale_unit, customer_pays_butcher, active, historic_incomplete, notes,
+                    sale_unit, customer_pays_butcher, active, historic_incomplete,
+                    source_herd_id, dam_animal_id, sire_animal_id, notes,
                     picking_slug, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     uid,
@@ -706,6 +752,9 @@ def save_batch(
                     cust_butcher,
                     active_val,
                     incomplete_val,
+                    val_hid,
+                    val_dam,
+                    val_sire,
                     norm["notes"],
                     secrets.token_urlsafe(10),
                     datetime.utcnow().isoformat(timespec="seconds"),

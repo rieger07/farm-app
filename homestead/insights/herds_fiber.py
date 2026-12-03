@@ -79,11 +79,17 @@ def compute_herds_and_fiber_insights(
     ]
     fiber_herd_ids = {int(h["id"]) for h in fiber_herds}
 
+    breeding_by_sp_count: dict[str, int] = {}
+    for bh in breeding_herds:
+        sp_key = str(bh.get("species") or "pig")
+        breeding_by_sp_count[sp_key] = breeding_by_sp_count.get(sp_key, 0) + 1
+
     # 1. Breeding Herd Offspring / Piglet Break-Even
     breeding_rows: list[dict] = []
     for h in breeding_herds:
         hid = int(h["id"])
         h_sp = str(h.get("species") or "pig")
+        single_sp_herd = breeding_by_sp_count.get(h_sp, 0) == 1
         if year is not None:
             feed_spend = round(herd_spend_period.get(hid, 0.0), 2)
             window_lbl = str(year)
@@ -94,25 +100,43 @@ def compute_herds_and_fiber_insights(
             feed_spend = round(herd_spend_all.get(hid, 0.0), 2)
             window_lbl = "All time"
 
-        matching_litters = [
-            s
-            for s in schedules
-            if s.get("lifecycle_type") == "mammal_breeding"
-            and _herd_matches_species(h_sp, s["batch"].get("species") or "")
-            and (
-                year is None
-                or year_of(s["batch"].get("start_date")) == year
-                or (s.get("birth_end") and s["birth_end"].year == year)
+        def _matches_herd(sched: dict, *, target_hid: int = hid, target_sp: str = h_sp, allow_fallback: bool = single_sp_herd) -> bool:
+            batch = sched["batch"]
+            src_hid = batch.get("source_herd_id")
+            if src_hid is not None:
+                return int(src_hid) == target_hid
+            return (
+                allow_fallback
+                and sched.get("lifecycle_type") == "mammal_breeding"
+                and _herd_matches_species(target_sp, batch.get("species") or "")
             )
-        ]
+
+        def _in_year(sched: dict) -> bool:
+            if year is None:
+                return True
+            if year_of(sched["batch"].get("start_date")) == year:
+                return True
+            return bool(sched.get("birth_end") and sched["birth_end"].year == year)
+
+        all_time_litters = [s for s in schedules if _matches_herd(s)]
+        matching_litters = all_time_litters if year is None else [s for s in all_time_litters if _in_year(s)]
+
         litters_cnt = len(matching_litters)
         offspring_started = sum(int(s.get("initial_quantity") or 0) for s in matching_litters)
         offspring_surviving = sum(int(s.get("surviving_quantity") or 0) for s in matching_litters)
+
+        all_time_litters_cnt = len(all_time_litters)
+        all_time_started = sum(int(s.get("initial_quantity") or 0) for s in all_time_litters)
+        all_time_surviving = sum(int(s.get("surviving_quantity") or 0) for s in all_time_litters)
+        all_time_feed_spend = round(herd_spend_all.get(hid, 0.0), 2)
 
         eff_head = max(0, int(h.get("effective_head_count") or 0))
         feed_per_breeder = round(feed_spend / eff_head, 2) if eff_head > 0 else None
         cost_per_started = round(feed_spend / offspring_started, 2) if offspring_started > 0 else None
         cost_per_surv = round(feed_spend / offspring_surviving, 2) if offspring_surviving > 0 else None
+        all_time_cost_per_started = (
+            round(all_time_feed_spend / all_time_started, 2) if all_time_started > 0 else None
+        )
 
         preset_feeder_cost = None
         for sp_k, cfg in catalog.items():
@@ -122,6 +146,11 @@ def compute_herds_and_fiber_insights(
         savings_per_head = (
             round(preset_feeder_cost - cost_per_started, 2)
             if (preset_feeder_cost is not None and cost_per_started is not None)
+            else None
+        )
+        all_time_savings_per_head = (
+            round(preset_feeder_cost - all_time_cost_per_started, 2)
+            if (preset_feeder_cost is not None and all_time_cost_per_started is not None)
             else None
         )
 
@@ -139,6 +168,12 @@ def compute_herds_and_fiber_insights(
                 "offspring_surviving": offspring_surviving,
                 "cost_per_started": cost_per_started,
                 "cost_per_surviving": cost_per_surv,
+                "all_time_litters_count": all_time_litters_cnt,
+                "all_time_offspring_started": all_time_started,
+                "all_time_offspring_surviving": all_time_surviving,
+                "all_time_feed_spend": all_time_feed_spend,
+                "all_time_cost_per_started": all_time_cost_per_started,
+                "all_time_savings_per_head": all_time_savings_per_head,
                 "preset_feeder_cost": preset_feeder_cost,
                 "savings_per_head": savings_per_head,
             }
@@ -380,8 +415,97 @@ def compute_herds_and_fiber_insights(
         "by_fleece_type": _aggregate_lots(lots_for_bench, _fleece_kind),
     }
 
+    # 5. Per-Breeder (Sow & Boar) Productivity Scorecard across all linked litters
+    herds_by_id = {int(h["id"]): h for h in herds}
+    animals_by_id = {int(a["id"]): a for a in animals}
+    breeder_acc: dict[int, dict] = {}
+    for s in schedules:
+        b = s["batch"]
+        init_q = int(s.get("initial_quantity") or 0)
+        surv_q = int(s.get("surviving_quantity") or 0)
+        rev = float(s.get("actual_sales_revenue") or 0.0)
+        is_inc = bool(b.get("historic_incomplete"))
+        harv_hd = int(s.get("harvested_head") or 0)
+        dressed = float(s.get("actual_dressed_lbs") or 0.0)
+        for aid_raw, role_lbl in ((b.get("dam_animal_id"), "Dam"), (b.get("sire_animal_id"), "Sire")):
+            if not aid_raw:
+                continue
+            aid = int(aid_raw)
+            anm = animals_by_id.get(aid)
+            if not anm:
+                continue
+            acc = breeder_acc.setdefault(
+                aid,
+                {
+                    "litters_count": 0,
+                    "offspring_started": 0,
+                    "offspring_surviving": 0,
+                    "revenue_total": 0.0,
+                    "complete_init": 0,
+                    "complete_surv": 0,
+                    "harv_head_total": 0,
+                    "dressed_lbs_total": 0.0,
+                    "roles": set(),
+                    "litters": [],
+                },
+            )
+            acc["litters_count"] += 1
+            acc["offspring_started"] += init_q
+            acc["offspring_surviving"] += surv_q
+            acc["revenue_total"] += rev
+            acc["roles"].add(role_lbl)
+            acc["litters"].append(
+                {
+                    "id": int(b["id"]),
+                    "name": str(b.get("name") or ""),
+                    "start_date": str(b.get("start_date") or ""),
+                }
+            )
+            if not is_inc:
+                acc["complete_init"] += init_q
+                acc["complete_surv"] += surv_q
+                if harv_hd > 0 and dressed > 0:
+                    acc["harv_head_total"] += harv_hd
+                    acc["dressed_lbs_total"] += dressed
+
+    breeder_scorecard: list[dict] = []
+    for aid, acc in breeder_acc.items():
+        anm = animals_by_id[aid]
+        hid = int(anm["herd_id"])
+        herd = herds_by_id.get(hid, {})
+        l_cnt = acc["litters_count"]
+        c_init = acc["complete_init"]
+        h_cnt = acc["harv_head_total"]
+        roles_sorted = sorted(acc["roles"])
+        litters_sorted = sorted(
+            acc["litters"], key=lambda x: (x["start_date"], x["id"]), reverse=True
+        )
+        breeder_scorecard.append(
+            {
+                "animal_id": aid,
+                "herd_id": hid,
+                "herd_name": str(herd.get("name") or f"Herd #{hid}"),
+                "name": str(anm.get("name") or f"Animal #{aid}"),
+                "active": bool(anm.get("active", 1)),
+                "role_label": str(anm.get("sex_role") or " / ".join(roles_sorted)),
+                "primary_role": "Dam" if "Dam" in acc["roles"] else "Sire",
+                "litters_count": l_cnt,
+                "offspring_started": acc["offspring_started"],
+                "offspring_surviving": acc["offspring_surviving"],
+                "avg_litter_size": round(acc["offspring_started"] / l_cnt, 1) if l_cnt > 0 else 0.0,
+                "survival_pct": round((acc["complete_surv"] / c_init) * 100.0, 1) if c_init > 0 else None,
+                "avg_dressed_lbs": round(acc["dressed_lbs_total"] / h_cnt, 1) if h_cnt > 0 else None,
+                "revenue_total": round(acc["revenue_total"], 2),
+                "litters": litters_sorted,
+            }
+        )
+    breeder_scorecard.sort(
+        key=lambda r: (-r["litters_count"], -r["offspring_started"], r["name"].lower())
+    )
+
     return {
         "breeding_herds": breeding_rows,
+        "breeder_scorecard": breeder_scorecard,
         "fiber_summary": fiber_summary,
         "alpaca_profiles": alpaca_profiles,
         "mill_benchmarks": mill_benchmarks,

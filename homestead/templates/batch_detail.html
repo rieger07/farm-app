@@ -7,6 +7,13 @@
   <div>
     <h1>{{ b.name }}{% if s.is_planned %} <span class="pill amber" style="font-size:13px;vertical-align:middle">{{ s.status_badge }}</span>{% endif %}</h1>
     <p class="sub">{{ b.species|species_name }} · {{ 'Starts' if s.is_planned else 'Started' }} {{ b.start_date }}{% if s.is_planned %} (in {{ s.days_until_start }}d){% endif %} · Process {{ s.proc_date }}</p>
+    {% if batch_lineage %}
+    <div class="row mt-sm">
+      <span class="pill gray">Herd: <a href="/herds?herd_id={{ batch_lineage.herd_id }}"><b>{{ batch_lineage.herd_name }}</b></a></span>
+      {% if batch_lineage.dam_name %}<span class="pill green">Dam: <a href="/herds?herd_id={{ batch_lineage.herd_id }}#anm-{{ batch_lineage.dam_id }}"><b>{{ batch_lineage.dam_name }}</b></a></span>{% endif %}
+      {% if batch_lineage.sire_name %}<span class="pill blue">Sire: <a href="/herds?herd_id={{ batch_lineage.herd_id }}#anm-{{ batch_lineage.sire_id }}"><b>{{ batch_lineage.sire_name }}</b></a></span>{% endif %}
+    </div>
+    {% endif %}
   </div>
   <div class="row">
     {% if s.is_planned %}

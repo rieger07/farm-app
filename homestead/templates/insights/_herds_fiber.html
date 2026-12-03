@@ -27,6 +27,9 @@
               {% if bh.litters_count > 0 %}
               <div><strong>{{ bh.offspring_started }}</strong> head ({{ bh.litters_count }} litter{{ '' if bh.litters_count == 1 else 's' }})</div>
               <div class="muted">{{ bh.offspring_surviving }} surviving</div>
+              {% elif bh.all_time_litters_count > 0 %}
+              <div>0 in {{ bh.window_label }}</div>
+              <div class="muted">All-time: {{ bh.all_time_litters_count }} litter{{ '' if bh.all_time_litters_count == 1 else 's' }} ({{ bh.all_time_offspring_started }} hd)</div>
               {% else %}0 litters matched{% endif %}
             </td>
             <td class="text-right">
@@ -35,6 +38,9 @@
               {% if bh.cost_per_surviving is not none and bh.cost_per_surviving != bh.cost_per_started %}
               <div class="muted">${{ '%.2f'|format(bh.cost_per_surviving) }}/surviving</div>
               {% endif %}
+              {% elif bh.all_time_cost_per_started is not none %}
+              <div>—</div>
+              <div class="muted">All-time: ${{ '%.2f'|format(bh.all_time_cost_per_started) }}/hd</div>
               {% else %}—{% endif %}
             </td>
             <td class="text-right">
@@ -61,16 +67,93 @@
           <strong>${{ '%.2f'|format(bh.feed_spend) }}</strong>
         </div>
         <div class="m-card-grid">
-          <div class="m-card-kv"><small>Litters / Offspring</small><b>{{ bh.litters_count }} · {{ bh.offspring_started }} started ({{ bh.offspring_surviving }} surv)</b></div>
-          <div class="m-card-kv"><small>True $/Offspring</small><b>{% if bh.cost_per_started is not none %}${{ '%.2f'|format(bh.cost_per_started) }}{% else %}—{% endif %}{% if bh.savings_per_head is not none %} ({{ 'saves' if bh.savings_per_head >= 0 else 'over by' }} ${{ '%.2f'|format(bh.savings_per_head|abs) }}){% endif %}</b></div>
+          <div class="m-card-kv">
+            <small>Litters / Offspring</small>
+            <b>{% if bh.litters_count > 0 %}{{ bh.litters_count }} · {{ bh.offspring_started }} started ({{ bh.offspring_surviving }} surv){% elif bh.all_time_litters_count > 0 %}0 in {{ bh.window_label }} (All-time: {{ bh.all_time_litters_count }} · {{ bh.all_time_offspring_started }} hd){% else %}0 · 0 started{% endif %}</b>
+          </div>
+          <div class="m-card-kv">
+            <small>True $/Offspring</small>
+            <b>{% if bh.cost_per_started is not none %}${{ '%.2f'|format(bh.cost_per_started) }}{% if bh.savings_per_head is not none %} ({{ 'saves' if bh.savings_per_head >= 0 else 'over by' }} ${{ '%.2f'|format(bh.savings_per_head|abs) }}){% endif %}{% elif bh.all_time_cost_per_started is not none %}All-time: ${{ '%.2f'|format(bh.all_time_cost_per_started) }}/hd{% else %}—{% endif %}</b>
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% if selected_year_str != 'all' and (hf.breeding_herds | selectattr('litters_count', 'equalto', 0) | selectattr('all_time_litters_count', 'gt', 0) | list) %}
+    <div class="notice mt-sm mb-0">No litters farrowed in {{ selected_year_str }}, but historical/other-year linked litters exist. <a href="/financials?tab=insights&amp;year=all&amp;sub=herds">View All Years →</a></div>
+    {% endif %}
+    {% else %}
+    <p class="muted">Add a Breeding Herd under Flocks &amp; Herds to track home-farrowed piglet break-even costs.</p>
+    {% endif %}
+  </div>
+
+  <!-- Sow & Boar Productivity Scorecard -->
+  {% if hf.breeder_scorecard or hf.breeding_herds %}
+  <div class="card">
+    <h2>Sow &amp; Boar Productivity Scorecard</h2>
+    {% if hf.breeder_scorecard %}
+    <p class="muted mb-sm">All-time litter output, survival %, dressed yield (excluding incomplete historic batches), and realized sales per named breeder.</p>
+    <div class="resp-table">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Breeder</th>
+              <th>Herd</th>
+              <th class="text-right">Litters</th>
+              <th class="text-right">Offspring (Avg/Litter)</th>
+              <th class="text-right">Survival %</th>
+              <th class="text-right">Avg Dressed lb</th>
+              <th class="text-right">Realized Revenue</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for br in hf.breeder_scorecard %}
+            <tr>
+              <td>
+                <a href="/herds?herd_id={{ br.herd_id }}#anm-{{ br.animal_id }}"><strong>{{ br.name }}</strong></a>
+                <span class="pill {{ 'green' if br.primary_role == 'Dam' else 'blue' }}">{{ br.role_label }}</span>
+                {% if not br.active %}<span class="pill gray">Retired</span>{% endif %}
+              </td>
+              <td><a href="/herds?herd_id={{ br.herd_id }}">{{ br.herd_name }}</a></td>
+              <td class="text-right"><strong>{{ br.litters_count }}</strong></td>
+              <td class="text-right">
+                <strong>{{ br.offspring_started }}</strong> head ({{ '%.1f'|format(br.avg_litter_size) }}/litter)
+                <div class="muted">{{ br.offspring_surviving }} surviving</div>
+              </td>
+              <td class="text-right">{% if br.survival_pct is not none %}{{ '%.1f'|format(br.survival_pct) }}%{% else %}—{% endif %}</td>
+              <td class="text-right">{% if br.avg_dressed_lbs is not none %}{{ '%.1f'|format(br.avg_dressed_lbs) }} lb{% else %}—{% endif %}</td>
+              <td class="text-right"><strong>${{ '%.2f'|format(br.revenue_total) }}</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="resp-cards">
+      {% for br in hf.breeder_scorecard %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div>
+            <a href="/herds?herd_id={{ br.herd_id }}#anm-{{ br.animal_id }}"><strong>{{ br.name }}</strong></a>
+            <span class="pill {{ 'green' if br.primary_role == 'Dam' else 'blue' }}">{{ br.role_label }}</span>
+            {% if not br.active %}<span class="pill gray">Retired</span>{% endif %}
+            <div class="muted">{{ br.herd_name }}</div>
+          </div>
+          <strong>${{ '%.2f'|format(br.revenue_total) }}</strong>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Litters · Offspring</small><b>{{ br.litters_count }} · {{ br.offspring_started }} hd ({{ '%.1f'|format(br.avg_litter_size) }}/litter)</b></div>
+          <div class="m-card-kv"><small>Survival · Avg Dressed</small><b>{% if br.survival_pct is not none %}{{ '%.1f'|format(br.survival_pct) }}%{% else %}—{% endif %} · {% if br.avg_dressed_lbs is not none %}{{ '%.1f'|format(br.avg_dressed_lbs) }} lb{% else %}—{% endif %}</b></div>
         </div>
       </div>
       {% endfor %}
     </div>
     {% else %}
-    <p class="muted">Add a Breeding Herd under Flocks &amp; Herds to track home-farrowed piglet break-even costs.</p>
+    <p class="muted mb-0">Assign a Dam (Sow) or Sire (Boar) when creating, editing, or linking litter batches under Flocks &amp; Herds to build per-breeder scorecards.</p>
     {% endif %}
   </div>
+  {% endif %}
 
   <!-- Alpaca & Fiber All-In Skein Cost -->
   {% set fs = hf.fiber_summary %}

@@ -44,6 +44,30 @@
       <input type="checkbox" name="historic_incomplete" id="bm-incomplete" value="1" style="width:auto" onchange="if(this.checked){document.getElementById('bm-archived').checked=true;}">
       <span><b>Incomplete historic records</b> (feed/expenses only — exclude from survival, yield, FCR &amp; pricing averages)</span>
     </label>
+    {% if lineage_herds %}
+    <label class="full">Source Herd / Flock <small class="muted">(optional — links litter/offspring back to breeding stock)</small>
+      <select name="source_herd_id" id="bm-herd" onchange="syncBatchLineagePickers()">
+        <option value="">— None (standalone batch) —</option>
+        {% for h in lineage_herds %}
+        <option value="{{ h.id }}" data-species="{{ h.species }}">{{ h.name }} ({{ h.species|species_name }} · {{ h.herd_type }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div id="bm-parents-wrap" class="full" hidden>
+      <div class="fgrid">
+        <label>Dam / Sow / Mother
+          <select name="dam_animal_id" id="bm-dam">
+            <option value="">— Unspecified —</option>
+          </select>
+        </label>
+        <label>Sire / Boar / Father
+          <select name="sire_animal_id" id="bm-sire">
+            <option value="">— Unspecified —</option>
+          </select>
+        </label>
+      </div>
+    </div>
+    {% endif %}
     <label class="full">Notes<input name="notes" id="bm-notes" placeholder="Hatchery, breed, pasture notes..."></label>
     <details class="full" style="border-top:1px solid var(--line);padding-top:10px">
       <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--green)">Customize feed &amp; timeline</summary>
@@ -103,6 +127,13 @@ function syncBatchDateHint() {
   const ageDays = (nowDt - startDt) / 86400000;
   hEl.hidden = !(ageDays > 120);
 }
+const _BM_LINEAGE_ANIMALS = {{ (lineage_animals_by_herd or {})|tojson }};
+function syncBatchLineagePickers(selectedDamId, selectedSireId) {
+  hsSyncLineagePickers('bm', _BM_LINEAGE_ANIMALS, selectedDamId, selectedSireId);
+}
+function setBatchLineageValues(herdId, damId, sireId) {
+  hsSetLineageValues('bm', _BM_LINEAGE_ANIMALS, herdId, damId, sireId);
+}
 function openNewBatchModal() {
   document.getElementById('bm-title').textContent = 'New batch';
   document.getElementById('bm-id').value = '';
@@ -112,6 +143,7 @@ function openNewBatchModal() {
   document.getElementById('bm-archived').checked = false;
   document.getElementById('bm-incomplete').checked = false;
   document.getElementById('bm-notes').value = '';
+  setBatchLineageValues('', '', '');
   fillSpeciesDefaults();
   syncBatchShareFields();
   syncBatchDateHint();
@@ -142,6 +174,7 @@ function openEditBatchModal(b) {
   document.getElementById('bm-archived').checked = !(b.active === undefined || b.active === null ? true : Boolean(Number(b.active)));
   document.getElementById('bm-incomplete').checked = Boolean(Number(b.historic_incomplete || 0));
   document.getElementById('bm-notes').value = b.notes || '';
+  setBatchLineageValues(b.source_herd_id || '', b.dam_animal_id || '', b.sire_animal_id || '');
   syncBatchDateHint();
   document.getElementById('batchm').showModal();
 }

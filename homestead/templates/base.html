@@ -75,5 +75,46 @@
   {% endfor %}
 </nav>
 {% endblock %}
+<script>
+function hsSyncLineagePickers(prefix, animalsByHerd, selectedDamId, selectedSireId) {
+  var herdSel = document.getElementById(prefix + '-herd');
+  var wrap = document.getElementById(prefix + '-parents-wrap');
+  var damSel = document.getElementById(prefix + '-dam');
+  var sireSel = document.getElementById(prefix + '-sire');
+  if (!herdSel || !wrap || !damSel || !sireSel) return;
+  var hid = herdSel.value || '';
+  var curDam = selectedDamId !== undefined ? String(selectedDamId || '') : (damSel.value || '');
+  var curSire = selectedSireId !== undefined ? String(selectedSireId || '') : (sireSel.value || '');
+  wrap.hidden = !hid;
+  var list = hid ? ((animalsByHerd || {})[String(hid)] || []) : [];
+  function fillParentSelect(sel, excludeRole, selectedVal) {
+    sel.textContent = '';
+    var blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = '— Unspecified —';
+    sel.appendChild(blank);
+    list.forEach(function(a) {
+      var aid = String(a.id);
+      if (a.role_kind === excludeRole && aid !== selectedVal) return;
+      var opt = document.createElement('option');
+      opt.value = aid;
+      var label = a.name || ('Animal #' + aid);
+      if (a.sex_role) label += ' (' + a.sex_role + ')';
+      if (!a.active) label += ' [inactive]';
+      opt.textContent = label;
+      sel.appendChild(opt);
+    });
+    sel.value = selectedVal || '';
+  }
+  fillParentSelect(damSel, 'sire', curDam);
+  fillParentSelect(sireSel, 'dam', curSire);
+}
+function hsSetLineageValues(prefix, animalsByHerd, herdId, damId, sireId) {
+  var herdSel = document.getElementById(prefix + '-herd');
+  if (!herdSel) return;
+  herdSel.value = herdId ? String(herdId) : '';
+  hsSyncLineagePickers(prefix, animalsByHerd, damId || '', sireId || '');
+}
+</script>
 </body>
 </html>
