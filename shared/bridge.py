@@ -55,6 +55,32 @@ def _safe_pm(raw: str | None) -> str:
     return clean if clean in HOMESTEAD_PAYMENT_METHODS else ""
 
 
+def _format_homestead_species_label(raw_species: str | None) -> str:
+    """Normalize a Homestead batch species string into a clean cross-year display label."""
+    low = str(raw_species or "").strip().lower()
+    if not low:
+        return "Livestock"
+    if any(k in low for k in ("chicken", "cornish", "broiler", "ranger", "poultry")):
+        return "Chicken"
+    if "turkey" in low:
+        return "Turkey"
+    if "kunekune" in low:
+        return "Kunekune Pig"
+    if any(k in low for k in ("pig", "hog", "swine", "pork")):
+        return "Pig"
+    if "duck" in low:
+        return "Duck"
+    if "goose" in low:
+        return "Goose"
+    if any(k in low for k in ("sheep", "lamb")):
+        return "Lamb / Sheep"
+    if "goat" in low:
+        return "Goat"
+    if any(k in low for k in ("beef", "cattle", "steer")):
+        return "Beef"
+    return str(raw_species).strip().title()
+
+
 def _resolve_harvest_timestamp(
     paid_at: str | None,
     pickup_date: str | None,
@@ -410,7 +436,7 @@ def list_homestead_paid_transactions(
                    COALESCE(bh.payment_method, '') AS payment_method,
                    COALESCE(bh.paid_at, '') AS paid_at,
                    COALESCE(bh.notes, '') AS notes,
-                   b.name AS batch_name, b.sale_price_per_lb,
+                   b.name AS batch_name, COALESCE(b.species, '') AS species, b.sale_price_per_lb,
                    COALESCE(b.pickup_date, '') AS pickup_date,
                    COALESCE(c.name, '') AS customer_name
             FROM batch_harvests bh
@@ -440,7 +466,7 @@ def list_homestead_paid_transactions(
                    bh.harvest_date, bh.dressed_lbs AS carcass_lbs,
                    COALESCE(bh.animal_label, '') AS animal_label,
                    COALESCE(bh.weight_basis, 'hanging') AS weight_basis,
-                   b.name AS batch_name, b.sale_price_per_lb,
+                   b.name AS batch_name, COALESCE(b.species, '') AS species, b.sale_price_per_lb,
                    COALESCE(b.pickup_date, '') AS pickup_date,
                    COALESCE(c.name, '') AS customer_name
             FROM harvest_shares hs
@@ -465,7 +491,7 @@ def list_homestead_paid_transactions(
                    bs.weight_lbs, bs.revenue,
                    COALESCE(bs.payment_method, '') AS payment_method,
                    COALESCE(bs.notes, '') AS notes,
-                   b.name AS batch_name,
+                   b.name AS batch_name, COALESCE(b.species, '') AS species,
                    COALESCE(c.name, '') AS customer_name
             FROM batch_sales bs
             JOIN batches b ON b.id = bs.batch_id
@@ -484,6 +510,7 @@ def list_homestead_paid_transactions(
         rec_id: int,
         batch_id: int,
         bname: str,
+        species: str = "",
         customer_name: str,
         local_date: str,
         occurred_at: str,
@@ -504,6 +531,8 @@ def list_homestead_paid_transactions(
                 "record_ids": [],
                 "batch_id": batch_id,
                 "batch_name": bname,
+                "species": str(species or ""),
+                "species_label": _format_homestead_species_label(species),
                 "customer_name": customer_name or "Walk-in / Unassigned",
                 "date_str": local_date,
                 "occurred_at": occurred_at,
@@ -574,6 +603,7 @@ def list_homestead_paid_transactions(
             rec_id=int(r["id"]),
             batch_id=int(r["batch_id"]),
             bname=bname,
+            species=str(r["species"] or ""),
             customer_name=str(r["customer_name"] or "").strip(),
             local_date=local_date,
             occurred_at=occurred_at,
@@ -625,6 +655,7 @@ def list_homestead_paid_transactions(
             rec_id=int(r["id"]),
             batch_id=int(r["batch_id"]),
             bname=bname,
+            species=str(r["species"] or ""),
             customer_name=str(r["customer_name"] or "").strip(),
             local_date=local_date,
             occurred_at=occurred_at,
@@ -670,6 +701,7 @@ def list_homestead_paid_transactions(
             cust_lbl = str(r["customer_name"] or "").strip() or "Bulk Customer Sale"
             item_name = f"{bname} · {lbs:.2f} lb bulk sale" + (f" ({note})" if note else "")
             time_lbl = "Batch sale"
+        b_sp = str(r["species"] or "")
         out.append(
             {
                 "id": f"BS-{int(r['id'])}",
@@ -679,6 +711,8 @@ def list_homestead_paid_transactions(
                 "record_ids_csv": str(int(r["id"])),
                 "batch_id": int(r["batch_id"]),
                 "batch_name": bname,
+                "species": b_sp,
+                "species_label": _format_homestead_species_label(b_sp),
                 "customer_name": cust_lbl,
                 "date_str": d_str,
                 "occurred_at": f"{d_str}T12:00:00",

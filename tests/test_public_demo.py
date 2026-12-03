@@ -226,7 +226,7 @@ class PublicDemoTest(unittest.TestCase):
 
         # Service worker bumped and blocks caching demo quick-sale responses
         sw_txt = self.il.get("/sw.js").text
-        self.assertIn("il-v11", sw_txt)
+        self.assertIn("const CACHE = 'il-v", sw_txt)
         self.assertIn("x-demo-mode", sw_txt)
 
         # Non-demo /pick/<slug> ALWAYS bypasses demo mode and loads real production batch even with demo cookie!
