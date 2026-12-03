@@ -2,13 +2,53 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar, Token
 import os
+from pathlib import Path
 import sqlite3
+
+_ACTIVE_DB_PATH: ContextVar[str | None] = ContextVar("active_db_path", default=None)
+_DEMO_MODE: ContextVar[bool] = ContextVar("demo_mode", default=False)
+
+
+def get_primary_db_path() -> str:
+    """Return the configured primary (production) SQLite database path."""
+    return os.environ.get("FARM_DB_PATH", os.path.join("data", "homestead.db"))
+
+
+def get_demo_db_path() -> str:
+    """Return the isolated demo SQLite database path alongside the primary DB."""
+    explicit = os.environ.get("DEMO_DB_PATH", "").strip()
+    if explicit:
+        return explicit
+    primary = Path(get_primary_db_path())
+    suffix = primary.suffix or ".db"
+    return str(primary.with_name(f"{primary.stem}_demo{suffix}"))
 
 
 def get_db_path() -> str:
-    """Return the path to the shared SQLite database file."""
-    return os.environ.get("FARM_DB_PATH", os.path.join("data", "homestead.db"))
+    """Return the active request-scoped SQLite path (demo override or primary DB)."""
+    override = _ACTIVE_DB_PATH.get()
+    return override if override else get_primary_db_path()
+
+
+def is_demo_request() -> bool:
+    """Return True when the current execution context is serving demo mode."""
+    return bool(_DEMO_MODE.get())
+
+
+def set_request_db_context(
+    db_path: str | None, demo_mode: bool = False
+) -> tuple[Token, Token]:
+    """Bind the active DB path and demo flag for the current async/thread context."""
+    return _ACTIVE_DB_PATH.set(db_path), _DEMO_MODE.set(bool(demo_mode))
+
+
+def reset_request_db_context(tokens: tuple[Token, Token]) -> None:
+    """Restore previous request DB path and demo flag from ``ContextVar`` tokens."""
+    path_tok, demo_tok = tokens
+    _ACTIVE_DB_PATH.reset(path_tok)
+    _DEMO_MODE.reset(demo_tok)
 
 
 def get_connection(*, isolation_level: str | None = "") -> sqlite3.Connection:

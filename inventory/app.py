@@ -26,6 +26,7 @@ from inventory.web import (
     local_tz,
     templates,
 )
+from shared.demo import DemoModeMiddleware, INVENTORY_BLOCKED_RULES, INVENTORY_DEMO_COOKIE
 from shared.web import RevalidatingStatic, mount_shared_static
 
 __all__ = ["app", "local_tz"]
@@ -50,6 +51,13 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="iron ledger", lifespan=lifespan)
+app.add_middleware(
+    DemoModeMiddleware,
+    app_name="inventory",
+    cookie_name=INVENTORY_DEMO_COOKIE,
+    blocked_rules=INVENTORY_BLOCKED_RULES,
+    redirect_fallback="/inventory",
+)
 app.mount("/static", RevalidatingStatic(directory=BASE / "static"), name="static")
 mount_shared_static(app, templates)
 

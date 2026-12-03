@@ -3,6 +3,9 @@
 {% block content %}
 <div class="pagehead"><div><h1>Settings</h1><p class="sub">Zettle connection and who has access.</p></div></div>
 {% if msg %}<div class="notice{{ ' err' if msg.startswith('Error:') else '' }}">{{ msg }}</div>{% endif %}
+{% if demo_mode %}
+<div class="notice warn mb-md"><b>Demo Mode:</b> Zettle OAuth sync, Stripe billing, and team/workspace membership changes are disabled in the public sandbox.</div>
+{% endif %}
 
 <div class="card" style="margin-bottom:20px">
   <h2>Zettle</h2>

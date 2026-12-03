@@ -66,18 +66,19 @@ def safe_redirect(
     *,
     fallback: str = "/",
     msg: str | None = None,
+    msg_param: str = "msg",
     status_code: int = 303,
 ) -> RedirectResponse:
-    """Return a 303 RedirectResponse strictly to a validated relative path, optionally updating ?msg=."""
+    """Return a 303 RedirectResponse strictly to a validated relative path, optionally updating a query message."""
     target = safe_redirect_path(next_url, fallback=fallback)
     if msg is not None:
         parts = urlsplit(target)
         params = [
             (k, v)
             for k, v in parse_qsl(parts.query, keep_blank_values=True)
-            if k != "msg"
+            if k != msg_param
         ]
-        params.append(("msg", str(msg)))
+        params.append((msg_param, str(msg)))
         target = urlunsplit(("", "", parts.path or "/", urlencode(params), ""))
     target = target.replace("\\", "")
     if not urlparse(target).netloc and not urlparse(target).scheme:

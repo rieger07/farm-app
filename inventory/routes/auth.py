@@ -27,7 +27,15 @@ from shared.auth import (
     authenticate_user,
     create_user,
     delete_user_session,
+    get_user_by_session_token,
     get_user_by_username,
+)
+from shared.db import is_demo_request
+from shared.demo import (
+    DEMO_SESSION_MAX_AGE,
+    INVENTORY_DEMO_COOKIE,
+    ensure_demo_db,
+    is_demo_enabled,
 )
 from shared.web import safe_redirect
 
@@ -184,6 +192,7 @@ def login(
             status_code=401,
         )
     resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(INVENTORY_DEMO_COOKIE)
     _set_session_cookies(resp, user["id"], merchant_id=created_mid)
     return resp
 
@@ -194,6 +203,53 @@ def logout(request: Request):
     resp = RedirectResponse("/login", status_code=303)
     resp.delete_cookie(COOKIE)
     resp.delete_cookie(MERCHANT_COOKIE)
+    resp.delete_cookie(INVENTORY_DEMO_COOKIE)
+    return resp
+
+
+@router.get("/demo")
+def demo_enter(next: str = "/"):
+    if not is_demo_enabled():
+        return RedirectResponse("/login", status_code=303)
+    ensure_demo_db(force=False)
+    target = "/" if not next or next.startswith(("/demo", "/login", "/logout", "/signup")) else next
+    resp = safe_redirect(target, fallback="/")
+    resp.set_cookie(
+        INVENTORY_DEMO_COOKIE,
+        "1",
+        max_age=DEMO_SESSION_MAX_AGE,
+        httponly=True,
+        samesite="lax",
+        secure=os.environ.get("INVENTORY_COOKIE_SECURE", "0") == "1",
+    )
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@router.post("/demo/reset")
+def demo_reset(next_url: str = Form("/")):
+    if not is_demo_request():
+        return RedirectResponse("/demo", status_code=303)
+    did_reset, status = ensure_demo_db(force=True)
+    if did_reset:
+        msg = "Demo environment restored to its clean Meadowbrook baseline."
+    elif status.startswith("cooldown:"):
+        secs = status.split(":", 1)[1]
+        msg = f"Demo was just reset. Please wait {secs}s before resetting again."
+    else:
+        msg = "Demo environment is up to date."
+    dest = "/" if not next_url or next_url.startswith(("/demo", "/login", "/logout", "/signup")) else next_url
+    return safe_redirect(dest, fallback="/", msg=msg, msg_param="demo_msg")
+
+
+@router.get("/demo/exit")
+@router.post("/demo/exit")
+def demo_exit(request: Request):
+    real_user = get_user_by_session_token(request.cookies.get(COOKIE, ""))
+    resp = RedirectResponse("/" if real_user else "/login", status_code=303)
+    resp.delete_cookie(INVENTORY_DEMO_COOKIE)
+    resp.headers["Cache-Control"] = "no-store"
     return resp
 
 
@@ -274,5 +330,6 @@ def invite_accept(
             stripe_subscription_id=chk["stripe_subscription_id"],
         )
     resp = RedirectResponse("/", status_code=303)
+    resp.delete_cookie(INVENTORY_DEMO_COOKIE)
     _set_session_cookies(resp, user["id"], merchant_id=mid)
     return resp
