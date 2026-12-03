@@ -690,6 +690,243 @@ class FarmWebTest(unittest.TestCase):
         feed_html = self.c.get("/feed").text
         self.assertIn("Laying Flock Feed Demand (20 active hens)", feed_html)
 
+    def test_egg_home_use_deduction_loose_and_carton_with_undo(self):
+        from datetime import date, timedelta
+        from urllib.parse import unquote_plus
+        from homestead.database import (
+            compute_egg_dashboard,
+            list_egg_logs,
+            save_egg_species_settings,
+        )
+        from homestead.insights import compute_farm_insights
+        from inventory.db import get_connection, init_inventory_db
+
+        init_inventory_db()
+        self.c.post(
+            "/register",
+            data={"display_name": "Steve", "username": "steve", "password": "secret"},
+            follow_redirects=False,
+        )
+
+        # Look up the workspace merchant created at registration or create one, and add a Chicken Eggs (dz) SKU
+        self.c.get("/eggs")
+        conn = get_connection()
+        try:
+            m_row = conn.execute(
+                "SELECT merchant_id FROM merchant_members WHERE user_id = 1 LIMIT 1"
+            ).fetchone()
+            if m_row:
+                mid = int(m_row["merchant_id"])
+            else:
+                m_cur = conn.execute(
+                    "INSERT INTO merchants (name, created_at) VALUES ('Cassberry Lane Farm', '2026-01-01T00:00:00')"
+                )
+                mid = int(m_cur.lastrowid)
+            s_cur = conn.execute(
+                """
+                INSERT INTO skus (merchant_id, zettle_product_uuid, zettle_variant_uuid,
+                                  name, variant_name, sku_code, category, price_cents,
+                                  currency, active, sell_mode, updated_at)
+                VALUES (?, 'p-eggs-home', '', 'Chicken Eggs (dz)', '', '', 'Eggs', 500,
+                        'USD', 1, 'unit', '2026-01-01T00:00:00')
+                """,
+                (mid,),
+            )
+            egg_sku_id = int(s_cur.lastrowid)
+            conn.commit()
+        finally:
+            conn.close()
+
+        today_iso = date.today().isoformat()
+        yesterday_iso = (date.today() - timedelta(days=1)).isoformat()
+
+        # Setup flock (20 hens), link Chicken Egg SKU, log feed bag, and enable ducks (unlinked)
+        self.c.post(
+            "/eggs/flock",
+            data={"event_date": today_iso, "reason": "purchase", "count": "20"},
+            follow_redirects=False,
+        )
+        self.c.post(
+            "/eggs/settings",
+            data={
+                "species": "chicken",
+                "feed_lbs_per_hen_day": "0.25",
+                "scratch_lbs_per_day": "0.0",
+                "bag_price": "20.00",
+                "scratch_bag_price": "15.00",
+                "ledger_sku_id": str(egg_sku_id),
+            },
+            follow_redirects=False,
+        )
+        self.c.post(
+            "/eggs/feed",
+            data={
+                "feed_date": today_iso,
+                "feed_type": "layer",
+                "bags": "1",
+                "feed_lbs": "50",
+                "cost_total": "20.00",
+            },
+            follow_redirects=False,
+        )
+        save_egg_species_settings(1, ["chicken", "duck"])
+
+        # 1. Log 30 eggs collected with ZERO preallocation, then pack 2 dz to Iron Ledger
+        self.c.post(
+            "/eggs/log",
+            data={"species": "chicken", "log_date": today_iso, "total_collected": "30"},
+            follow_redirects=False,
+        )
+        d0 = compute_egg_dashboard(1, species="chicken")
+        self.assertEqual(d0["loose_eggs"], 30)
+        self.assertEqual(d0["lifetime_home"], 0)
+
+        self.c.post(
+            "/eggs/pack",
+            data={"species": "chicken", "pack_date": today_iso, "dozens_packed": "2", "sync_to_ledger": "1"},
+            follow_redirects=False,
+        )
+        d1 = compute_egg_dashboard(1, species="chicken")
+        self.assertEqual(d1["loose_eggs"], 6)
+        self.assertEqual(d1["linked_sku"]["on_hand"], 2.0)
+        base_feed_cost = d1["reconciled_feed_cost"]
+
+        # 2. Deduct 4 loose eggs for home use today -> loose drops to 2, today_eggs stays 30, SKU stays 2.0
+        r_hm1 = self.c.post(
+            "/eggs/home-use",
+            data={
+                "species": "chicken",
+                "log_date": today_iso,
+                "source": "loose",
+                "count": "4",
+                "notes": "Morning scramble",
+                "next_url": "/eggs?species=chicken",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_hm1.status_code, 303)
+        self.assertIn("Deducted 4 chicken eggs for home use.", unquote_plus(r_hm1.headers["location"]))
+        loose_log_id = list_egg_logs(1, species="chicken")[0]["id"]
+
+        d2 = compute_egg_dashboard(1, species="chicken")
+        self.assertEqual(d2["loose_eggs"], 2)
+        self.assertEqual(d2["today_eggs"], 30)
+        self.assertEqual(d2["lifetime_home"], 4)
+        self.assertEqual(d2["linked_sku"]["on_hand"], 2.0)
+
+        # 3. Deduct 2 loose eggs on yesterday (zero collection) -> must NOT charge an extra feed burn day
+        self.c.post(
+            "/eggs/home-use",
+            data={
+                "species": "chicken",
+                "log_date": yesterday_iso,
+                "source": "loose",
+                "count": "2",
+            },
+            follow_redirects=False,
+        )
+        d3 = compute_egg_dashboard(1, species="chicken")
+        self.assertEqual(d3["loose_eggs"], 0)
+        self.assertEqual(d3["lifetime_home"], 6)
+        self.assertAlmostEqual(d3["reconciled_feed_cost"], base_feed_cost, places=2)
+
+        # 4. Deduct 1 packed carton (12 eggs) from Iron Ledger -> loose stays 0, SKU drops to 1.0, home reaches 18
+        r_hm3 = self.c.post(
+            "/eggs/home-use",
+            data={
+                "species": "chicken",
+                "log_date": today_iso,
+                "source": "carton",
+                "count": "1",
+                "notes": "Family fridge",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_hm3.status_code, 303)
+        self.assertIn("Deducted 1 dz (12 chicken eggs) from Iron Ledger", unquote_plus(r_hm3.headers["location"]))
+        carton_log_id = list_egg_logs(1, species="chicken")[0]["id"]
+
+        d4 = compute_egg_dashboard(1, species="chicken")
+        self.assertEqual(d4["loose_eggs"], 0)
+        self.assertEqual(d4["linked_sku"]["on_hand"], 1.0)
+        self.assertEqual(d4["lifetime_home"], 18)
+
+        # Collect 5 more eggs -> loose becomes 5 (zero negative overhang from carton deduction)
+        self.c.post(
+            "/eggs/log",
+            data={"species": "chicken", "log_date": today_iso, "total_collected": "5"},
+            follow_redirects=False,
+        )
+        d5 = compute_egg_dashboard(1, species="chicken")
+        self.assertEqual(d5["loose_eggs"], 5)
+
+        # Log 3 duck eggs & deduct 3 duck eggs for home use -> Financials Home Food Value includes ALL species
+        self.c.post(
+            "/eggs/log",
+            data={"species": "duck", "log_date": today_iso, "total_collected": "4"},
+            follow_redirects=False,
+        )
+        self.c.post(
+            "/eggs/home-use",
+            data={"species": "duck", "log_date": today_iso, "source": "loose", "count": "3"},
+            follow_redirects=False,
+        )
+        ins = compute_farm_insights(1, merchant_id=mid, year=date.today().year, schedules=[])
+        self.assertEqual(ins["freezer_value"]["total_home_eggs"], 21)
+
+        # 5. HTML checks for /eggs and Radar (/)
+        eggs_html = self.c.get("/eggs?species=chicken").text
+        self.assertIn("Home / Kitchen Use", eggs_html)
+        self.assertIn("Packed cartons", eggs_html)
+        self.assertIn("−1 dz kitchen", eggs_html)
+        self.assertIn("−4 kitchen", eggs_html)
+
+        radar_html = self.c.get("/").text
+        self.assertIn("− Home use", radar_html)
+        self.assertIn("#home-use", radar_html)
+
+        # 6. Undo carton deduction -> Iron Ledger stock returns 1.0 -> 2.0, loose stays 5
+        r_undo_carton = self.c.post(
+            f"/eggs/log/{carton_log_id}/delete",
+            data={"species": "chicken"},
+            follow_redirects=False,
+        )
+        self.assertEqual(r_undo_carton.status_code, 303)
+        self.assertIn("restored Iron Ledger carton stock", unquote_plus(r_undo_carton.headers["location"]))
+        d6 = compute_egg_dashboard(1, species="chicken")
+        self.assertEqual(d6["linked_sku"]["on_hand"], 2.0)
+        self.assertEqual(d6["loose_eggs"], 5)
+        self.assertEqual(d6["lifetime_home"], 6)
+
+        # 7. Undo loose deduction -> loose returns 5 -> 9, lifetime_home drops 6 -> 2
+        r_undo_loose = self.c.post(
+            f"/eggs/log/{loose_log_id}/delete",
+            data={"species": "chicken"},
+            follow_redirects=False,
+        )
+        self.assertEqual(r_undo_loose.status_code, 303)
+        self.assertIn("restored loose eggs", unquote_plus(r_undo_loose.headers["location"]))
+        d7 = compute_egg_dashboard(1, species="chicken")
+        self.assertEqual(d7["loose_eggs"], 9)
+        self.assertEqual(d7["lifetime_home"], 2)
+
+        # 8. Validation guardrails: zero count & carton deduction on unlinked species flash Error:
+        before_cnt = len(list_egg_logs(1, species="all", limit=500))
+        r_zero = self.c.post(
+            "/eggs/home-use",
+            data={"species": "chicken", "log_date": today_iso, "source": "loose", "count": "0"},
+            follow_redirects=False,
+        )
+        self.assertIn("Error:", unquote_plus(r_zero.headers["location"]))
+
+        r_unlinked = self.c.post(
+            "/eggs/home-use",
+            data={"species": "duck", "log_date": today_iso, "source": "carton", "count": "1"},
+            follow_redirects=False,
+        )
+        self.assertIn("Error:", unquote_plus(r_unlinked.headers["location"]))
+        self.assertEqual(len(list_egg_logs(1, species="all", limit=500)), before_cnt)
+
     def test_shared_farm_merchant_workspace_roles_and_logged_by(self):
         from datetime import date
         from homestead.database import list_batches

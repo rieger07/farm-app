@@ -39,7 +39,7 @@
   <div class="card">
     <small>Loose {{ dash.active_meta.label }} Eggs</small>
     <div class="big">{{ dash.loose_eggs }}</div>
-    <small><b>{{ dash.ready_dozens }} full {{ dash.pack_unit }}</b> + {{ dash.remainder_loose }} loose · {{ dash.lifetime_packed_dz }} {{ dash.pack_unit }} packed</small>
+    <small><b>{{ dash.ready_dozens }} full {{ dash.pack_unit }}</b> + {{ dash.remainder_loose }} loose · {{ dash.lifetime_packed_dz }} {{ dash.pack_unit }} packed{% if dash.lifetime_home > 0 %} · {{ dash.lifetime_home }} home{% endif %}</small>
   </div>
   <div class="card">
     <small>Iron Ledger Cartons</small>
@@ -78,44 +78,92 @@
 
 <!-- ==================== SUB-TAB 1: DAILY ==================== -->
 <div id="egg-pane-daily" {{ 'hidden' if active_tab != 'daily' }}>
-  <div class="card">
-    <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">
-      <div>
-        <h2 style="margin:0">Log {{ dash.active_meta.label }} Egg Collection</h2>
-        {% if dash.ready_dozens > 0 %}
-          <small><a href="#inventory" onclick="switchEggTab('inventory');return false" class="link" style="padding:0;font-weight:600">{{ dash.ready_dozens }} {{ dash.pack_unit }} ready to pack into cartons →</a></small>
-        {% endif %}
-      </div>
-      <div class="row" style="gap:4px">
-        {% for q in dash.quick_add %}
-          <button type="button" class="btn sm" onclick="bumpEggs({{ q }})">+{{ q }}</button>
-        {% endfor %}
-        <button type="button" class="btn sm" onclick="document.getElementById('eg-tot').value=''">Clear</button>
-      </div>
-    </div>
-    <form method="post" action="/eggs/log" class="fgrid">
-      <input type="hidden" name="species" value="{{ dash.active_species }}">
-      <input type="hidden" name="next_url" value="/eggs?species={{ dash.active_species }}">
-      <label>Date<input type="date" name="log_date" value="{{ dash.today_iso }}" required></label>
-      <label>Total Collected ({{ dash.active_meta.label }})
-        <input id="eg-tot" type="number" name="total_collected" min="1" placeholder="e.g. {{ dash.quick_add[1] if dash.quick_add|length > 1 else 6 }}" required style="font:600 18px/1.2 Georgia,serif">
-      </label>
-      <details class="full" style="background:#faf9f3;border:1px solid var(--line);border-radius:8px;padding:8px 11px">
-        <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--muted)">+ Cracked, kitchen use, or notes (optional)</summary>
-        <div class="fgrid" style="margin-top:10px">
-          <label>Cracked / Unusable
-            <input type="number" name="cracked_unusable" min="0" value="0">
-          </label>
-          <label>Kept for Home / Kitchen
-            <input type="number" name="home_used" min="0" value="0">
-          </label>
-          <label class="full">Notes
-            <input name="notes" placeholder="Morning check, hidden nest, etc.">
-          </label>
+  <div class="cards two">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">
+        <div>
+          <h2 style="margin:0">Log {{ dash.active_meta.label }} Egg Collection</h2>
+          {% if dash.ready_dozens > 0 %}
+            <small><a href="#inventory" onclick="switchEggTab('inventory');return false" class="link" style="padding:0;font-weight:600">{{ dash.ready_dozens }} {{ dash.pack_unit }} ready to pack into cartons →</a></small>
+          {% endif %}
         </div>
-      </details>
-      <div class="full"><button class="btn primary wide">+ Log {{ dash.active_meta.label|lower }} eggs</button></div>
-    </form>
+        <div class="row" style="gap:4px">
+          {% for q in dash.quick_add %}
+            <button type="button" class="btn sm" onclick="bumpEggs({{ q }})">+{{ q }}</button>
+          {% endfor %}
+          <button type="button" class="btn sm" onclick="document.getElementById('eg-tot').value=''">Clear</button>
+        </div>
+      </div>
+      <form method="post" action="/eggs/log" class="fgrid">
+        <input type="hidden" name="species" value="{{ dash.active_species }}">
+        <input type="hidden" name="next_url" value="/eggs?species={{ dash.active_species }}">
+        <label>Date<input type="date" name="log_date" value="{{ dash.today_iso }}" required></label>
+        <label>Total Collected ({{ dash.active_meta.label }})
+          <input id="eg-tot" type="number" name="total_collected" min="1" placeholder="e.g. {{ dash.quick_add[1] if dash.quick_add|length > 1 else 6 }}" required class="egg-big-input">
+        </label>
+        <details class="full" style="background:#faf9f3;border:1px solid var(--line);border-radius:8px;padding:8px 11px">
+          <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--muted)">+ Cracked / unusable or notes (optional)</summary>
+          <div class="fgrid" style="margin-top:10px">
+            <label>Cracked / Unusable
+              <input type="number" name="cracked_unusable" min="0" value="0">
+            </label>
+            <label>Pre-allocated home use (optional)
+              <input type="number" name="home_used" min="0" value="0">
+            </label>
+            <label class="full">Notes
+              <input name="notes" placeholder="Morning check, hidden nest, etc.">
+            </label>
+          </div>
+        </details>
+        <div class="full"><button class="btn primary wide">+ Log {{ dash.active_meta.label|lower }} eggs</button></div>
+      </form>
+    </div>
+
+    <div class="card" id="home-use">
+      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px">
+        <div>
+          <h2 style="margin:0">Home / Kitchen Use</h2>
+          <small>Deduct eggs as you use them — no need to preallocate at collection.</small>
+        </div>
+        <div class="row" id="home-quick-btns" style="gap:4px">
+          {% for q in dash.home_quick_add %}
+            <button type="button" class="btn sm" onclick="bumpHomeEggs({{ q }})">+{{ q }}</button>
+          {% endfor %}
+          <button type="button" class="btn sm" onclick="clearHomeEggs()">Clear</button>
+        </div>
+      </div>
+
+      {% if dash.linked_sku %}
+        <div class="seg-group home-source-bar" id="home-source-tabs" role="tablist" aria-label="Home egg source">
+          <button type="button" class="seg-btn on" data-source="loose" role="tab" aria-selected="true" onclick="setHomeSource('loose')">
+            <span>Loose eggs</span>
+            <span class="seg-badge">{{ dash.loose_eggs }}</span>
+          </button>
+          <button type="button" class="seg-btn" data-source="carton" role="tab" aria-selected="false" onclick="setHomeSource('carton')">
+            <span>Packed cartons</span>
+            <span class="seg-badge">{{ '%.0f'|format(dash.linked_sku.on_hand) }} {{ dash.pack_unit }}</span>
+          </button>
+        </div>
+      {% else %}
+        <div class="home-source-bar"><span class="pill gray">{{ dash.loose_eggs }} loose on hand</span></div>
+      {% endif %}
+
+      <form method="post" action="/eggs/home-use" class="fgrid">
+        <input type="hidden" name="species" value="{{ dash.active_species }}">
+        <input type="hidden" name="next_url" value="/eggs?species={{ dash.active_species }}">
+        <input type="hidden" name="source" id="hm-source" value="loose">
+        <label>Date<input type="date" name="log_date" value="{{ dash.today_iso }}" required></label>
+        <label><span id="hm-qty-label">Eggs Taken (loose)</span>
+          <input id="hm-qty" type="number" name="count" min="1" placeholder="e.g. {{ dash.home_quick_add[1] if dash.home_quick_add|length > 1 else 2 }}" required class="egg-big-input">
+        </label>
+        <label class="full">Notes (optional)
+          <input name="notes" placeholder="Breakfast, baking, family...">
+        </label>
+        <div class="full">
+          <button id="hm-submit" class="btn wide home-deduct">− Deduct loose eggs for home</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <div class="card">
@@ -141,36 +189,87 @@
 
   <div class="card">
     <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-      <h2 style="margin:0">Recent {{ dash.active_meta.label }} Egg Collection</h2>
+      <h2 style="margin:0">Recent {{ dash.active_meta.label }} Egg Activity</h2>
       <small class="muted">Tap row for details</small>
     </div>
     {% if dash.egg_logs %}
     <div class="hist-list">
       {% for lg in dash.egg_logs[:20] %}
       <details class="hist-row">
-        <summary>
-          <div class="hist-left">
-            <b>{{ lg.log_date }} · {{ lg.total_collected }} egg{{ '' if lg.total_collected == 1 else 's' }}</b>
-            <small>{% if lg.logged_by %}Logged by {{ lg.logged_by }}{% else %}{{ dash.active_meta.label }} flock{% endif %}{% if lg.notes %} · {{ lg.notes }}{% endif %}</small>
+        {% if lg.is_home_deduction %}
+          {% if lg.home_source == 'carton' %}
+            <summary>
+              <div class="hist-left">
+                <b>{{ lg.log_date }} · −{{ lg.home_packs }} {{ lg.home_pack_unit or dash.pack_unit }} ({{ lg.home_used }} eggs) · Home / Kitchen</b>
+                <small>Deducted from Iron Ledger cartons{% if lg.logged_by %} · By {{ lg.logged_by }}{% endif %}{% if lg.notes %} · {{ lg.notes }}{% endif %}</small>
+              </div>
+              <div class="hist-right">
+                <span class="pill amber">−{{ lg.home_packs }} {{ lg.home_pack_unit or dash.pack_unit }} kitchen</span>
+                <span class="hist-chev" aria-hidden="true">▾</span>
+              </div>
+            </summary>
+            <div class="hist-body">
+              <span>
+                Home / Kitchen use: <b>{{ lg.home_packs }} {{ lg.home_pack_unit or dash.pack_unit }} ({{ lg.home_used }} eggs)</b> deducted from Iron Ledger stock
+                {% if lg.logged_by %} · By <b>{{ lg.logged_by }}</b>{% endif %}
+                {% if lg.notes %}<br>Notes: {{ lg.notes }}{% endif %}
+              </span>
+              <form method="post" action="/eggs/log/{{ lg.id }}/delete" style="margin:0">
+                <input type="hidden" name="species" value="{{ dash.active_species }}">
+                <button class="link" style="color:var(--redink);padding:0">Undo</button>
+              </form>
+            </div>
+          {% else %}
+            <summary>
+              <div class="hist-left">
+                <b>{{ lg.log_date }} · −{{ lg.home_used }} egg{{ '' if lg.home_used == 1 else 's' }} · Home / Kitchen</b>
+                <small>Deducted from loose eggs{% if lg.logged_by %} · By {{ lg.logged_by }}{% endif %}{% if lg.notes %} · {{ lg.notes }}{% endif %}</small>
+              </div>
+              <div class="hist-right">
+                <span class="pill amber">−{{ lg.home_used }} kitchen</span>
+                <span class="hist-chev" aria-hidden="true">▾</span>
+              </div>
+            </summary>
+            <div class="hist-body">
+              <span>
+                Home / Kitchen use: <b>{{ lg.home_used }}</b> loose egg{{ '' if lg.home_used == 1 else 's' }} deducted
+                {% if lg.logged_by %} · By <b>{{ lg.logged_by }}</b>{% endif %}
+                {% if lg.notes %}<br>Notes: {{ lg.notes }}{% endif %}
+              </span>
+              <form method="post" action="/eggs/log/{{ lg.id }}/delete" style="margin:0">
+                <input type="hidden" name="species" value="{{ dash.active_species }}">
+                <button class="link" style="color:var(--redink);padding:0">Undo</button>
+              </form>
+            </div>
+          {% endif %}
+        {% else %}
+          <summary>
+            <div class="hist-left">
+              <b>{{ lg.log_date }} · {{ lg.total_collected }} egg{{ '' if lg.total_collected == 1 else 's' }}</b>
+              <small>{% if lg.logged_by %}Logged by {{ lg.logged_by }}{% else %}{{ dash.active_meta.label }} flock{% endif %}{% if lg.notes %} · {{ lg.notes }}{% endif %}</small>
+            </div>
+            <div class="hist-right">
+              {% if lg.home_used and lg.home_used > 0 %}
+                <span class="pill amber">{{ lg.home_used }} home</span>
+              {% endif %}
+              <span class="pill green">{{ lg.good_packable }} packable</span>
+              <span class="hist-chev" aria-hidden="true">▾</span>
+            </div>
+          </summary>
+          <div class="hist-body">
+            <span>
+              Collected: <b>{{ lg.total_collected }}</b>
+              · Cracked: <b>{{ lg.cracked_unusable or 0 }}</b>
+              · Kitchen: <b>{{ lg.home_used or 0 }}</b>
+              {% if lg.logged_by %} · By <b>{{ lg.logged_by }}</b>{% endif %}
+              {% if lg.notes %}<br>Notes: {{ lg.notes }}{% endif %}
+            </span>
+            <form method="post" action="/eggs/log/{{ lg.id }}/delete" style="margin:0">
+              <input type="hidden" name="species" value="{{ dash.active_species }}">
+              <button class="link" style="color:var(--redink);padding:0">Remove</button>
+            </form>
           </div>
-          <div class="hist-right">
-            <span class="pill green">{{ lg.good_packable }} packable</span>
-            <span class="hist-chev" aria-hidden="true">▾</span>
-          </div>
-        </summary>
-        <div class="hist-body">
-          <span>
-            Collected: <b>{{ lg.total_collected }}</b>
-            · Cracked: <b>{{ lg.cracked_unusable or 0 }}</b>
-            · Kitchen: <b>{{ lg.home_used or 0 }}</b>
-            {% if lg.logged_by %} · By <b>{{ lg.logged_by }}</b>{% endif %}
-            {% if lg.notes %}<br>Notes: {{ lg.notes }}{% endif %}
-          </span>
-          <form method="post" action="/eggs/log/{{ lg.id }}/delete" style="margin:0">
-            <input type="hidden" name="species" value="{{ dash.active_species }}">
-            <button class="link" style="color:var(--redink);padding:0">Remove</button>
-          </form>
-        </div>
+        {% endif %}
       </details>
       {% endfor %}
     </div>
@@ -185,11 +284,16 @@
   <div class="card">
     <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
       <h2 style="margin:0">Pack {{ dash.active_meta.label }} Cartons → Iron Ledger</h2>
-      {% if dash.ready_dozens > 0 %}
-        <span class="pill green">{{ dash.ready_dozens }} {{ dash.pack_unit }} ready</span>
-      {% else %}
-        <span class="pill gray">{{ dash.loose_eggs }}/{{ dash.pack_size }} loose</span>
-      {% endif %}
+      <div class="row" style="gap:6px">
+        {% if dash.linked_sku %}
+          <button type="button" class="btn sm" onclick="openHomeDeduct('carton')">− Home carton</button>
+        {% endif %}
+        {% if dash.ready_dozens > 0 %}
+          <span class="pill green">{{ dash.ready_dozens }} {{ dash.pack_unit }} ready</span>
+        {% else %}
+          <span class="pill gray">{{ dash.loose_eggs }}/{{ dash.pack_size }} loose</span>
+        {% endif %}
+      </div>
     </div>
     <p class="sub" style="margin-bottom:12px">Deducts {{ dash.pack_size }} loose {{ dash.active_meta.label|lower }} egg{{ '' if dash.pack_size == 1 else 's' }} per {{ dash.pack_unit_full|lower }} and optionally restocks your linked Iron Ledger SKU.</p>
 
@@ -413,11 +517,84 @@
 </div>
 
 <script>
+const HOME_LOOSE_QUICK = {{ dash.home_quick_add|tojson }};
+const HOME_PACK_UNIT_FULL = {{ (dash.pack_unit_full|lower)|tojson }};
+const HOME_PACK_UNIT_PLURAL = {{ (dash.pack_unit_plural|lower)|tojson }};
 function bumpEggs(n) {
   const el = document.getElementById('eg-tot');
   const cur = parseInt(el.value || '0', 10) || 0;
   el.value = cur + n;
   el.focus();
+}
+function bumpHomeEggs(n) {
+  const el = document.getElementById('hm-qty');
+  if (!el) return;
+  const cur = parseInt(el.value || '0', 10) || 0;
+  el.value = cur + n;
+  el.focus();
+}
+function clearHomeEggs() {
+  const el = document.getElementById('hm-qty');
+  if (!el) return;
+  el.value = '';
+  el.focus();
+}
+function _renderHomeQuickButtons(nums) {
+  const wrap = document.getElementById('home-quick-btns');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  nums.forEach(n => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn sm';
+    b.textContent = '+' + n;
+    b.addEventListener('click', () => bumpHomeEggs(n));
+    wrap.appendChild(b);
+  });
+  const clr = document.createElement('button');
+  clr.type = 'button';
+  clr.className = 'btn sm';
+  clr.textContent = 'Clear';
+  clr.addEventListener('click', clearHomeEggs);
+  wrap.appendChild(clr);
+}
+function setHomeSource(src) {
+  const clean = src === 'carton' ? 'carton' : 'loose';
+  const srcInput = document.getElementById('hm-source');
+  if (srcInput) srcInput.value = clean;
+  document.querySelectorAll('#home-source-tabs [data-source]').forEach(btn => {
+    const active = btn.dataset.source === clean;
+    btn.classList.toggle('on', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  const lbl = document.getElementById('hm-qty-label');
+  const qty = document.getElementById('hm-qty');
+  const sub = document.getElementById('hm-submit');
+  if (clean === 'carton') {
+    if (lbl) lbl.textContent = HOME_PACK_UNIT_PLURAL.charAt(0).toUpperCase() + HOME_PACK_UNIT_PLURAL.slice(1) + ' Taken (Iron Ledger)';
+    if (qty) {
+      qty.placeholder = 'e.g. 1';
+      qty.value = '';
+    }
+    if (sub) sub.textContent = '− Deduct ' + HOME_PACK_UNIT_FULL + ' carton from Iron Ledger';
+    _renderHomeQuickButtons([1, 2, 3]);
+  } else {
+    if (lbl) lbl.textContent = 'Eggs Taken (loose)';
+    if (qty) {
+      qty.placeholder = 'e.g. ' + (HOME_LOOSE_QUICK.length > 1 ? HOME_LOOSE_QUICK[1] : 2);
+      qty.value = '';
+    }
+    if (sub) sub.textContent = '− Deduct loose eggs for home';
+    _renderHomeQuickButtons(HOME_LOOSE_QUICK);
+  }
+}
+function openHomeDeduct(src) {
+  switchEggTab('daily');
+  setHomeSource(src);
+  const card = document.getElementById('home-use');
+  if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const qty = document.getElementById('hm-qty');
+  if (qty) qty.focus();
 }
 function switchEggTab(tab) {
   ['daily', 'inventory', 'flock'].forEach(k => {

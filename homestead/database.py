@@ -37,6 +37,7 @@ from homestead.db import (
     create_user,
     create_user_session,
     customer_insights_summary,
+    deduct_home_eggs,
     delete_batch,
     delete_batch_feed_log,
     delete_batch_harvest,

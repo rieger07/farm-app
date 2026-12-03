@@ -13,6 +13,7 @@ from homestead.db.eggs import (
     add_layer_feed_log,
     add_layer_flock_event,
     compute_egg_dashboard,
+    deduct_home_eggs,
     delete_egg_log,
     delete_egg_pack_log,
     delete_layer_feed_log,
@@ -90,15 +91,60 @@ def eggs_log_submit(
     return safe_redirect(target, fallback=default_target, msg=msg)
 
 
+@router.post("/eggs/home-use")
+def eggs_home_use_submit(
+    species: str = Form("chicken"),
+    log_date: str = Form(""),
+    source: str = Form("loose"),
+    count: int = Form(...),
+    notes: str = Form(""),
+    next_url: str = Form(""),
+    user: dict = Depends(current_user),
+):
+    sp = normalize_egg_species(species)
+    sp_label = EGG_SPECIES_DEFAULTS[sp]["label"].lower()
+    default_target = f"/eggs?species={sp}"
+    target = safe_redirect_path(next_url, fallback=default_target)
+    if target == "/eggs":
+        target = default_target
+    try:
+        res = deduct_home_eggs(
+            user["id"],
+            log_date=log_date or date.today().isoformat(),
+            count=count,
+            source=source,
+            notes=notes,
+            created_by=user.get("actor_id", user["id"]),
+            species=sp,
+        )
+        if res["source"] == "carton":
+            msg = (
+                f"Deducted {res['packs_deducted']} {res['pack_unit']} "
+                f"({res['eggs_deducted']} {sp_label} eggs) from Iron Ledger for home use."
+            )
+        else:
+            cnt = res["eggs_deducted"]
+            msg = f"Deducted {cnt} {sp_label} egg{'s' if cnt != 1 else ''} for home use."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return safe_redirect(target, fallback=default_target, msg=msg)
+
+
 @router.post("/eggs/log/{log_id}/delete")
 def eggs_log_delete_submit(
     log_id: int,
     species: str = Form(""),
     user: dict = Depends(current_user),
 ):
-    delete_egg_log(user["id"], log_id)
+    detail = delete_egg_log(user["id"], log_id, return_detail=True)
+    if detail["reversed_ledger"]:
+        msg = "Undid home-use deduction (and restored Iron Ledger carton stock)."
+    elif detail["is_home_deduction"]:
+        msg = "Undid home-use deduction (restored loose eggs)."
+    else:
+        msg = "Removed egg log entry."
     sp_q = f"species={normalize_egg_species(species)}&" if species else ""
-    return RedirectResponse(f"/eggs?{sp_q}msg=" + quote_plus("Removed egg log entry."), status_code=303)
+    return RedirectResponse(f"/eggs?{sp_q}msg=" + quote_plus(msg), status_code=303)
 
 
 @router.post("/eggs/pack")
