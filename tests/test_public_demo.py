@@ -360,6 +360,41 @@ class PublicDemoTest(unittest.TestCase):
             dconn.close()
         self.assertEqual(honey_reseeded, 3)
 
+        # Older demo DB schema (missing latest migration) auto-rebuilds even when demo_seeded_at is fresh
+        dconn = sqlite3.connect(os.environ["DEMO_DB_PATH"])
+        try:
+            max_ver = dconn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+            seed_hash_before = dconn.execute(
+                "SELECT value FROM settings WHERE key = 'demo_seed_hash'"
+            ).fetchone()[0]
+            dconn.execute("DELETE FROM schema_migrations WHERE version = ?", (max_ver,))
+            dconn.commit()
+        finally:
+            dconn.close()
+        clear_demo_cache()
+        r_sales_rebuilt = self.il.get("/sales")
+        self.assertEqual(r_sales_rebuilt.status_code, 200)
+        dconn = sqlite3.connect(os.environ["DEMO_DB_PATH"])
+        try:
+            restored_ver = dconn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+            # Stale demo_seed_hash with fresh timestamp also triggers automatic rebuild
+            dconn.execute("UPDATE settings SET value = 'stale-seed-hash' WHERE key = 'demo_seed_hash'")
+            dconn.commit()
+        finally:
+            dconn.close()
+        self.assertEqual(restored_ver, max_ver)
+
+        clear_demo_cache()
+        self.assertEqual(self.il.get("/sales").status_code, 200)
+        dconn = sqlite3.connect(os.environ["DEMO_DB_PATH"])
+        try:
+            restored_hash = dconn.execute(
+                "SELECT value FROM settings WHERE key = 'demo_seed_hash'"
+            ).fetchone()[0]
+        finally:
+            dconn.close()
+        self.assertEqual(restored_hash, seed_hash_before)
+
     def test_blocked_endpoints_ntfy_guard_and_exit_preserves_real_session(self):
         self._register_real_owner()
         self.assertEqual(self.hs.get("/demo", follow_redirects=False).status_code, 303)
