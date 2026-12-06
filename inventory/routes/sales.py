@@ -8,12 +8,14 @@ from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse, Response
 
+from inventory.cogs import cogs_insights
 from inventory.insights import (
     list_sale_dates,
     marketplace_analytics,
     recommend_cash_drawer,
     suggest_pack_list,
 )
+from inventory.merchants import get_cogs_enabled
 from inventory.seasonal import seasonal_product_performance
 from inventory.market_day import delete_market_day_safely
 from inventory.marketplaces import (
@@ -310,8 +312,22 @@ def insights_page(
     mp_id, utc_windows = _resolve_marketplace_windows(ctx.merchant_id, marketplace, rng)
     data = market_insights(ctx.merchant_id, rng["since"], rng["until"], utc_windows=utc_windows)
     summary = sales_summary(ctx.merchant_id, rng["since"], rng["until"], utc_windows=utc_windows)
+    cogs_on = get_cogs_enabled(ctx.merchant_id)
+    cogs_data = (
+        cogs_insights(
+            ctx.merchant_id, rng["since"], rng["until"], local_tz(), utc_windows=utc_windows
+        )
+        if cogs_on
+        else None
+    )
     mp_analytics = marketplace_analytics(
-        ctx.merchant_id, rng["date_from"], rng["date_to"], rng["since"], rng["until"], local_tz()
+        ctx.merchant_id,
+        rng["date_from"],
+        rng["date_to"],
+        rng["since"],
+        rng["until"],
+        local_tz(),
+        day_cogs=cogs_data["by_local_date"] if cogs_data else None,
     )
     drawer = recommend_cash_drawer(
         ctx.merchant_id, rng["since"], rng["until"], local_tz(), utc_windows=utc_windows
@@ -380,6 +396,7 @@ def insights_page(
         request, "insights.html", ctx, "insights",
         insights=data,
         summary=summary,
+        cogs_data=cogs_data,
         mp_analytics=mp_analytics,
         drawer=drawer,
         pack_list=pack_list,

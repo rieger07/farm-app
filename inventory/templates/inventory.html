@@ -58,7 +58,7 @@
       <tr data-item data-text="{{ (r.name ~ ' ' ~ r.variant_name ~ ' ' ~ r.sku_code)|lower }}" data-cat="{{ r.category }}" data-st="{{ r.status }}" data-val-cents="{{ r.stock_value_cents }}" data-cost-cents="{{ r.stock_cost_cents }}" data-in-stock="{{ 1 if r.on_hand > 0 else 0 }}" data-valued="{{ 1 if r.is_valued else 0 }}" data-has-cost="{{ 1 if r.cost_cents is not none else 0 }}">
         <td class="c-prod"><b>{{ r.name }}</b>{% if desktop_meta %}<small>{{ desktop_meta }}</small>{% endif %}{% if not r.show_in_quick_sale %}<small class="muted">Hidden from Quick Sale</small>{% endif %}</td>
         <td class="c-cat">{{ r.category }}</td>
-        <td class="c-price"><b>{{ r.price_cents|money }}</b>{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small class="inline">/lb</small>{% endif %}{% if r.cost_cents is not none %}<small class="muted">Cost {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>{% endif %}</td>
+        <td class="c-price"><b>{{ r.price_cents|money }}</b>{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small class="inline">/lb</small>{% endif %}{% if cogs_enabled and r.cost_source == 'recipe' %}<small class="muted">Cost {{ r.unit_cost_display }}{% if r.sell_mode == 'lb_stock_unit' %}/unit{% elif r.sell_mode == 'lb_stock_lb' %}/lb{% endif %}{% if r.recipe_margin_pct is not none %} · <span class="{{ 'text-green' if r.recipe_margin_pct >= 50 else ('text-amber' if r.recipe_margin_pct >= 25 else 'text-red') }}">{{ r.recipe_margin_pct }}%</span>{% endif %}</small>{% elif r.cost_cents is not none %}<small class="muted">Cost {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>{% endif %}</td>
         <td class="c-onhand"><b>{{ r.on_hand }}</b> <small class="inline">{{ r.stock_unit }}</small></td>
         <td class="c-status">
           {% if r.status == 'in_stock' %}<span class="pill green">In stock</span>
@@ -105,7 +105,7 @@
           <div class="inv-stat">
             <small class="muted">Price</small>
             <span class="inv-price-val">{{ r.price_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small class="inline">/lb</small>{% endif %}</span>
-            {% if r.cost_cents is not none %}<small class="muted">Cost {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>{% endif %}
+            {% if cogs_enabled and r.cost_source == 'recipe' %}<small class="muted">Cost {{ r.unit_cost_display }}{% if r.sell_mode == 'lb_stock_unit' %}/unit{% elif r.sell_mode == 'lb_stock_lb' %}/lb{% endif %}{% if r.recipe_margin_pct is not none %} · {{ r.recipe_margin_pct }}%{% endif %}</small>{% elif r.cost_cents is not none %}<small class="muted">Cost {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>{% endif %}
           </div>
           <button type="button" class="btn inv-adjust-btn"
             onclick='openStockModal({{ r.id }}, {{ (r.name ~ (" · " ~ r.variant_name if r.variant_name else ""))|tojson }}, {{ r.on_hand }}, {{ r.low_stock_threshold }}, {{ 1 if r.show_in_quick_sale else 0 }}, {{ r.sell_mode|tojson }}, {{ r.cost_override_cents|tojson }}, {{ r.zettle_cost_cents|tojson }})'>
@@ -163,6 +163,15 @@
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Note (optional)
       <input type="text" name="note" placeholder="e.g. Initial count, Jarred batch #4, Broken jar" style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
     </label>
+    {% if cogs_enabled %}
+    <div id="sm-deduct-box" class="cogs-deduct-box" hidden>
+      <label class="check-row" style="font-size:13px;font-weight:600">
+        <input type="checkbox" name="deduct_supplies" id="sm-deduct-cb" value="1" checked style="width:16px;height:16px;accent-color:var(--green)" onchange="syncDeductPreview()">
+        <span>Also deduct recipe supplies</span>
+      </label>
+      <div id="sm-deduct-list" class="cogs-deduct-list"></div>
+    </div>
+    {% endif %}
     <input type="hidden" name="quick_sale_present" value="1">
     <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
       <input type="checkbox" name="show_in_quick_sale" id="sm-qs" value="1" style="width:16px;height:16px;accent-color:var(--green)">
@@ -272,9 +281,14 @@ function toggleAttention() {
 [q,cat,st].forEach(e=>e.addEventListener('input',filt));
 
 const defaultStockMode = {{ default_stock_mode|tojson }};
+const cogsEnabled = {{ cogs_enabled|tojson }};
+const restockDeductions = {{ restock_deductions|tojson }};
+const recipeCostLabels = {{ recipe_cost_labels|tojson }};
 let currentOnHand = 0;
+let currentSkuId = 0;
 function openStockModal(skuId, title, onHand, threshold, showQs, sellMode, costOverrideCents, zettleCostCents) {
   currentOnHand = onHand;
+  currentSkuId = skuId;
   document.getElementById('sm-sku').value = skuId;
   document.getElementById('sm-title').textContent = title;
   document.getElementById('sm-mode').value = defaultStockMode;
@@ -299,11 +313,46 @@ function openStockModal(skuId, title, onHand, threshold, showQs, sellMode, costO
       ? 'Manual cost. Clear field to unset.'
       : 'Not set in Zettle. Enter a cost to include in Inventory Cost & Est. Net.';
   }
+  if (cogsEnabled && recipeCostLabels[String(skuId)]) {
+    costHint.textContent += ' · Active Product Build: ' + recipeCostLabels[String(skuId)] + ' (takes priority).';
+  }
 
+  const deductCb = document.getElementById('sm-deduct-cb');
+  if (deductCb) deductCb.checked = true;
   syncSellMode();
   loadStockHistory(skuId);
   document.getElementById('stockm').showModal();
 }
+function syncDeductPreview() {
+  const box = document.getElementById('sm-deduct-box');
+  if (!box || !cogsEnabled) return;
+  const mode = document.getElementById('sm-mode').value;
+  const items = restockDeductions[String(currentSkuId)] || [];
+  if (mode !== 'restock' || !items.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const listEl = document.getElementById('sm-deduct-list');
+  const cb = document.getElementById('sm-deduct-cb');
+  const qtyVal = Math.abs(parseFloat(document.getElementById('sm-qty').value || '0') || 0);
+  const mult = qtyVal > 0 ? qtyVal : 1;
+  const labelSuffix = qtyVal > 0 ? '' : ' (per 1 unit)';
+  listEl.innerHTML = '';
+  if (!cb.checked) {
+    listEl.innerHTML = '<small class="muted">Supply counts will stay unchanged.</small>';
+    return;
+  }
+  items.forEach(it => {
+    const ded = Math.round(it.qty_per_unit * mult * 1000) / 1000;
+    const rem = Math.round((it.on_hand - (qtyVal > 0 ? ded : 0)) * 1000) / 1000;
+    const row = document.createElement('small');
+    row.className = (qtyVal > 0 && rem < 0) ? 'text-amber' : 'muted';
+    row.textContent = '−' + ded + ' ' + it.base_unit_label + ' ' + it.name + labelSuffix + (qtyVal > 0 && rem < 0 ? ' (drops to ' + rem + ')' : ' (' + it.on_hand + ' on hand)');
+    listEl.appendChild(row);
+  });
+}
+document.getElementById('sm-qty').addEventListener('input', syncDeductPreview);
 function syncSellMode() {
   const sellMode = document.getElementById('sm-sellmode').value;
   const isLbStock = sellMode === 'lb_stock_lb';
@@ -381,6 +430,7 @@ function syncModeLabel() {
     qty.placeholder = 'Leave blank to keep current stock';
     qty.value = '';
   }
+  syncDeductPreview();
 }
 </script>
 {% endblock %}

@@ -228,6 +228,8 @@ def import_purchase(conn, merchant_id: int, purchase: dict, tracking_start: str)
         (merchant_id, uuid, occurred, total, "refunded" if refund else "completed",
          _payment_type(purchase), now),
     )
+    from inventory.cogs import snapshot_sku_unit_cost_mills
+
     sale_id = int(cur.lastrowid)
     for line in purchase.get("products") or []:
         qty = fmt_qty(float(line.get("quantity") or 1))
@@ -239,15 +241,20 @@ def import_purchase(conn, merchant_id: int, purchase: dict, tracking_start: str)
         label = line.get("name") or "Item"
         if line.get("variantName"):
             label += f" · {line['variantName']}"
+        is_fee = sku and (sku["item_type"] == "fee")
+        unit_cost_mills = (
+            snapshot_sku_unit_cost_mills(conn, merchant_id, sku["id"])
+            if (sku and not is_fee and not refund)
+            else None
+        )
         item = conn.execute(
             "INSERT INTO sale_items (sale_id, sku_id, name_snapshot, quantity,"
-            " unit_price_cents) VALUES (?, ?, ?, ?, ?)",
+            " unit_price_cents, unit_cost_mills) VALUES (?, ?, ?, ?, ?, ?)",
             (sale_id, sku["id"] if sku else None, label, qty,
-             int(line.get("unitPrice") or 0)),
+             int(line.get("unitPrice") or 0), unit_cost_mills),
         )
         # Refunds are reported only. Whether a returned jar goes back on the
         # shelf is a human call, so the merchant makes it with a manual adjustment.
-        is_fee = sku and (sku["item_type"] == "fee")
         if sku and not is_fee and not refund and occurred >= tracking_start:
             stock_delta = -1 if sku["sell_mode"] == "lb_stock_unit" else -qty
             conn.execute(

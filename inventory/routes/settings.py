@@ -18,11 +18,13 @@ from inventory.marketplaces import (
 from inventory.merchants import (
     ROLES,
     add_member,
+    get_cogs_enabled,
     get_default_stock_mode,
     get_payment_handles,
     list_members,
     remove_member,
     rename_merchant,
+    update_cogs_enabled,
     update_default_stock_mode,
     update_member_role,
     update_payment_handles,
@@ -104,6 +106,24 @@ def settings_inventory_defaults(
         msg = f"Error: {exc}"
     return RedirectResponse(
         f"/settings?msg={quote_plus(msg)}#inventory-defaults",
+        status_code=303,
+    )
+
+
+@router.post("/settings/cogs")
+def settings_cogs_toggle(
+    enabled: str = Form("0"),
+    ctx: Ctx = Depends(require("settings")),
+):
+    is_on = str(enabled).strip().lower() in ("1", "true", "on", "yes")
+    update_cogs_enabled(ctx.merchant_id, is_on)
+    msg = (
+        "Enabled Product Costs & Supplies (COGS). Open Costs in the menu to get started."
+        if is_on
+        else "Turned off Product Costs & Supplies (COGS). Your saved supplies and recipes are preserved."
+    )
+    return RedirectResponse(
+        f"/settings?msg={quote_plus(msg)}#product-costs",
         status_code=303,
     )
 

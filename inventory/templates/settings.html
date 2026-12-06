@@ -67,6 +67,25 @@
   </form>
 </div>
 
+<div class="card" id="product-costs" style="margin-bottom:20px">
+  <div class="flex-between" style="align-items:flex-start;gap:12px">
+    <div>
+      <h2 style="margin-bottom:6px">Product Costs &amp; Supplies (COGS)</h2>
+      <p class="sub" style="margin:0">Track supply &amp; packaging costs, build product recipes, and view profit margins in Insights. Completely hidden while turned off.</p>
+    </div>
+    <span class="pill {{ 'green' if cogs_enabled else 'gray' }}">{{ 'Enabled' if cogs_enabled else 'Off' }}</span>
+  </div>
+  <div class="row" style="margin-top:14px">
+    <form method="post" action="/settings/cogs" class="inline-form">
+      <input type="hidden" name="enabled" value="{{ '0' if cogs_enabled else '1' }}">
+      <button class="btn {{ '' if cogs_enabled else 'primary' }}">{{ 'Turn off COGS' if cogs_enabled else 'Enable Product Costs & Supplies' }}</button>
+    </form>
+    {% if cogs_enabled %}
+    <a href="/costs" class="btn primary">Open Costs &amp; Supplies →</a>
+    {% endif %}
+  </div>
+</div>
+
 <div class="card" style="margin-bottom:20px">
   <h2>Plan &amp; Billing</h2>
   {% if sub.status == 'comp' %}

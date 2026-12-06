@@ -183,6 +183,34 @@ def update_default_stock_mode(merchant_id: int, mode: str) -> str:
         conn.close()
 
 
+def get_cogs_enabled(merchant_id: int) -> bool:
+    """Return True if opt-in Product Costs & Supplies (COGS) is enabled for a merchant."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT cogs_enabled FROM merchants WHERE id = ?",
+            (int(merchant_id),),
+        ).fetchone()
+        return bool(row and int(row["cogs_enabled"] or 0))
+    finally:
+        conn.close()
+
+
+def update_cogs_enabled(merchant_id: int, enabled: bool) -> bool:
+    """Persist opt-in Product Costs & Supplies (COGS) flag for a merchant."""
+    val = 1 if enabled else 0
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE merchants SET cogs_enabled = ? WHERE id = ?",
+            (val, int(merchant_id)),
+        )
+        conn.commit()
+        return bool(val)
+    finally:
+        conn.close()
+
+
 def list_user_merchants(user_id: int, is_admin: bool = False) -> list[dict]:
     """Return merchants available in the workspace switcher for a user."""
     conn = get_connection()

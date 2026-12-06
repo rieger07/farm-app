@@ -29,12 +29,12 @@ def add_ledger_entry(
     reason: str,
     note: str = "",
     created_by: int | None = None,
-) -> None:
+) -> int:
     from datetime import datetime
 
     conn = get_connection()
     try:
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO stock_ledger"
             " (merchant_id, sku_id, delta, reason, note, created_by, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -49,6 +49,7 @@ def add_ledger_entry(
             ),
         )
         conn.commit()
+        return int(cur.lastrowid)
     finally:
         conn.close()
 
@@ -291,6 +292,11 @@ def delete_manual_stock_entry(merchant_id: int, entry_id: int) -> dict:
             "UPDATE market_day_items SET closeout_ledger_id = NULL WHERE closeout_ledger_id = ?",
             (int(entry_id),),
         )
+        cl_cur = conn.execute(
+            "DELETE FROM consumable_ledger WHERE stock_ledger_id = ? AND merchant_id = ?",
+            (int(entry_id), int(merchant_id)),
+        )
+        reversed_supplies = int(cl_cur.rowcount or 0)
         conn.execute(
             "DELETE FROM stock_ledger WHERE id = ? AND merchant_id = ?",
             (int(entry_id), int(merchant_id)),
@@ -301,6 +307,7 @@ def delete_manual_stock_entry(merchant_id: int, entry_id: int) -> dict:
             "entry_id": int(entry_id),
             "sku_id": int(row["sku_id"]),
             "delta": fmt_qty(row["delta"]),
+            "reversed_supplies": reversed_supplies,
         }
     finally:
         conn.close()

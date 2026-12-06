@@ -6,7 +6,13 @@ from urllib.parse import quote_plus
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
-from inventory.merchants import get_default_stock_mode
+from inventory.cogs import (
+    deduct_recipe_supplies_for_restock,
+    get_all_sku_costs_map,
+    list_consumables,
+)
+from inventory.db import get_connection
+from inventory.merchants import get_cogs_enabled, get_default_stock_mode
 from inventory.stock import (
     add_ledger_entry,
     delete_manual_stock_entry,
@@ -49,9 +55,35 @@ def inventory_page(
 ):
     rows = list_stock(ctx.merchant_id)
     rows.sort(key=lambda r: _STOCK_PRIORITY.get(r["status"], 9))
+    cogs_on = get_cogs_enabled(ctx.merchant_id)
+    sku_costs = get_all_sku_costs_map(ctx.merchant_id) if cogs_on else {}
+    restock_deductions: dict[int, list[dict]] = {}
+    recipe_cost_labels: dict[int, str] = {}
+    if cogs_on and sku_costs:
+        on_hand_map = {c["id"]: c["on_hand"] for c in list_consumables(ctx.merchant_id)}
+        for r in rows:
+            sc = sku_costs.get(r["id"])
+            if sc and sc.get("has_cost"):
+                r["cost_cents"] = sc["unit_cost_cents"]
+                r["cost_source"] = "recipe"
+                r["unit_cost_display"] = sc["unit_cost_display"]
+                r["recipe_margin_pct"] = sc["margin_pct"]
+                recipe_cost_labels[r["id"]] = sc["unit_cost_display"]
+                if r["is_valued"]:
+                    qty_pos = max(float(r["on_hand"]), 0.0)
+                    r["stock_cost_cents"] = round(qty_pos * int(r["cost_cents"]))
+        for sid, sc in sku_costs.items():
+            if sc.get("tracked_deductions"):
+                restock_deductions[sid] = [
+                    {**td, "on_hand": on_hand_map.get(td["consumable_id"], 0)}
+                    for td in sc["tracked_deductions"]
+                ]
     return render(
         request, "inventory.html", ctx, "inventory",
         rows=rows,
+        sku_costs=sku_costs,
+        restock_deductions=restock_deductions,
+        recipe_cost_labels=recipe_cost_labels,
         units=fmt_qty(sum(max(r["on_hand"], 0) for r in rows if r.get("sell_mode") != "lb_stock_lb")),
         lbs=fmt_qty(sum(max(r["on_hand"], 0) for r in rows if r.get("sell_mode") == "lb_stock_lb")),
         low=sum(1 for r in rows if r["status"] in ("low", "out_of_stock", "count_needed")),
@@ -73,6 +105,7 @@ def inventory_update_stock(
     cost_dollars: str = Form(""),
     quick_sale_present: str = Form(""),
     show_in_quick_sale: bool = Form(False),
+    deduct_supplies: bool = Form(False),
     note: str = Form(""),
     ctx: Ctx = Depends(require("inventory")),
 ):
@@ -104,8 +137,9 @@ def inventory_update_stock(
                 )
                 msg = f"Set stock count to {qty} {unit_lbl}."
             elif mode == "restock":
+                deducted_note = ""
                 if qty != 0:
-                    add_ledger_entry(
+                    ledger_id = add_ledger_entry(
                         ctx.merchant_id,
                         sku_id,
                         abs(qty),
@@ -113,7 +147,34 @@ def inventory_update_stock(
                         note=note or "Restock",
                         created_by=ctx.user["id"],
                     )
-                msg = f"Added {abs(qty)} {unit_lbl} to stock."
+                    if deduct_supplies and get_cogs_enabled(ctx.merchant_id):
+                        conn = get_connection()
+                        try:
+                            s_row = conn.execute(
+                                "SELECT name, variant_name FROM skus WHERE id = ? AND merchant_id = ?",
+                                (int(sku_id), int(ctx.merchant_id)),
+                            ).fetchone()
+                            s_lbl = (
+                                s_row["name"] + (f" · {s_row['variant_name']}" if s_row["variant_name"] else "")
+                                if s_row
+                                else ""
+                            )
+                            deducted = deduct_recipe_supplies_for_restock(
+                                conn,
+                                ctx.merchant_id,
+                                sku_id,
+                                abs(qty),
+                                ledger_id,
+                                sku_label=s_lbl,
+                                created_by=ctx.user["id"],
+                            )
+                            conn.commit()
+                        finally:
+                            conn.close()
+                        if deducted:
+                            parts = ", ".join(f"{d['qty']} {d['unit_label']} {d['name']}" for d in deducted)
+                            deducted_note = f" (deducted supplies: {parts})"
+                msg = f"Added {abs(qty)} {unit_lbl} to stock{deducted_note}."
             else:
                 if qty != 0:
                     add_ledger_entry(
@@ -152,7 +213,9 @@ def inventory_delete_stock_entry(
 ):
     try:
         res = delete_manual_stock_entry(ctx.merchant_id, entry_id)
-        msg = f"Removed stock ledger entry #{res['entry_id']}."
+        rev = int(res.get("reversed_supplies") or 0)
+        suffix = f" (reversed {rev} supply deduction{'s' if rev != 1 else ''})" if rev else ""
+        msg = f"Removed stock ledger entry #{res['entry_id']}{suffix}."
     except ValueError as exc:
         msg = f"Error: {exc}"
     return RedirectResponse(f"/inventory?msg={quote_plus(msg)}", status_code=303)

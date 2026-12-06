@@ -1,0 +1,1117 @@
+{% extends "base.html" %}
+{% block title %}Product Costs &amp; Supplies · iron ledger{% endblock %}
+{% block content %}
+<div class="eyebrow">OPTIONAL MARGIN &amp; RECIPE BUILDER</div>
+<div class="pagehead">
+  <div>
+    <h1>Product Costs &amp; Supplies</h1>
+    <p class="sub">Build product recipes from your supplies, log changing supply orders, and see true margins in Insights.</p>
+  </div>
+  <div class="row">
+    <button type="button" class="btn primary" onclick="openNewSupplyModal()">+ Add supply</button>
+  </div>
+</div>
+{% if msg %}<div class="notice{{ ' err' if msg.startswith('Error:') else '' }}">{{ msg }}</div>{% endif %}
+
+<div class="tab-bar">
+  <div class="seg-group" role="tablist" aria-label="Costs views">
+    <a href="/costs?tab=builds" class="seg-btn {{ 'on' if active_tab == 'builds' }}">
+      Product Builds <span class="seg-badge">{{ costed_count }}/{{ total_skus }}</span>
+    </a>
+    <a href="/costs?tab=supplies" class="seg-btn {{ 'on' if active_tab == 'supplies' }}">
+      Supplies <span class="seg-badge">{{ supplies_count }}</span>
+      {% if low_supplies %}<span class="pill amber" style="margin-left:2px">{{ low_supplies }} low</span>{% endif %}
+    </a>
+  </div>
+  <small class="muted">Need to turn COGS off? <a href="/settings#product-costs">Manage in Settings</a></small>
+</div>
+
+{% if active_tab == 'builds' %}
+<div class="cards three">
+  <div class="card">
+    <small>Products costed</small>
+    <div class="big">{{ costed_count }} <small class="inline muted">/ {{ total_skus }}</small></div>
+    <small>Active catalog products with a recipe or flat cost</small>
+  </div>
+  <div class="card">
+    <small>Avg gross margin</small>
+    <div class="big">{{ avg_margin_pct ~ '%' if avg_margin_pct is not none else '—' }}</div>
+    <small>Across unit-priced costed products</small>
+  </div>
+  <div class="card">
+    <small>Active supplies</small>
+    <div class="big">{{ supplies_count }}</div>
+    <small>{% if low_supplies %}<span class="text-amber">{{ low_supplies }} tracked supply running low</span>{% else %}Packaging, jars &amp; ingredients{% endif %}</small>
+  </div>
+</div>
+
+<div class="card table-card">
+  <div class="filters">
+    <input id="build-q" type="search" placeholder="Search product or supply...">
+    <select id="build-cat">
+      <option value="">All categories</option>
+      {% for c in product_categories %}<option>{{ c }}</option>{% endfor %}
+    </select>
+    {% if total_skus > costed_count %}
+    <button type="button" id="build-uncosted-btn" class="chip-toggle" onclick="toggleUncosted()">Needs cost ({{ total_skus - costed_count }})</button>
+    {% endif %}
+    <span class="count" id="build-count">{{ product_rows|length }} products</span>
+  </div>
+
+  <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Product</th>
+            <th class="num">Price</th>
+            <th class="num">Unit Cost</th>
+            <th class="num">Profit / Margin</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="build-rows-table">
+        {% for r in product_rows %}
+          {% set c = r.cost %}
+          {% set recipe_summary = c['items']|map(attribute='name')|join(', ') %}
+          <tr data-build-item
+              data-text="{{ (r.name ~ ' ' ~ r.variant_name ~ ' ' ~ r.sku_code ~ ' ' ~ recipe_summary)|lower }}"
+              data-cat="{{ r.category }}"
+              data-costed="{{ '1' if c.has_cost else '0' }}">
+            <td>
+              <b>{{ r.name }}</b>
+              {% if r.variant_name or r.sku_code %}<small>{{ [r.variant_name, r.sku_code]|select|join(' · ') }}</small>{% endif %}
+              {% if c.has_cost %}
+                <small class="muted">
+                  {% if c['items'] %}
+                    {{ c['items']|length }} suppl{{ 'y' if c['items']|length == 1 else 'ies' }}{% if c.yield_qty != 1 %} (batch of {{ c.yield_qty }}){% endif %}
+                    {% if c.flat_cost_cents %} + {{ c.flat_cost_cents|money }} flat{% endif %}
+                  {% elif c.flat_cost_cents %}
+                    Flat unit cost
+                  {% endif %}
+                </small>
+              {% elif r.cost_cents is not none %}
+                <small class="muted">Catalog cost: {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>
+              {% endif %}
+            </td>
+            <td class="num">
+              <b>{{ r.price_cents|money }}</b>{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small class="inline">/lb</small>{% endif %}
+            </td>
+            <td class="num">
+              {% if c.has_cost %}
+                <b>{{ c.unit_cost_display }}</b>{% if r.sell_mode == 'lb_stock_unit' %}<small class="inline">/unit</small>{% elif r.sell_mode == 'lb_stock_lb' %}<small class="inline">/lb</small>{% endif %}
+              {% else %}
+                <span class="muted">—</span>
+              {% endif %}
+            </td>
+            <td class="num">
+              {% if not c.has_cost %}
+                <span class="muted">Uncosted</span>
+              {% elif c.price_basis_mismatch %}
+                <span class="pill gray" title="Sold by lb, stocked per unit — true margin calculated on actual sales in Insights">By weight</span>
+              {% elif c.margin_pct is not none %}
+                <b>{{ c.profit_cents|money }}</b>
+                <span class="pill {{ 'green' if c.margin_pct >= 50 else ('amber' if c.margin_pct >= 25 else 'red') }}">{{ c.margin_pct }}%</span>
+              {% else %}
+                <span class="muted">—</span>
+              {% endif %}
+            </td>
+            <td class="text-right">
+              <button type="button" class="btn sm {{ '' if c.has_cost else 'primary' }}" onclick="openRecipeModal({{ r.id }})">
+                {{ 'Edit build' if c.has_cost else 'Set cost' }}
+              </button>
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="5" class="empty">No active products yet. Sync Zettle in Settings first.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="resp-cards" id="build-rows-cards" style="padding:0 12px 12px">
+    {% for r in product_rows %}
+      {% set c = r.cost %}
+      {% set recipe_summary = c['items']|map(attribute='name')|join(', ') %}
+      <div class="m-card" data-build-item
+           data-text="{{ (r.name ~ ' ' ~ r.variant_name ~ ' ' ~ r.sku_code ~ ' ' ~ recipe_summary)|lower }}"
+           data-cat="{{ r.category }}"
+           data-costed="{{ '1' if c.has_cost else '0' }}">
+        <div class="m-card-head">
+          <div>
+            <b>{{ r.name }}</b>
+            {% if r.variant_name or r.category %}<small class="muted">{{ [r.variant_name, r.category]|select|join(' · ') }}</small>{% endif %}
+          </div>
+          {% if c.has_cost and c.margin_pct is not none %}
+            <span class="pill {{ 'green' if c.margin_pct >= 50 else ('amber' if c.margin_pct >= 25 else 'red') }}">{{ c.margin_pct }}% margin</span>
+          {% elif c.has_cost and c.price_basis_mismatch %}
+            <span class="pill gray">By weight</span>
+          {% else %}
+            <span class="pill gray">Uncosted</span>
+          {% endif %}
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Price</small><b>{{ r.price_cents|money }}{{ '/lb' if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') else '' }}</b></div>
+          <div class="m-card-kv"><small>Unit cost</small><b>{{ c.unit_cost_display if c.has_cost else '—' }}</b></div>
+        </div>
+        <div class="flex-between">
+          <small class="muted">
+            {% if c.has_cost and c['items'] %}{{ c['items']|length }} supplies{% if c.yield_qty != 1 %} · batch {{ c.yield_qty }}{% endif %}{% elif c.has_cost %}Flat cost{% else %}No recipe yet{% endif %}
+          </small>
+          <button type="button" class="btn sm {{ '' if c.has_cost else 'primary' }}" onclick="openRecipeModal({{ r.id }})">
+            {{ 'Edit build' if c.has_cost else 'Set cost' }}
+          </button>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+  <div class="foot"><span>Showing <span id="build-shown">{{ product_rows|length }}</span> of {{ product_rows|length }} products</span><span>Recipes automatically update unit cost when supply prices change.</span></div>
+</div>
+
+{% else %}
+<div class="cards three">
+  <div class="card">
+    <small>Active supplies</small>
+    <div class="big">{{ supplies_count }}</div>
+    <small>{{ active_consumables|selectattr('track_stock')|list|length }} stock-tracked</small>
+  </div>
+  <div class="card">
+    <small>Running low / out</small>
+    <div class="big">{{ low_supplies }}</div>
+    <small>Tracked supplies at or below alert level</small>
+  </div>
+  <div class="card">
+    <small>Cost-only supplies</small>
+    <div class="big">{{ active_consumables|rejectattr('track_stock')|list|length }}</div>
+    <small>Tracked for price history without shelf counts</small>
+  </div>
+</div>
+
+<div class="card table-card">
+  <div class="filters">
+    <input id="sup-q" type="search" placeholder="Search supplies or supplier...">
+    <select id="sup-cat">
+      <option value="">All categories</option>
+      {% for c in supply_categories %}<option>{{ c }}</option>{% endfor %}
+    </select>
+    {% if low_supplies %}
+    <button type="button" id="sup-low-btn" class="chip-toggle" onclick="toggleLowSupplies()">Low stock ({{ low_supplies }})</button>
+    {% endif %}
+    <a href="/costs?tab=supplies&show_archived={{ 0 if show_archived else 1 }}" class="btn sm">{{ 'Hide archived' if show_archived else 'Show archived' }}</a>
+    <span class="count" id="sup-count">{{ consumables|length }} supplies</span>
+  </div>
+
+  <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Supply</th>
+            <th class="num">Active Unit Cost</th>
+            <th class="num">On Hand / Mode</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="sup-rows-table">
+        {% for c in consumables %}
+          <tr data-sup-item
+              data-text="{{ (c.name ~ ' ' ~ c.category ~ ' ' ~ c.supplier)|lower }}"
+              data-cat="{{ c.category }}"
+              data-low="{{ '1' if c.status in ('low', 'out_of_stock', 'count_needed') else '0' }}">
+            <td>
+              <b>{{ c.name }}</b>
+              {% if not c.active %}<span class="pill gray" style="margin-left:4px">Archived</span>{% endif %}
+              <small class="muted">
+                {{ [c.category, c.supplier]|select|join(' · ') }}{% if c.recipe_count %} · used in {{ c.recipe_count }} product{{ '' if c.recipe_count == 1 else 's' }}{% endif %}
+              </small>
+            </td>
+            <td class="num">
+              <b>{{ c.unit_cost_display }}</b><small class="inline">/{{ c.unit_label }}</small>
+              {% if c.last_unit_cost_mills != c.unit_cost_mills %}
+                <small class="muted">Last order: {{ c.last_unit_cost_display }}/{{ c.unit_label }}</small>
+              {% endif %}
+            </td>
+            <td class="num">
+              {% if c.track_stock %}
+                <b>{{ c.on_hand }}</b> <small class="inline">{{ c.unit_label }}</small>
+                {% if c.status == 'in_stock' %}<span class="pill green" style="margin-left:6px">In stock</span>
+                {% elif c.status == 'low' %}<span class="pill amber" style="margin-left:6px">Low</span>
+                {% elif c.status == 'out_of_stock' %}<span class="pill red" style="margin-left:6px">Out</span>
+                {% else %}<span class="pill red" style="margin-left:6px">Count needed</span>{% endif %}
+              {% else %}
+                <span class="pill gray">Cost only</span>
+              {% endif %}
+            </td>
+            <td class="text-right" style="white-space:nowrap">
+              {% if c.active %}
+              <button type="button" class="btn sm primary" onclick="openPurchaseModal({{ c.id }})">Log order</button>
+              {% endif %}
+              <button type="button" class="btn sm" onclick="openEditSupplyModal({{ c.id }})">Edit / History</button>
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="4" class="empty">No supplies added yet. Click <b>+ Add supply</b> above (jars, lids, cartons, labels, ingredients) to get started.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="resp-cards" id="sup-rows-cards" style="padding:0 12px 12px">
+    {% for c in consumables %}
+      <div class="m-card" data-sup-item
+           data-text="{{ (c.name ~ ' ' ~ c.category ~ ' ' ~ c.supplier)|lower }}"
+           data-cat="{{ c.category }}"
+           data-low="{{ '1' if c.status in ('low', 'out_of_stock', 'count_needed') else '0' }}">
+        <div class="m-card-head">
+          <div>
+            <b>{{ c.name }}</b>
+            {% if c.category or c.supplier %}<small class="muted">{{ [c.category, c.supplier]|select|join(' · ') }}</small>{% endif %}
+          </div>
+          {% if not c.active %}<span class="pill gray">Archived</span>
+          {% elif not c.track_stock %}<span class="pill gray">Cost only</span>
+          {% elif c.status == 'in_stock' %}<span class="pill green">In stock</span>
+          {% elif c.status == 'low' %}<span class="pill amber">Low</span>
+          {% else %}<span class="pill red">Out</span>{% endif %}
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Unit cost</small><b>{{ c.unit_cost_display }}/{{ c.unit_label }}</b></div>
+          <div class="m-card-kv"><small>On hand</small><b>{{ (c.on_hand ~ ' ' ~ c.unit_label) if c.track_stock else 'Cost only' }}</b></div>
+        </div>
+        <div class="row" style="justify-content:flex-end">
+          {% if c.active %}<button type="button" class="btn sm primary" onclick="openPurchaseModal({{ c.id }})">Log order</button>{% endif %}
+          <button type="button" class="btn sm" onclick="openEditSupplyModal({{ c.id }})">Edit / History</button>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+  <div class="foot"><span>Showing <span id="sup-shown">{{ consumables|length }}</span> of {{ consumables|length }} supplies</span><span>Stock-tracked supplies use weighted average cost; cost-only supplies use latest price.</span></div>
+</div>
+{% endif %}
+
+<!-- Product Build / Recipe Modal -->
+<dialog id="recipe-dlg" class="card" style="max-width:640px">
+  <div class="modal-head">
+    <div>
+      <h2 id="rcp-title">Product Build</h2>
+      <small id="rcp-price-line"></small>
+    </div>
+    <button type="button" class="modal-close" aria-label="Close" onclick="document.getElementById('recipe-dlg').close()">×</button>
+  </div>
+
+  <div id="rcp-copy-wrap" class="modal-section" style="margin-top:0;padding-top:0;border-top:0;margin-bottom:12px" hidden>
+    <form id="rcp-copy-form" method="post" class="row" style="justify-content:space-between;background:var(--surface-soft);padding:8px 10px;border-radius:8px;border:1px solid var(--line)">
+      <select name="source_sku_id" id="rcp-copy-src" style="flex:1;min-width:180px;padding:6px 10px;font-size:13px"></select>
+      <button type="submit" class="btn sm">Copy recipe from selected</button>
+    </form>
+  </div>
+
+  <form id="rcp-form" method="post" class="stack">
+    <input type="hidden" name="items_json" id="rcp-items-json">
+
+    <div class="flex-between">
+      <b style="font-size:13px">Supplies &amp; Ingredients</b>
+      <div class="row">
+        <button type="button" class="btn sm" onclick="toggleInlineSupply()">+ New supply</button>
+        <button type="button" class="btn sm primary" onclick="addRecipeRow()">+ Add line</button>
+      </div>
+    </div>
+
+    <!-- Inline new supply creator -->
+    <div id="rcp-inline-sup" class="cogs-inline-box" hidden>
+      <div class="flex-between mb-sm">
+        <b style="font-size:13px">Quick add supply</b>
+        <button type="button" class="link" style="padding:0" onclick="toggleInlineSupply(false)">Cancel</button>
+      </div>
+      <div class="fgrid">
+        <label>Supply name<input type="text" id="isup-name" placeholder="e.g. Gold Metal Lid"></label>
+        <label>Base unit
+          <select id="isup-unit">
+            {% for code, lbl, fam in unit_options %}
+            <option value="{{ code }}">{{ lbl }} ({{ fam }})</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Unit cost ($)<input type="number" step="0.001" min="0" id="isup-cost" placeholder="0.25"></label>
+        <label class="check-row" style="align-self:end;padding-bottom:8px">
+          <input type="checkbox" id="isup-track"> Track supply stock
+        </label>
+      </div>
+      <div class="row mt-sm" style="justify-content:flex-end">
+        <span id="isup-err" class="err" style="font-size:12px;margin-right:auto" hidden></span>
+        <button type="button" class="btn sm primary" onclick="saveInlineSupply()">Create &amp; add line</button>
+      </div>
+    </div>
+
+    <div id="rcp-lines" class="cogs-lines"></div>
+    <small id="rcp-no-lines" class="muted" hidden>No supplies linked yet. Add supplies above or enter a flat unit cost below.</small>
+
+    <div class="fgrid">
+      <label>
+        Batch yield (units made)
+        <input type="number" step="any" min="0.001" name="yield_qty" id="rcp-yield" value="1" oninput="updateRecipePreview()">
+        <small>Keep 1 for per-item, or e.g. 8 for an 8-unit batch.</small>
+      </label>
+      <label>
+        Flat / extra cost per unit ($)
+        <input type="number" step="0.01" min="0" name="flat_cost" id="rcp-flat" value="0.00" oninput="updateRecipePreview()">
+        <small>Optional resold item cost, labor, or overhead.</small>
+      </label>
+      <label class="full">
+        Notes (optional)
+        <input type="text" name="notes" id="rcp-notes" placeholder="e.g. Includes 1 lb raw honey + jar + label">
+      </label>
+    </div>
+
+    <div class="cogs-preview-box">
+      <div class="cogs-preview-grid">
+        <div><small>Calculated unit cost</small><b id="rcp-prev-cost">$0.00</b></div>
+        <div><small>Est. profit / unit</small><b id="rcp-prev-profit">—</b></div>
+        <div><small>Gross margin</small><b id="rcp-prev-margin">—</b></div>
+      </div>
+      <div class="cogs-whatif">
+        <label class="inline-form" style="font-size:12px;color:var(--muted)">
+          What-if target margin %:
+          <input type="number" id="rcp-target-margin" min="1" max="95" step="1" value="50" style="width:66px;padding:4px 6px" oninput="updateRecipePreview()">
+        </label>
+        <span style="font-size:12px">Suggested retail: <b id="rcp-suggested-price">—</b></span>
+      </div>
+    </div>
+
+    <div class="row" style="justify-content:space-between;margin-top:4px">
+      <button type="button" class="btn sm danger" onclick="clearRecipeForm()">Clear build</button>
+      <div class="row">
+        <button type="button" class="btn" onclick="document.getElementById('recipe-dlg').close()">Cancel</button>
+        <button type="submit" class="btn primary" onclick="prepareRecipeSubmit()">Save build</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<!-- Add / Edit Supply Modal -->
+<dialog id="supply-dlg" class="card" style="max-width:540px">
+  <div class="modal-head">
+    <h2 id="sup-dlg-title">Add supply</h2>
+    <button type="button" class="modal-close" aria-label="Close" onclick="document.getElementById('supply-dlg').close()">×</button>
+  </div>
+
+  <form id="sup-form" method="post" action="/costs/consumables/create" class="stack">
+    <div id="sup-entry-toggle" class="seg-group" style="align-self:flex-start">
+      <button type="button" class="seg-btn on" data-em="direct" onclick="setSupEntryMode('direct')">Enter unit cost</button>
+      <button type="button" class="seg-btn" data-em="pack" onclick="setSupEntryMode('pack')">Bought a pack / case</button>
+    </div>
+    <input type="hidden" name="entry_mode" id="sup-entry-mode" value="direct">
+
+    <div class="fgrid">
+      <label class="full">Supply name
+        <input type="text" name="name" id="sup-name" required placeholder="e.g. 16 oz Glass Jar, Gold Lid, Soy Wax">
+      </label>
+      <label>Category
+        <input type="text" name="category" id="sup-cat-in" placeholder="e.g. Packaging, Ingredients">
+      </label>
+      <label>Default supplier
+        <input type="text" name="supplier" id="sup-supplier" placeholder="e.g. Fillmore Container">
+      </label>
+      <label>Recipe / stock base unit
+        <select name="base_unit" id="sup-base-unit" onchange="syncSupUnitUI()">
+          {% for code, lbl, fam in unit_options %}
+          <option value="{{ code }}">{{ lbl }} ({{ fam }})</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label id="sup-direct-cost-wrap">Unit cost ($ per <span id="sup-unit-span">each</span>)
+        <input type="number" step="0.001" min="0" name="unit_cost" id="sup-unit-cost" placeholder="0.00">
+      </label>
+    </div>
+
+    <div id="sup-pack-box" class="cogs-inline-box" hidden>
+      <div class="fgrid">
+        <label>Quantity bought
+          <input type="number" step="any" min="0" name="pack_qty" id="sup-pack-qty" placeholder="e.g. 24" oninput="previewCreatePack()">
+        </label>
+        <label>Purchase unit
+          <select name="pack_unit" id="sup-pack-unit" onchange="previewCreatePack()"></select>
+        </label>
+        <label>Item cost ($)
+          <input type="number" step="0.01" min="0" name="pack_item_cost" id="sup-pack-cost" placeholder="18.00" oninput="previewCreatePack()">
+        </label>
+        <label>Shipping / tax ($)
+          <input type="number" step="0.01" min="0" name="pack_shipping" id="sup-pack-ship" placeholder="0.00" oninput="previewCreatePack()">
+        </label>
+      </div>
+      <small id="sup-pack-prev" class="muted mt-sm">Enter pack quantity and cost to calculate unit cost automatically.</small>
+    </div>
+
+    <div class="fgrid">
+      <label class="check-row full">
+        <input type="checkbox" name="track_stock" id="sup-track" value="1" onchange="syncSupTrackUI()">
+        Track on-hand count &amp; auto-deduct when restocking products
+      </label>
+      <label id="sup-init-qty-wrap" hidden>Starting count (<span id="sup-init-unit">each</span>)
+        <input type="number" step="any" name="initial_qty" id="sup-init-qty" placeholder="0">
+      </label>
+      <label id="sup-thresh-wrap" hidden>Low-stock alert at (<span id="sup-thresh-unit">each</span>)
+        <input type="number" step="any" min="0" name="low_stock_threshold" id="sup-thresh" value="0">
+      </label>
+      <label class="full">Notes (optional)
+        <input type="text" name="notes" id="sup-notes" placeholder="Optional SKU, link, or notes">
+      </label>
+    </div>
+
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" class="btn" onclick="document.getElementById('supply-dlg').close()">Cancel</button>
+      <button type="submit" class="btn primary">Save supply</button>
+    </div>
+  </form>
+
+  <!-- Edit-only sections: stock adjustment, archive/delete, history -->
+  <div id="sup-edit-extras" hidden>
+    <div id="sup-stock-adj-box" class="modal-section" hidden>
+      <h3 style="margin-bottom:8px">Adjust supply count</h3>
+      <form id="sup-stock-form" method="post" class="fgrid">
+        <label>Action
+          <select name="mode">
+            <option value="set">Set exact count</option>
+            <option value="adjust">Relative adjustment (+ or −)</option>
+          </select>
+        </label>
+        <label>Quantity (<span id="sup-adj-unit">each</span>)
+          <input type="number" step="any" name="quantity" required>
+        </label>
+        <label class="full">Note (optional)
+          <input type="text" name="note" placeholder="e.g. Shelf count, Damaged">
+        </label>
+        <div class="row full" style="justify-content:flex-end">
+          <button type="submit" class="btn sm primary">Update count</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="modal-section">
+      <small class="muted" style="font-weight:600;letter-spacing:.04em;text-transform:uppercase;margin-bottom:6px">Purchase &amp; price history</small>
+      <div id="sup-hist-list" class="hist-list"><small class="muted">Loading...</small></div>
+    </div>
+
+    <div class="modal-section flex-between">
+      <form id="sup-archive-form" method="post" class="inline-form">
+        <input type="hidden" name="restore" id="sup-archive-restore" value="0">
+        <button type="submit" id="sup-archive-btn" class="btn sm">Archive supply</button>
+      </form>
+      <form id="sup-delete-form" method="post" class="inline-form" onsubmit="return confirm('Delete this supply permanently?')">
+        <button type="submit" class="btn sm danger">Delete supply</button>
+      </form>
+    </div>
+  </div>
+</dialog>
+
+<!-- Log Supply Purchase Modal -->
+<dialog id="purchase-dlg" class="card" style="max-width:460px">
+  <div class="modal-head">
+    <div>
+      <h2 id="pur-title">Log supply order</h2>
+      <small id="pur-sub"></small>
+    </div>
+    <button type="button" class="modal-close" aria-label="Close" onclick="document.getElementById('purchase-dlg').close()">×</button>
+  </div>
+  <form id="pur-form" method="post" class="stack">
+    <div class="fgrid">
+      <label>Quantity bought
+        <input type="number" step="any" min="0.001" name="quantity" id="pur-qty" required placeholder="e.g. 24" oninput="updatePurchasePreview()">
+      </label>
+      <label>Unit
+        <select name="unit" id="pur-unit" onchange="updatePurchasePreview()"></select>
+      </label>
+      <label>Item cost ($)
+        <input type="number" step="0.01" min="0" name="item_cost" id="pur-cost" required placeholder="0.00" oninput="updatePurchasePreview()">
+      </label>
+      <label>Shipping / tax ($)
+        <input type="number" step="0.01" min="0" name="shipping" id="pur-ship" value="0.00" oninput="updatePurchasePreview()">
+      </label>
+      <label>Supplier (optional)
+        <input type="text" name="vendor" id="pur-vendor" placeholder="Vendor name">
+      </label>
+      <label>Note (optional)
+        <input type="text" name="note" placeholder="Invoice #, bulk order">
+      </label>
+    </div>
+    <div class="cogs-preview-box">
+      <div class="cogs-preview-grid">
+        <div><small>Order unit cost</small><b id="pur-prev-batch">—</b></div>
+        <div><small>New active cost</small><b id="pur-prev-next">—</b></div>
+        <div><small>Cost method</small><b id="pur-prev-method">—</b></div>
+      </div>
+    </div>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" class="btn" onclick="document.getElementById('purchase-dlg').close()">Cancel</button>
+      <button type="submit" class="btn primary">Save order</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const UNIT_FAMILIES = {{ unit_families|tojson }};
+const UNIT_OPTIONS = {{ unit_options|tojson }};
+const CONSUMABLES = {{ all_consumables|tojson }};
+const CONSUMABLE_MAP = Object.fromEntries(CONSUMABLES.map(c => [String(c.id), c]));
+const PRODUCT_BUILDS = {
+  {% for r in product_rows %}
+  {{ r.id|tojson }}: {
+    id: {{ r.id|tojson }},
+    label: {{ (r.name ~ (' · ' ~ r.variant_name if r.variant_name else ''))|tojson }},
+    price_cents: {{ r.price_cents|tojson }},
+    sell_mode: {{ r.sell_mode|tojson }},
+    cost: {{ r.cost|tojson }}
+  }{{ ',' if not loop.last else '' }}
+  {% endfor %}
+};
+
+function fmtMills(mills) {
+  const val = Math.round(Number(mills || 0));
+  const sign = val < 0 ? '-' : '';
+  const abs = Math.abs(val);
+  return sign + '$' + (abs % 10 !== 0 ? (abs / 1000).toFixed(3) : (abs / 1000).toFixed(2));
+}
+function fmtMoneyCents(cents) {
+  const val = Math.round(Number(cents || 0));
+  const sign = val < 0 ? '-' : '';
+  return sign + '$' + (Math.abs(val) / 100).toFixed(2);
+}
+function unitLabel(code) {
+  const f = UNIT_OPTIONS.find(u => u[0] === code);
+  return f ? f[1] : code;
+}
+function compatibleUnits(baseUnit) {
+  const fam = UNIT_OPTIONS.find(u => u[0] === baseUnit)?.[2] || 'count';
+  return UNIT_OPTIONS.filter(u => u[2] === fam);
+}
+function convertUnit(qty, fromU, toU) {
+  if (fromU === toU) return qty;
+  for (const fam of Object.values(UNIT_FAMILIES)) {
+    if (fromU in fam && toU in fam) return qty * (fam[fromU] / fam[toU]);
+  }
+  return 0;
+}
+
+// ---- Filters ----
+(function initFilters() {
+  const bq = document.getElementById('build-q');
+  const bcat = document.getElementById('build-cat');
+  const bub = document.getElementById('build-uncosted-btn');
+  let onlyUncosted = false;
+  function filtBuilds() {
+    if (!bq) return;
+    let n = 0;
+    const qv = bq.value.toLowerCase();
+    const cv = bcat.value;
+    if (bub) bub.classList.toggle('on', onlyUncosted);
+    document.querySelectorAll('#build-rows-table tr[data-build-item]').forEach(el => {
+      const ok = el.dataset.text.includes(qv) && (!cv || el.dataset.cat === cv) && (!onlyUncosted || el.dataset.costed === '0');
+      el.hidden = !ok;
+      if (ok) n++;
+    });
+    document.querySelectorAll('#build-rows-cards [data-build-item]').forEach(el => {
+      const ok = el.dataset.text.includes(qv) && (!cv || el.dataset.cat === cv) && (!onlyUncosted || el.dataset.costed === '0');
+      el.hidden = !ok;
+    });
+    document.getElementById('build-shown').textContent = n;
+    document.getElementById('build-count').textContent = n + ' products';
+  }
+  window.toggleUncosted = () => { onlyUncosted = !onlyUncosted; filtBuilds(); };
+  if (bq) [bq, bcat].forEach(el => el.addEventListener('input', filtBuilds));
+
+  const sq = document.getElementById('sup-q');
+  const scat = document.getElementById('sup-cat');
+  const slb = document.getElementById('sup-low-btn');
+  let onlyLow = false;
+  function filtSups() {
+    if (!sq) return;
+    let n = 0;
+    const qv = sq.value.toLowerCase();
+    const cv = scat.value;
+    if (slb) slb.classList.toggle('on', onlyLow);
+    document.querySelectorAll('#sup-rows-table tr[data-sup-item]').forEach(el => {
+      const ok = el.dataset.text.includes(qv) && (!cv || el.dataset.cat === cv) && (!onlyLow || el.dataset.low === '1');
+      el.hidden = !ok;
+      if (ok) n++;
+    });
+    document.querySelectorAll('#sup-rows-cards [data-sup-item]').forEach(el => {
+      const ok = el.dataset.text.includes(qv) && (!cv || el.dataset.cat === cv) && (!onlyLow || el.dataset.low === '1');
+      el.hidden = !ok;
+    });
+    document.getElementById('sup-shown').textContent = n;
+    document.getElementById('sup-count').textContent = n + ' supplies';
+  }
+  window.toggleLowSupplies = () => { onlyLow = !onlyLow; filtSups(); };
+  if (sq) [sq, scat].forEach(el => el.addEventListener('input', filtSups));
+})();
+
+// ---- Product Build / Recipe Modal ----
+let activeSku = null;
+function activeSuppliesList() {
+  return Object.values(CONSUMABLE_MAP).filter(c => c.active !== false && c.active !== 0);
+}
+function openRecipeModal(skuId) {
+  activeSku = PRODUCT_BUILDS[String(skuId)];
+  if (!activeSku) return;
+  document.getElementById('rcp-title').textContent = activeSku.label;
+  const unitSuffix = activeSku.sell_mode === 'lb_stock_unit' || activeSku.sell_mode === 'lb_stock_lb' ? '/lb' : '';
+  document.getElementById('rcp-price-line').textContent = 'Selling price: ' + fmtMoneyCents(activeSku.price_cents) + unitSuffix;
+  document.getElementById('rcp-form').action = '/costs/recipes/' + skuId;
+  document.getElementById('rcp-copy-form').action = '/costs/recipes/' + skuId + '/copy';
+
+  const copySrc = document.getElementById('rcp-copy-src');
+  copySrc.innerHTML = '';
+  const costedPeers = Object.values(PRODUCT_BUILDS).filter(p => String(p.id) !== String(skuId) && p.cost && p.cost.has_cost);
+  document.getElementById('rcp-copy-wrap').hidden = costedPeers.length === 0;
+  costedPeers.forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.label + ' (' + p.cost.unit_cost_display + ')';
+    copySrc.appendChild(opt);
+  });
+
+  const c = activeSku.cost || {};
+  document.getElementById('rcp-yield').value = c.yield_qty || 1;
+  document.getElementById('rcp-flat').value = ((c.flat_cost_cents || 0) / 100).toFixed(2);
+  document.getElementById('rcp-notes').value = c.notes || '';
+  document.getElementById('rcp-inline-sup').hidden = true;
+
+  const box = document.getElementById('rcp-lines');
+  box.innerHTML = '';
+  (c.items || []).forEach(it => addRecipeRow(it.consumable_id, it.quantity, it.unit));
+  syncNoLinesMsg();
+  updateRecipePreview();
+  document.getElementById('recipe-dlg').showModal();
+}
+
+function syncNoLinesMsg() {
+  const count = document.getElementById('rcp-lines').children.length;
+  document.getElementById('rcp-no-lines').hidden = count > 0;
+}
+
+function addRecipeRow(consumableId, qty, unitCode) {
+  const list = activeSuppliesList();
+  const box = document.getElementById('rcp-lines');
+  const existingSup = consumableId ? CONSUMABLE_MAP[String(consumableId)] : null;
+  if (!list.length && !existingSup) {
+    toggleInlineSupply(true);
+    return;
+  }
+  const row = document.createElement('div');
+  row.className = 'cogs-line-row';
+
+  const selSup = document.createElement('select');
+  selSup.className = 'rcp-sup';
+  let foundTarget = false;
+  list.forEach(s => {
+    const o = document.createElement('option');
+    o.value = s.id;
+    o.textContent = s.name + ' (' + s.unit_cost_display + '/' + s.unit_label + ')';
+    if (consumableId && String(s.id) === String(consumableId)) {
+      o.selected = true;
+      foundTarget = true;
+    }
+    selSup.appendChild(o);
+  });
+  if (existingSup && !foundTarget) {
+    const o = document.createElement('option');
+    o.value = existingSup.id;
+    o.textContent = existingSup.name + ' (Archived · ' + existingSup.unit_cost_display + '/' + existingSup.unit_label + ')';
+    o.selected = true;
+    selSup.appendChild(o);
+  }
+
+  const qtyIn = document.createElement('input');
+  qtyIn.type = 'number';
+  qtyIn.step = 'any';
+  qtyIn.min = '0';
+  qtyIn.className = 'rcp-qty';
+  qtyIn.value = qty !== undefined ? qty : '1';
+
+  const selUnit = document.createElement('select');
+  selUnit.className = 'rcp-unit';
+
+  const costLbl = document.createElement('span');
+  costLbl.className = 'rcp-line-cost';
+
+  const rmBtn = document.createElement('button');
+  rmBtn.type = 'button';
+  rmBtn.className = 'line-rm';
+  rmBtn.textContent = '×';
+  rmBtn.onclick = () => { row.remove(); syncNoLinesMsg(); updateRecipePreview(); };
+
+  function fillUnits(preferred) {
+    const sup = CONSUMABLE_MAP[selSup.value];
+    selUnit.innerHTML = '';
+    if (!sup) return;
+    const compat = compatibleUnits(sup.base_unit);
+    compat.forEach(([code, lbl]) => {
+      const o = document.createElement('option');
+      o.value = code;
+      o.textContent = lbl;
+      if ((preferred || sup.base_unit) === code) o.selected = true;
+      selUnit.appendChild(o);
+    });
+  }
+
+  selSup.onchange = () => { fillUnits(null); updateRecipePreview(); };
+  qtyIn.oninput = updateRecipePreview;
+  selUnit.onchange = updateRecipePreview;
+
+  fillUnits(unitCode);
+  row.append(selSup, qtyIn, selUnit, costLbl, rmBtn);
+  box.appendChild(row);
+  syncNoLinesMsg();
+  updateRecipePreview();
+}
+
+function updateRecipePreview() {
+  if (!activeSku) return;
+  let batchMills = 0;
+  let hasItems = false;
+  document.querySelectorAll('#rcp-lines .cogs-line-row').forEach(row => {
+    const cid = row.querySelector('.rcp-sup').value;
+    const qty = parseFloat(row.querySelector('.rcp-qty').value || '0');
+    const unit = row.querySelector('.rcp-unit').value;
+    const sup = CONSUMABLE_MAP[cid];
+    let lineMills = 0;
+    if (sup && qty > 0) {
+      hasItems = true;
+      const baseQty = convertUnit(qty, unit, sup.base_unit);
+      lineMills = Math.round(baseQty * sup.unit_cost_mills);
+      batchMills += baseQty * sup.unit_cost_mills;
+    }
+    row.querySelector('.rcp-line-cost').textContent = fmtMills(lineMills);
+  });
+  const yieldQty = Math.max(0.0001, parseFloat(document.getElementById('rcp-yield').value || '1') || 1);
+  const flatDollars = Math.max(0, parseFloat(document.getElementById('rcp-flat').value || '0') || 0);
+  const flatMills = Math.round(flatDollars * 1000);
+  const unitMills = (hasItems ? Math.round(batchMills / yieldQty) : 0) + flatMills;
+  document.getElementById('rcp-prev-cost').textContent = fmtMills(unitMills);
+
+  const profitEl = document.getElementById('rcp-prev-profit');
+  const marginEl = document.getElementById('rcp-prev-margin');
+  if (activeSku.sell_mode === 'lb_stock_unit') {
+    profitEl.textContent = 'Varies by wt';
+    marginEl.textContent = 'Shown on sales';
+  } else if (activeSku.price_cents > 0) {
+    const priceMills = activeSku.price_cents * 10;
+    const profMills = priceMills - unitMills;
+    const mPct = ((profMills / priceMills) * 100).toFixed(1);
+    profitEl.textContent = fmtMills(profMills);
+    marginEl.textContent = mPct + '%';
+  } else {
+    profitEl.textContent = '—';
+    marginEl.textContent = '—';
+  }
+
+  const targetPct = parseFloat(document.getElementById('rcp-target-margin').value || '0');
+  const sugEl = document.getElementById('rcp-suggested-price');
+  if (unitMills > 0 && targetPct > 0 && targetPct < 100) {
+    const sugMills = unitMills / (1 - targetPct / 100);
+    sugEl.textContent = fmtMoneyCents(Math.round(sugMills / 10));
+  } else {
+    sugEl.textContent = '—';
+  }
+}
+
+function prepareRecipeSubmit() {
+  const items = [];
+  document.querySelectorAll('#rcp-lines .cogs-line-row').forEach(row => {
+    const cid = row.querySelector('.rcp-sup').value;
+    const qty = parseFloat(row.querySelector('.rcp-qty').value || '0');
+    const unit = row.querySelector('.rcp-unit').value;
+    if (cid && qty > 0) items.push({ consumable_id: Number(cid), quantity: qty, unit });
+  });
+  document.getElementById('rcp-items-json').value = JSON.stringify(items);
+}
+
+function clearRecipeForm() {
+  document.getElementById('rcp-lines').innerHTML = '';
+  document.getElementById('rcp-yield').value = '1';
+  document.getElementById('rcp-flat').value = '0.00';
+  document.getElementById('rcp-notes').value = '';
+  document.getElementById('rcp-items-json').value = '[]';
+  document.getElementById('rcp-form').submit();
+}
+
+function toggleInlineSupply(forceOpen) {
+  const box = document.getElementById('rcp-inline-sup');
+  const show = forceOpen !== undefined ? forceOpen : box.hidden;
+  box.hidden = !show;
+  document.getElementById('isup-err').hidden = true;
+  if (show) document.getElementById('isup-name').focus();
+}
+
+async function saveInlineSupply() {
+  const errEl = document.getElementById('isup-err');
+  errEl.hidden = true;
+  const payload = {
+    name: document.getElementById('isup-name').value.trim(),
+    base_unit: document.getElementById('isup-unit').value,
+    entry_mode: 'direct',
+    unit_cost: document.getElementById('isup-cost').value || '0',
+    track_stock: document.getElementById('isup-track').checked ? '1' : '0',
+  };
+  try {
+    const r = await fetch('/api/costs/consumables', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'Could not create supply');
+    const c = data.consumable;
+    c.active = true;
+    CONSUMABLE_MAP[String(c.id)] = c;
+    document.querySelectorAll('#rcp-lines .rcp-sup').forEach(sel => {
+      const o = document.createElement('option');
+      o.value = c.id;
+      o.textContent = c.name + ' (' + c.unit_cost_display + '/' + c.unit_label + ')';
+      sel.appendChild(o);
+    });
+    document.getElementById('isup-name').value = '';
+    document.getElementById('isup-cost').value = '';
+    document.getElementById('isup-track').checked = false;
+    toggleInlineSupply(false);
+    addRecipeRow(c.id, 1, c.base_unit);
+  } catch (e) {
+    errEl.textContent = e.message;
+    errEl.hidden = false;
+  }
+}
+
+// ---- Supplies Add / Edit & Purchase Modals ----
+function setSupEntryMode(mode) {
+  document.getElementById('sup-entry-mode').value = mode;
+  document.querySelectorAll('#sup-entry-toggle .seg-btn').forEach(b => b.classList.toggle('on', b.dataset.em === mode));
+  document.getElementById('sup-direct-cost-wrap').hidden = mode !== 'direct';
+  document.getElementById('sup-pack-box').hidden = mode !== 'pack';
+  document.getElementById('sup-init-qty-wrap').hidden = !document.getElementById('sup-track').checked || mode !== 'direct' || !document.getElementById('sup-edit-extras').hidden;
+}
+
+let lastSupBaseUnit = 'each';
+function syncSupUnitUI() {
+  const base = document.getElementById('sup-base-unit').value;
+  const isEditing = !document.getElementById('sup-edit-extras').hidden;
+  if (isEditing && base !== lastSupBaseUnit) {
+    const factor = convertUnit(1, lastSupBaseUnit, base);
+    if (factor > 0) {
+      const costIn = document.getElementById('sup-unit-cost');
+      const curCost = parseFloat(costIn.value || '0');
+      if (!Number.isNaN(curCost) && curCost >= 0 && costIn.value !== '') {
+        const nextCost = curCost / factor;
+        costIn.value = (Math.round(nextCost * 1000) / 1000).toFixed(3).replace(/0$/, '');
+      }
+    }
+  }
+  lastSupBaseUnit = base;
+  const lbl = unitLabel(base);
+  ['sup-unit-span', 'sup-init-unit', 'sup-thresh-unit', 'sup-adj-unit'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = lbl;
+  });
+  const packSel = document.getElementById('sup-pack-unit');
+  packSel.innerHTML = '';
+  compatibleUnits(base).forEach(([code, uLbl]) => {
+    const o = document.createElement('option');
+    o.value = code;
+    o.textContent = uLbl;
+    if (code === base) o.selected = true;
+    packSel.appendChild(o);
+  });
+  previewCreatePack();
+}
+
+function syncSupTrackUI() {
+  const on = document.getElementById('sup-track').checked;
+  const isNew = document.getElementById('sup-edit-extras').hidden;
+  const em = document.getElementById('sup-entry-mode').value;
+  document.getElementById('sup-thresh-wrap').hidden = !on;
+  document.getElementById('sup-init-qty-wrap').hidden = !on || !isNew || em !== 'direct';
+}
+
+function previewCreatePack() {
+  const base = document.getElementById('sup-base-unit').value;
+  const pQty = parseFloat(document.getElementById('sup-pack-qty').value || '0');
+  const pUnit = document.getElementById('sup-pack-unit').value || base;
+  const pCost = parseFloat(document.getElementById('sup-pack-cost').value || '0');
+  const pShip = parseFloat(document.getElementById('sup-pack-ship').value || '0');
+  const el = document.getElementById('sup-pack-prev');
+  if (pQty > 0) {
+    const baseQty = convertUnit(pQty, pUnit, base);
+    const mills = baseQty > 0 ? Math.round(((pCost + pShip) * 1000) / baseQty) : 0;
+    el.textContent = 'Calculated cost: ' + fmtMills(mills) + ' / ' + unitLabel(base) + ' (' + Math.round(baseQty * 1000) / 1000 + ' ' + unitLabel(base) + ' total)';
+  } else {
+    el.textContent = 'Enter pack quantity and cost to calculate unit cost automatically.';
+  }
+}
+
+function openNewSupplyModal() {
+  document.getElementById('sup-dlg-title').textContent = 'Add supply';
+  document.getElementById('sup-form').action = '/costs/consumables/create';
+  document.getElementById('sup-entry-toggle').hidden = false;
+  document.getElementById('sup-edit-extras').hidden = true;
+  document.getElementById('sup-name').value = '';
+  document.getElementById('sup-cat-in').value = '';
+  document.getElementById('sup-supplier').value = '';
+  lastSupBaseUnit = 'each';
+  document.getElementById('sup-base-unit').value = 'each';
+  document.getElementById('sup-unit-cost').value = '';
+  document.getElementById('sup-init-qty').value = '';
+  document.getElementById('sup-pack-qty').value = '';
+  document.getElementById('sup-pack-cost').value = '';
+  document.getElementById('sup-pack-ship').value = '';
+  document.getElementById('sup-track').checked = false;
+  document.getElementById('sup-thresh').value = '0';
+  document.getElementById('sup-notes').value = '';
+  setSupEntryMode('direct');
+  syncSupUnitUI();
+  syncSupTrackUI();
+  document.getElementById('supply-dlg').showModal();
+}
+
+function openEditSupplyModal(cid) {
+  const c = CONSUMABLE_MAP[String(cid)];
+  if (!c) return;
+  document.getElementById('sup-dlg-title').textContent = c.name;
+  document.getElementById('sup-form').action = '/costs/consumables/' + cid + '/edit';
+  document.getElementById('sup-entry-toggle').hidden = true;
+  document.getElementById('sup-edit-extras').hidden = false;
+  setSupEntryMode('direct');
+
+  document.getElementById('sup-name').value = c.name;
+  document.getElementById('sup-cat-in').value = c.category || '';
+  document.getElementById('sup-supplier').value = c.supplier || '';
+  lastSupBaseUnit = c.base_unit;
+  document.getElementById('sup-base-unit').value = c.base_unit;
+  document.getElementById('sup-unit-cost').value = (c.unit_cost_mills / 1000).toFixed(c.unit_cost_mills % 10 !== 0 ? 3 : 2);
+  document.getElementById('sup-track').checked = Boolean(c.track_stock);
+  document.getElementById('sup-thresh').value = c.low_stock_threshold || 0;
+  document.getElementById('sup-notes').value = c.notes || '';
+  syncSupUnitUI();
+  syncSupTrackUI();
+
+  document.getElementById('sup-stock-adj-box').hidden = !c.track_stock;
+  document.getElementById('sup-stock-form').action = '/costs/consumables/' + cid + '/stock';
+  document.getElementById('sup-archive-form').action = '/costs/consumables/' + cid + '/archive';
+  document.getElementById('sup-archive-restore').value = c.active ? '0' : '1';
+  document.getElementById('sup-archive-btn').textContent = c.active ? 'Archive supply' : 'Restore supply';
+  document.getElementById('sup-delete-form').action = '/costs/consumables/' + cid + '/delete';
+
+  loadConsumableHistory(cid);
+  document.getElementById('supply-dlg').showModal();
+}
+
+async function loadConsumableHistory(cid) {
+  const box = document.getElementById('sup-hist-list');
+  box.innerHTML = '<small class="muted">Loading...</small>';
+  try {
+    const r = await fetch('/api/costs/consumables/' + cid + '/history');
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    if (!data.entries || !data.entries.length) {
+      box.innerHTML = '<small class="muted">No activity recorded yet.</small>';
+      return;
+    }
+    box.innerHTML = '';
+    data.entries.forEach(e => {
+      const row = document.createElement('div');
+      row.className = 'hist-row';
+      const left = document.createElement('div');
+      const title = document.createElement('span');
+      const parts = [e.reason.replace('_', ' ')];
+      if (e.reason === 'purchase' && e.total_cost_cents) parts.push(fmtMoneyCents(e.total_cost_cents) + ' (' + e.unit_cost_display + '/u)');
+      else if (e.reason === 'price_update') parts.push(e.unit_cost_display + '/u');
+      if (e.note) parts.push(e.note);
+      title.textContent = parts.join(' · ');
+      const meta = document.createElement('small');
+      meta.textContent = e.local_time + ' · ' + e.actor;
+      left.append(title, meta);
+
+      const right = document.createElement('div');
+      right.style.cssText = 'display:flex;align-items:center;gap:10px';
+      if (e.delta) {
+        const dEl = document.createElement('b');
+        dEl.className = e.delta >= 0 ? 'pos' : 'neg';
+        dEl.textContent = (e.delta >= 0 ? '+' : '') + e.delta;
+        right.append(dEl);
+      }
+      if (e.can_delete) {
+        const f = document.createElement('form');
+        f.method = 'post';
+        f.action = '/costs/consumables/ledger/' + e.id + '/delete';
+        f.className = 'inline-form';
+        f.onsubmit = () => confirm('Remove this supply entry and recalculate cost?');
+        const btn = document.createElement('button');
+        btn.className = 'link';
+        btn.style.cssText = 'color:var(--redink);font-size:12px;padding:0';
+        btn.textContent = 'Remove';
+        f.append(btn);
+        right.append(f);
+      }
+      row.append(left, right);
+      box.append(row);
+    });
+  } catch (_) {
+    box.innerHTML = '<small class="muted">Could not load history.</small>';
+  }
+}
+
+let activePurchaseSup = null;
+function openPurchaseModal(cid) {
+  activePurchaseSup = CONSUMABLE_MAP[String(cid)];
+  if (!activePurchaseSup) return;
+  document.getElementById('pur-title').textContent = 'Log order · ' + activePurchaseSup.name;
+  document.getElementById('pur-sub').textContent =
+    'Current active cost: ' + activePurchaseSup.unit_cost_display + '/' + activePurchaseSup.unit_label +
+    (activePurchaseSup.track_stock ? ' · On hand: ' + activePurchaseSup.on_hand + ' ' + activePurchaseSup.unit_label : ' · Cost-only');
+  document.getElementById('pur-form').action = '/costs/consumables/' + cid + '/purchase';
+  document.getElementById('pur-qty').value = '';
+  document.getElementById('pur-cost').value = '';
+  document.getElementById('pur-ship').value = '0.00';
+  document.getElementById('pur-vendor').value = activePurchaseSup.supplier || '';
+
+  const uSel = document.getElementById('pur-unit');
+  uSel.innerHTML = '';
+  compatibleUnits(activePurchaseSup.base_unit).forEach(([code, lbl]) => {
+    const o = document.createElement('option');
+    o.value = code;
+    o.textContent = lbl;
+    if (code === activePurchaseSup.base_unit) o.selected = true;
+    uSel.appendChild(o);
+  });
+  updatePurchasePreview();
+  document.getElementById('purchase-dlg').showModal();
+}
+
+function updatePurchasePreview() {
+  if (!activePurchaseSup) return;
+  const qty = parseFloat(document.getElementById('pur-qty').value || '0');
+  const unit = document.getElementById('pur-unit').value || activePurchaseSup.base_unit;
+  const cost = parseFloat(document.getElementById('pur-cost').value || '0');
+  const ship = parseFloat(document.getElementById('pur-ship').value || '0');
+  const batchEl = document.getElementById('pur-prev-batch');
+  const nextEl = document.getElementById('pur-prev-next');
+  const methodEl = document.getElementById('pur-prev-method');
+  methodEl.textContent = activePurchaseSup.track_stock ? 'Weighted avg' : 'Latest price';
+  if (qty <= 0) {
+    batchEl.textContent = '—';
+    nextEl.textContent = activePurchaseSup.unit_cost_display;
+    return;
+  }
+  const baseQty = convertUnit(qty, unit, activePurchaseSup.base_unit);
+  const batchMills = baseQty > 0 ? Math.round(((cost + ship) * 1000) / baseQty) : 0;
+  batchEl.textContent = fmtMills(batchMills) + '/' + activePurchaseSup.unit_label;
+  let nextMills = batchMills;
+  if (activePurchaseSup.track_stock && activePurchaseSup.on_hand > 0) {
+    nextMills = Math.round(
+      (activePurchaseSup.on_hand * activePurchaseSup.unit_cost_mills + baseQty * batchMills) /
+      (activePurchaseSup.on_hand + baseQty)
+    );
+  }
+  nextEl.textContent = fmtMills(nextMills) + '/' + activePurchaseSup.unit_label;
+}
+</script>
+{% endblock %}

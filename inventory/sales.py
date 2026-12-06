@@ -98,16 +98,31 @@ def record_cash_sale(
                 now,
             ),
         )
+        from inventory.cogs import snapshot_sku_unit_cost_mills
+
         sale_id = int(cur.lastrowid)
         for it in clean:
             sku = skus[it["sku_id"]]
+            is_fee = (sku["item_type"] or "product") == "fee"
+            unit_cost_mills = (
+                None
+                if is_fee
+                else snapshot_sku_unit_cost_mills(conn, int(merchant_id), it["sku_id"])
+            )
             label = sku["name"] + (f" · {sku['variant_name']}" if sku["variant_name"] else "")
             item_cur = conn.execute(
                 "INSERT INTO sale_items (sale_id, sku_id, name_snapshot, quantity,"
-                " unit_price_cents) VALUES (?, ?, ?, ?, ?)",
-                (sale_id, it["sku_id"], label, it["quantity"], sku["price_cents"]),
+                " unit_price_cents, unit_cost_mills) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    sale_id,
+                    it["sku_id"],
+                    label,
+                    it["quantity"],
+                    sku["price_cents"],
+                    unit_cost_mills,
+                ),
             )
-            if (sku["item_type"] or "product") != "fee":
+            if not is_fee:
                 stock_delta = -1 if sku["sell_mode"] == "lb_stock_unit" else -it["quantity"]
                 conn.execute(
                     "INSERT INTO stock_ledger (merchant_id, sku_id, delta, reason,"

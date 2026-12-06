@@ -211,7 +211,7 @@ class PublicDemoTest(unittest.TestCase):
             self.assertEqual(r_sub.headers.get("x-demo-mode"), "1", sub_path)
 
         # Every core Iron Ledger page renders 200 in Demo Mode with seeded & bridged sales
-        for path in ("/inventory", "/sales", "/insights", "/market-day", "/quick-sale", "/settings"):
+        for path in ("/inventory", "/sales", "/insights", "/costs", "/costs?tab=supplies", "/market-day", "/quick-sale", "/settings"):
             resp = self.il.get(path)
             self.assertEqual(resp.status_code, 200, path)
             self.assertEqual(resp.headers.get("x-demo-mode"), "1", path)
@@ -219,6 +219,11 @@ class PublicDemoTest(unittest.TestCase):
             self.assertEqual(resp.headers.get("cache-control"), "no-store", path)
             self.assertIn("Meadowbrook Heritage Farm", resp.text, path)
             self.assertIn("Live Demo", resp.text, path)
+
+        ins_html = self.il.get("/insights?period=all").text
+        self.assertIn("Product profit &amp; margins", ins_html)
+        self.assertIn("Gross profit", ins_html)
+        self.assertIn("16 oz Glass Honey Jar", self.il.get("/costs?tab=supplies").text)
 
         sales_html = self.il.get("/sales?period=all").text
         self.assertIn("Spring Cornish Cross #1", sales_html)

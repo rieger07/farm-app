@@ -13,6 +13,7 @@ from inventory import billing, sync
 from inventory.marketplaces import marketplace_utc_windows
 from inventory.merchants import (
     can_access,
+    get_cogs_enabled,
     get_membership,
     home_page,
     list_user_merchants,
@@ -38,8 +39,19 @@ def asset(name: str) -> str:
     return f"/static/{name}?v={version}"
 
 
+def money_mills(mills: int | float | None) -> str:
+    """Format integer mills (1000 mills = $1.00) with 3 decimals only when sub-cent precision is present."""
+    val = round(float(mills or 0))
+    sign = "-" if val < 0 else ""
+    abs_v = abs(val)
+    if abs_v % 10 != 0:
+        return f"{sign}${abs_v / 1000:,.3f}"
+    return f"{sign}${abs_v / 1000:,.2f}"
+
+
 templates = Jinja2Templates(directory=BASE / "templates")
 templates.env.filters["money"] = money
+templates.env.filters["money_mills"] = money_mills
 templates.env.globals["asset"] = asset
 
 
@@ -329,6 +341,8 @@ def require(page: str):
                 raise Forbidden("/billing")
         if page != "billing" and not can_access(ctx.role, page):
             raise Forbidden("/" + home_page(ctx.role).replace("_", "-"))
+        if page == "costs" and not get_cogs_enabled(ctx.merchant_id):
+            raise Forbidden("/settings#product-costs")
         return ctx
 
     return dep
@@ -336,6 +350,7 @@ def require(page: str):
 
 def render(request: Request, name: str, ctx: Ctx, active: str, **extra):
     nav = []
+    cogs_enabled = get_cogs_enabled(ctx.merchant_id) if ctx.merchant_id else False
     if ctx.merchant_id != 0:
         nav.extend(
             (k, label, path)
@@ -343,11 +358,12 @@ def render(request: Request, name: str, ctx: Ctx, active: str, **extra):
                 ("inventory", "Inventory", "/inventory"),
                 ("sales", "Sales", "/sales"),
                 ("insights", "Insights", "/insights"),
+                ("costs", "Costs", "/costs"),
                 ("market_day", "Market day", "/market-day"),
                 ("quick_sale", "Quick sale", "/quick-sale"),
                 ("settings", "Settings", "/settings"),
             )
-            if can_access(ctx.role, k)
+            if can_access(ctx.role, k) and (k != "costs" or cogs_enabled)
         )
     if ctx.is_admin:
         nav.append(("admin", "Admin", "/admin"))
@@ -359,6 +375,7 @@ def render(request: Request, name: str, ctx: Ctx, active: str, **extra):
         {
             "ctx": ctx,
             "active": active,
+            "cogs_enabled": cogs_enabled,
             "zettle_connected": sync.is_connected(ctx.merchant_id) if ctx.merchant_id else False,
             "billing_sub": sub,
             "billing_grace": grace_flag == "grace",

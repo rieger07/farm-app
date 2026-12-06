@@ -19,6 +19,7 @@ from shared.merchants import (
     delete_invite,
     delete_merchant,
     get_default_stock_mode,
+    get_cogs_enabled,
     get_invite,
     get_membership,
     get_payment_handles,
@@ -29,6 +30,7 @@ from shared.merchants import (
     redeem_invite,
     remove_member,
     rename_merchant,
+    update_cogs_enabled,
     update_default_stock_mode,
     update_member_role,
     update_payment_handles,
@@ -51,6 +53,7 @@ __all__ = [
     "create_merchant",
     "delete_invite",
     "delete_merchant",
+    "get_cogs_enabled",
     "get_default_stock_mode",
     "get_invite",
     "get_membership",
@@ -65,6 +68,7 @@ __all__ = [
     "remove_member",
     "rename_merchant",
     "set_user_admin",
+    "update_cogs_enabled",
     "update_default_stock_mode",
     "update_member_role",
     "update_payment_handles",
@@ -72,8 +76,8 @@ __all__ = [
 
 # Pages each role may open. Staff see Quick sale and Market day.
 PAGE_ACCESS = {
-    OWNER: {"inventory", "sales", "insights", "market_day", "quick_sale", "settings"},
-    MANAGER: {"inventory", "sales", "insights", "market_day", "quick_sale"},
+    OWNER: {"inventory", "sales", "insights", "costs", "market_day", "quick_sale", "settings"},
+    MANAGER: {"inventory", "sales", "insights", "costs", "market_day", "quick_sale"},
     STAFF: {"market_day", "quick_sale"},
 }
 HOME_PAGE = {OWNER: "inventory", MANAGER: "inventory", STAFF: "quick_sale"}

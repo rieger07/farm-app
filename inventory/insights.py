@@ -15,6 +15,7 @@ def marketplace_analytics(
     since_iso: str,
     until_iso: str,
     tz,
+    day_cogs: dict[str, dict] | None = None,
 ) -> dict:
     """Compare marketplaces, list tagged market days, and surface untagged sale days."""
     conn = get_connection()
@@ -85,11 +86,15 @@ def marketplace_analytics(
         rev = day_rev.get(d_str, 0)
         txns = day_txns.get(d_str, 0)
         cost = int(md["booth_fee_cents"] or 0) + int(md["travel_cost_cents"] or 0)
+        cogs_c = int((day_cogs or {}).get(d_str, {}).get("cogs_cents") or 0)
         net = rev - cost
+        true_net = net - cogs_c
         md["revenue_cents"] = rev
         md["txns"] = txns
         md["cost_cents"] = cost
+        md["cogs_cents"] = cogs_c
         md["net_cents"] = net
+        md["true_net_cents"] = true_net
         market_day_rows.append(md)
 
         mp_id = int(md["marketplace_id"])
@@ -102,14 +107,18 @@ def marketplace_analytics(
                 "days": 0,
                 "revenue_cents": 0,
                 "cost_cents": 0,
+                "cogs_cents": 0,
                 "net_cents": 0,
+                "true_net_cents": 0,
                 "items": Counter(),
             },
         )
         agg["days"] += 1
         agg["revenue_cents"] += rev
         agg["cost_cents"] += cost
+        agg["cogs_cents"] += cogs_c
         agg["net_cents"] += net
+        agg["true_net_cents"] += true_net
         if d_str in day_items:
             agg["items"].update(day_items[d_str])
 
@@ -125,13 +134,16 @@ def marketplace_analytics(
                 "days": agg["days"],
                 "revenue_cents": agg["revenue_cents"],
                 "cost_cents": agg["cost_cents"],
+                "cogs_cents": agg["cogs_cents"],
                 "net_cents": agg["net_cents"],
+                "true_net_cents": agg["true_net_cents"],
                 "avg_revenue_cents": round(agg["revenue_cents"] / days),
                 "avg_net_cents": round(agg["net_cents"] / days),
+                "avg_true_net_cents": round(agg["true_net_cents"] / days),
                 "top_product": top,
             }
         )
-    comparison.sort(key=lambda x: (-x["avg_net_cents"], -x["revenue_cents"]))
+    comparison.sort(key=lambda x: (-x["avg_true_net_cents"], -x["revenue_cents"]))
 
     untagged_days = [
         {"date": d_str, "revenue_cents": rev, "txns": day_txns.get(d_str, 0)}

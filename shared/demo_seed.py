@@ -58,8 +58,8 @@ def seed_demo_database(
     )
     mid = int(
         conn.execute(
-            "INSERT INTO merchants (name, venmo_handle, paypal_handle, created_at)"
-            " VALUES (?, 'MeadowbrookFarmDemo', 'MeadowbrookFarmDemo', ?)",
+            "INSERT INTO merchants (name, venmo_handle, paypal_handle, cogs_enabled, created_at)"
+            " VALUES (?, 'MeadowbrookFarmDemo', 'MeadowbrookFarmDemo', 1, ?)",
             (DEMO_MERCHANT_NAME, now_utc),
         ).lastrowid
     )
@@ -787,6 +787,102 @@ def seed_demo_database(
         (demo_uid, mgr_uid, mgr_uid, now_utc, now_utc),
     )
 
+    # 8b. Iron Ledger Supplies & Product Builds (COGS pre-enabled in demo)
+    def _seed_supply(
+        name: str,
+        cat: str,
+        sup: str,
+        unit: str,
+        track: int,
+        thresh: float,
+        uc_mills: int,
+        last_mills: int,
+        notes: str = "",
+    ) -> int:
+        return int(
+            conn.execute(
+                """
+                INSERT INTO consumables (
+                    merchant_id, name, category, supplier, base_unit, track_stock,
+                    low_stock_threshold, unit_cost_mills, last_unit_cost_mills,
+                    notes, active, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (mid, name, cat, sup, unit, track, thresh, uc_mills, last_mills, notes, now_utc, now_utc),
+            ).lastrowid
+        )
+
+    c_jar = _seed_supply("16 oz Glass Honey Jar", "Packaging", "Fillmore Container", "each", 1, 24.0, 848, 880, "Weighted avg after price hike")
+    c_lid = _seed_supply("Gold Metal Jar Lid", "Packaging", "Fillmore Container", "each", 1, 24.0, 220, 220)
+    c_lbl = _seed_supply("Printed Farm Label", "Packaging", "Local Print Shop", "each", 0, 0.0, 65, 65)
+    c_honey = _seed_supply("Raw Wildflower Honey (Bulk)", "Ingredients", "Apiary Harvest", "lb", 0, 0.0, 3250, 3250)
+    c_egg_c = _seed_supply("12-Count Pulp Egg Carton", "Packaging", "EggCartons.com", "each", 1, 20.0, 380, 380)
+    c_egg_d = _seed_supply("6-Count Duck Egg Carton", "Packaging", "EggCartons.com", "each", 1, 12.0, 340, 340)
+    c_bag = _seed_supply("Poultry Shrink Bag", "Packaging", "Cornerstone Farm Supply", "each", 1, 15.0, 420, 420)
+
+    # Honey jar ledger demonstrates changing supply prices + WAC blending (48 @ $0.75, -36 bottled, +36 @ $0.88 -> 48 on hand @ $0.848)
+    for delta_q, p_qty, p_unit, item_c, ship_c, tot_c, uc_m, rsn, vnd, n_txt, d_off in (
+        (48.0, 48.0, "each", 3600, 0, 3600, 750, "purchase", "Fillmore Container", "Spring case order", -120),
+        (-36.0, None, "", 0, 0, 0, 750, "production", "", "Restocked 36 × Raw Wildflower Honey", -60),
+        (36.0, 36.0, "each", 2880, 288, 3168, 880, "purchase", "Fillmore Container", "Fall order (price increased)", -20),
+    ):
+        conn.execute(
+            """
+            INSERT INTO consumable_ledger (
+                merchant_id, consumable_id, delta, purchase_qty, purchase_unit,
+                item_cost_cents, shipping_cents, total_cost_cents, unit_cost_mills,
+                reason, vendor, note, created_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (mid, c_jar, delta_q, p_qty, p_unit, item_c, ship_c, tot_c, uc_m, rsn, vnd, n_txt, demo_uid, _iso_dt(ref + timedelta(days=d_off), 10, 0)),
+        )
+    for cid, qty_on_hand, uc_m, thresh_note in (
+        (c_lid, 18.0, 220, "Opening count (running low)"),
+        (c_egg_c, 45.0, 380, "Opening count"),
+        (c_egg_d, 22.0, 340, "Opening count"),
+        (c_bag, 30.0, 420, "Opening count"),
+    ):
+        conn.execute(
+            "INSERT INTO consumable_ledger (merchant_id, consumable_id, delta, unit_cost_mills, reason, note, created_by, created_at)"
+            " VALUES (?, ?, ?, ?, 'initial', ?, ?, ?)",
+            (mid, cid, qty_on_hand, uc_m, thresh_note, demo_uid, _iso_dt(ref + timedelta(days=-90), 9, 0)),
+        )
+    for cid, uc_m, vnd in (
+        (c_lbl, 65, "Local Print Shop"),
+        (c_honey, 3250, "Apiary Harvest"),
+    ):
+        conn.execute(
+            "INSERT INTO consumable_ledger (merchant_id, consumable_id, delta, unit_cost_mills, reason, vendor, note, created_by, created_at)"
+            " VALUES (?, ?, 0, ?, 'price_update', ?, 'Current cost rate', ?, ?)",
+            (mid, cid, uc_m, vnd, demo_uid, _iso_dt(ref + timedelta(days=-90), 9, 0)),
+        )
+
+    # Product recipes & flat costs (leave alpaca_yarn uncosted for interactive exploration)
+    demo_sku_builds = (
+        ("honey_jar", 1.0, 0, "Jar + lid + label + 1 lb honey", [(c_jar, 1.0, "each"), (c_lid, 1.0, "each"), (c_lbl, 1.0, "each"), (c_honey, 1.0, "lb")], 4383),
+        ("eggs_chicken", 1.0, 185, "Carton + label + feed/flock share", [(c_egg_c, 1.0, "each"), (c_lbl, 1.0, "each")], 2295),
+        ("eggs_duck", 1.0, 160, "Duck carton + label + feed share", [(c_egg_d, 1.0, "each"), (c_lbl, 1.0, "each")], 2005),
+        ("chicken_whole", 1.0, 925, "Bag + label + chick/feed/processing", [(c_bag, 1.0, "each"), (c_lbl, 1.0, "each")], 9735),
+        ("pork_chops", 1.0, 475, "Label + cut/butcher allocation", [(c_lbl, 1.0, "each")], 4815),
+        ("pork_sausage", 1.0, 410, "Label + butcher/seasoning allocation", [(c_lbl, 1.0, "each")], 4165),
+        ("market_tote", 1.0, 580, "Wholesale screen-printed canvas tote", [], 5800),
+    )
+    demo_sku_unit_costs: dict[str, int] = {}
+    for key, y_qty, flat_c, n_txt, lines, tot_mills in demo_sku_builds:
+        sid = sku_map[key][0]
+        demo_sku_unit_costs[key] = tot_mills
+        conn.execute(
+            "INSERT INTO sku_cost_profiles (sku_id, merchant_id, yield_qty, flat_cost_cents, notes, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (sid, mid, y_qty, flat_c, n_txt, now_utc),
+        )
+        for cid, l_qty, l_unit in lines:
+            conn.execute(
+                "INSERT INTO sku_recipe_items (merchant_id, sku_id, consumable_id, quantity, unit)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (mid, sid, cid, l_qty, l_unit),
+            )
+
     # 9. Iron Ledger Sales History (All 4 seasons across ~335 days + Stock Ledger Reconciliation)
     # Build clear seasonal velocity profiles while preserving recent sales & Honey stock = 3.
     sale_events: list[tuple[datetime, str, str, list[tuple[str, int]]]] = []
@@ -866,6 +962,7 @@ def seed_demo_database(
             (mid, sid, needed, demo_uid, init_date),
         )
 
+    snapshot_cutoff = datetime.combine(ref + timedelta(days=-60), time(0, 0, 0))
     for when, src, pm, lines in sale_events:
         when_iso = when.isoformat(timespec="seconds")
         tot_c = sum(sku_map[k][1] * qty for k, qty in lines)
@@ -884,11 +981,12 @@ def seed_demo_database(
         for k, qty in lines:
             sid, price_c, snap, _ = sku_map[k]
             stock_delta = -1 if k == "chicken_whole" else -qty
+            snap_cost = demo_sku_unit_costs.get(k) if when >= snapshot_cutoff else None
             si_id = int(
                 conn.execute(
-                    "INSERT INTO sale_items (sale_id, sku_id, name_snapshot, quantity, unit_price_cents)"
-                    " VALUES (?, ?, ?, ?, ?)",
-                    (sale_id, sid, snap, qty, price_c),
+                    "INSERT INTO sale_items (sale_id, sku_id, name_snapshot, quantity, unit_price_cents, unit_cost_mills)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (sale_id, sid, snap, qty, price_c, snap_cost),
                 ).lastrowid
             )
             conn.execute(
