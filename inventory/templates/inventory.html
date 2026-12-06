@@ -118,12 +118,12 @@
     <input type="hidden" name="sku_id" id="sm-sku">
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Action
       <select name="mode" id="sm-mode" onchange="syncModeLabel()">
-        <option value="set">Set exact on-hand count</option>
-        <option value="restock">Add restock / production (+ units)</option>
-        <option value="adjust">Relative adjustment (+ or − units)</option>
+        <option value="restock"{{ ' selected' if default_stock_mode == 'restock' }}>Add restock / production (+ units)</option>
+        <option value="set"{{ ' selected' if default_stock_mode == 'set' }}>Set exact on-hand count</option>
+        <option value="adjust"{{ ' selected' if default_stock_mode == 'adjust' }}>Relative adjustment (+ or − units)</option>
       </select>
     </label>
-    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span id="sm-qlabel">New on-hand count</span>
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span id="sm-qlabel">Units to add</span>
       <input type="number" name="quantity" id="sm-qty" required style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
     </label>
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span>Low-stock alert threshold (<span id="sm-tunit">units</span>)</span>
@@ -186,13 +186,14 @@ function toggleAttention() {
 }
 [q,cat,st].forEach(e=>e.addEventListener('input',filt));
 
+const defaultStockMode = {{ default_stock_mode|tojson }};
 let currentOnHand = 0;
 function openStockModal(skuId, title, onHand, threshold, showQs, sellMode) {
   currentOnHand = onHand;
   document.getElementById('sm-sku').value = skuId;
   document.getElementById('sm-title').textContent = title;
-  document.getElementById('sm-mode').value = 'set';
-  document.getElementById('sm-qty').value = onHand;
+  document.getElementById('sm-mode').value = defaultStockMode;
+  document.getElementById('sm-qty').value = defaultStockMode === 'set' ? onHand : '';
   document.getElementById('sm-thresh').value = threshold;
   document.getElementById('sm-qs').checked = Boolean(showQs);
   document.getElementById('sm-sellmode').value = sellMode || 'unit';

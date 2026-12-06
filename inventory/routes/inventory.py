@@ -5,6 +5,7 @@ from urllib.parse import quote_plus
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import RedirectResponse
 
+from inventory.merchants import get_default_stock_mode
 from inventory.stock import (
     add_ledger_entry,
     delete_manual_stock_entry,
@@ -42,6 +43,7 @@ def inventory_page(
         lbs=fmt_qty(sum(max(r["on_hand"], 0) for r in rows if r.get("sell_mode") == "lb_stock_lb")),
         low=sum(1 for r in rows if r["status"] in ("low", "out_of_stock", "count_needed")),
         categories=sorted({r["category"] for r in rows if r["category"]}),
+        default_stock_mode=get_default_stock_mode(ctx.merchant_id),
         msg=msg,
     )
 
@@ -49,7 +51,7 @@ def inventory_page(
 @router.post("/inventory/stock")
 def inventory_update_stock(
     sku_id: int = Form(...),
-    mode: str = Form("set"),
+    mode: str = Form("restock"),
     quantity: float = Form(...),
     low_stock_threshold: float = Form(10),
     sell_mode: str = Form(""),

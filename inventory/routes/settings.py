@@ -18,10 +18,12 @@ from inventory.marketplaces import (
 from inventory.merchants import (
     ROLES,
     add_member,
+    get_default_stock_mode,
     get_payment_handles,
     list_members,
     remove_member,
     rename_merchant,
+    update_default_stock_mode,
     update_member_role,
     update_payment_handles,
 )
@@ -66,6 +68,7 @@ def settings_page(request: Request, msg: str = "", ctx: Ctx = Depends(require("s
         all_skus=list_stock(ctx.merchant_id, include_fees=True),
         marketplaces=list_marketplaces(ctx.merchant_id),
         payment_handles=get_payment_handles(ctx.merchant_id),
+        default_stock_mode=get_default_stock_mode(ctx.merchant_id),
         redirect_uri=_redirect_uri(request),
         msg=msg,
     )
@@ -80,6 +83,27 @@ def settings_payment_handles(
     update_payment_handles(ctx.merchant_id, venmo_handle=venmo_handle, paypal_handle=paypal_handle)
     return RedirectResponse(
         f"/settings?msg={quote_plus('Saved Venmo & PayPal.Me handles.')}",
+        status_code=303,
+    )
+
+
+@router.post("/settings/inventory-defaults")
+def settings_inventory_defaults(
+    default_stock_mode: str = Form("restock"),
+    ctx: Ctx = Depends(require("settings")),
+):
+    labels = {
+        "restock": "Add restock / production (+ units)",
+        "set": "Set exact on-hand count",
+        "adjust": "Relative adjustment (+ or − units)",
+    }
+    try:
+        saved = update_default_stock_mode(ctx.merchant_id, default_stock_mode)
+        msg = f"Default stock update action set to {labels[saved]}."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return RedirectResponse(
+        f"/settings?msg={quote_plus(msg)}#inventory-defaults",
         status_code=303,
     )
 

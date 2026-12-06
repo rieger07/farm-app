@@ -5,10 +5,12 @@ from __future__ import annotations
 from inventory.db import get_connection
 from shared.auth import set_user_admin
 from shared.merchants import (
+    DEFAULT_STOCK_MODE,
     MANAGER,
     OWNER,
     ROLES,
     STAFF,
+    STOCK_MODES,
     add_member,
     clean_payment_handle,
     count_merchants,
@@ -16,6 +18,7 @@ from shared.merchants import (
     create_merchant,
     delete_invite,
     delete_merchant,
+    get_default_stock_mode,
     get_invite,
     get_membership,
     get_payment_handles,
@@ -26,17 +29,20 @@ from shared.merchants import (
     redeem_invite,
     remove_member,
     rename_merchant,
+    update_default_stock_mode,
     update_member_role,
     update_payment_handles,
 )
 
 __all__ = [
+    "DEFAULT_STOCK_MODE",
     "HOME_PAGE",
     "MANAGER",
     "OWNER",
     "PAGE_ACCESS",
     "ROLES",
     "STAFF",
+    "STOCK_MODES",
     "add_member",
     "can_access",
     "clean_payment_handle",
@@ -45,6 +51,7 @@ __all__ = [
     "create_merchant",
     "delete_invite",
     "delete_merchant",
+    "get_default_stock_mode",
     "get_invite",
     "get_membership",
     "get_payment_handles",
@@ -58,6 +65,7 @@ __all__ = [
     "remove_member",
     "rename_merchant",
     "set_user_admin",
+    "update_default_stock_mode",
     "update_member_role",
     "update_payment_handles",
 ]

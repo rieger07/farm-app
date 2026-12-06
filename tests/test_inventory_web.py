@@ -109,6 +109,39 @@ class WebTest(unittest.TestCase):
 
     def test_stock_update_and_member_management(self):
         c = self.client("zach")
+        # Default stock update action starts as 'restock' (+ units)
+        inv_html = c.get("/inventory").text
+        self.assertIn('<option value="restock" selected>', inv_html)
+        self.assertIn('const defaultStockMode = "restock";', inv_html)
+        settings_html = c.get("/settings").text
+        self.assertIn('action="/settings/inventory-defaults"', settings_html)
+        self.assertIn('<option value="restock" selected>', settings_html)
+
+        # Updating default to 'set' persists to both Settings and Inventory modal
+        r_def = c.post(
+            "/settings/inventory-defaults",
+            data={"default_stock_mode": "set"},
+            follow_redirects=False,
+        )
+        self.assertEqual(r_def.status_code, 303)
+        inv_set = c.get("/inventory").text
+        self.assertIn('<option value="set" selected>', inv_set)
+        self.assertIn('const defaultStockMode = "set";', inv_set)
+
+        # Invalid mode is rejected without overwriting stored preference
+        r_bad = c.post(
+            "/settings/inventory-defaults",
+            data={"default_stock_mode": "bogus"},
+            follow_redirects=False,
+        )
+        self.assertEqual(r_bad.status_code, 303)
+        self.assertIn("Error", r_bad.headers["location"])
+        self.assertIn('const defaultStockMode = "set";', c.get("/inventory").text)
+
+        # Switch back to 'restock'
+        c.post("/settings/inventory-defaults", data={"default_stock_mode": "restock"})
+        self.assertIn('const defaultStockMode = "restock";', c.get("/inventory").text)
+
         conn = get_connection()
         sku = conn.execute("SELECT id FROM skus WHERE sku_code='CH-200'").fetchone()["id"]
         conn.close()

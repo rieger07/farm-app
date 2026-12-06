@@ -49,6 +49,24 @@
   {% endif %}
 </div>
 
+<div class="card" id="inventory-defaults" style="margin-bottom:20px">
+  <h2>Inventory Defaults</h2>
+  <p class="sub">Choose which action is selected by default when you tap Update on a product.</p>
+  <form method="post" action="/settings/inventory-defaults" style="display:flex;flex-wrap:wrap;gap:12px;align-items:end">
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;flex:1;min-width:240px">
+      <span>Default stock update action</span>
+      <select name="default_stock_mode">
+        <option value="restock"{{ ' selected' if default_stock_mode == 'restock' }}>Add restock / production (+ units)</option>
+        <option value="set"{{ ' selected' if default_stock_mode == 'set' }}>Set exact on-hand count</option>
+        <option value="adjust"{{ ' selected' if default_stock_mode == 'adjust' }}>Relative adjustment (+ or − units)</option>
+      </select>
+    </label>
+    <div>
+      <button class="btn primary">Save default</button>
+    </div>
+  </form>
+</div>
+
 <div class="card" style="margin-bottom:20px">
   <h2>Plan &amp; Billing</h2>
   {% if sub.status == 'comp' %}

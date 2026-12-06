@@ -10,6 +10,8 @@ from shared.db import get_connection
 
 OWNER, MANAGER, STAFF = "owner", "manager", "staff"
 ROLES = (OWNER, MANAGER, STAFF)
+STOCK_MODES = ("restock", "set", "adjust")
+DEFAULT_STOCK_MODE = "restock"
 
 
 def _now() -> str:
@@ -146,6 +148,37 @@ def update_payment_handles(
         )
         conn.commit()
         return {"venmo_handle": venmo, "paypal_handle": paypal}
+    finally:
+        conn.close()
+
+
+def get_default_stock_mode(merchant_id: int) -> str:
+    """Return the workspace's default Inventory stock update action."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT default_stock_mode FROM merchants WHERE id = ?",
+            (int(merchant_id),),
+        ).fetchone()
+        val = (row["default_stock_mode"] or "").strip() if row else ""
+        return val if val in STOCK_MODES else DEFAULT_STOCK_MODE
+    finally:
+        conn.close()
+
+
+def update_default_stock_mode(merchant_id: int, mode: str) -> str:
+    """Validate and persist the workspace's default Inventory stock update action."""
+    clean = str(mode or "").strip().lower()
+    if clean not in STOCK_MODES:
+        raise ValueError("Invalid default stock action.")
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE merchants SET default_stock_mode = ? WHERE id = ?",
+            (clean, int(merchant_id)),
+        )
+        conn.commit()
+        return clean
     finally:
         conn.close()
 
