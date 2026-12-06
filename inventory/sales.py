@@ -809,6 +809,8 @@ def export_rows(
 
 
 def money(cents: int) -> str:
+    if cents < 0:
+        return f"-${abs(cents) / 100:,.2f}"
     return f"${cents / 100:,.2f}"
 
 

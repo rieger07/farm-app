@@ -1912,6 +1912,162 @@ class WebTest(unittest.TestCase):
         self.assertEqual(resp_m.status_code, 200)
         self.assertIn("Sales by month", html_lib.unescape(resp_m.text))
 
+    def test_inventory_valuation_kpis_and_cost_overrides(self):
+        from inventory.db import get_connection
+        from inventory.stock import add_ledger_entry, list_stock, set_cost_override
+
+        owner = self.client("zach")
+        # Isolate valuation test on a clean workspace with controlled SKUs
+        conn = get_connection()
+        try:
+            conn.execute("UPDATE skus SET active = 0 WHERE merchant_id = ?", (self.mid,))
+            rows_spec = [
+                ("u-cost", "Honey Jar", "500 g", "HJ-1", "Honey", 1000, 400, None, "unit"),
+                ("lb-bulk", "Ground Beef", "", "GB-1", "Beef", 800, None, 500, "lb_stock_lb"),
+                ("u-missing", "Wax Candle", "", "WC-1", "Wax", 600, None, None, "unit"),
+                ("lb-unit", "Whole Chicken", "", "CHK-1", "Poultry", 550, 300, None, "lb_stock_unit"),
+                ("u-neg", "Soap Bar", "", "SB-1", "Soap", 500, 200, None, "unit"),
+            ]
+            ids = {}
+            for puid, name, var, code, cat, price_c, z_cost, o_cost, smode in rows_spec:
+                cur = conn.execute(
+                    "INSERT INTO skus (merchant_id, zettle_product_uuid, zettle_variant_uuid,"
+                    " name, variant_name, sku_code, category, price_cents, zettle_cost_cents,"
+                    " cost_override_cents, sell_mode, active, updated_at)"
+                    " VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 1, '2026-12-01T00:00:00')",
+                    (self.mid, puid, name, var, code, cat, price_c, z_cost, o_cost, smode),
+                )
+                ids[code] = int(cur.lastrowid)
+            conn.commit()
+        finally:
+            conn.close()
+
+        add_ledger_entry(self.mid, ids["HJ-1"], 10, "initial")     # val 10000, cost 4000
+        add_ledger_entry(self.mid, ids["GB-1"], 2.5, "initial")    # val 2000, cost 1250
+        add_ledger_entry(self.mid, ids["WC-1"], 4, "initial")      # val 2400, cost 0 (missing)
+        add_ledger_entry(self.mid, ids["CHK-1"], 5, "initial")     # excluded (lb_stock_unit)
+        add_ledger_entry(self.mid, ids["SB-1"], -3, "adjustment")  # clamped to 0 (count_needed)
+
+        html = owner.get("/inventory").text
+        # Totals: value $144.00, cost $52.50, net $91.50 (63.5% est. margin)
+        self.assertIn('id="kpi-val">$144.00<', html)
+        self.assertIn('id="kpi-cost">$52.50<', html)
+        self.assertIn('id="kpi-net">$91.50<', html)
+        self.assertIn("Retail across 3 in-stock items", html)
+        self.assertIn("Excludes 1 sold-by-lb item", html)
+        self.assertIn("1 SKU missing cost", html)
+        self.assertIn("63.5% est. margin", html)
+        self.assertIn("missing costs counted as $0", html)
+        # Per-SKU cost in table/mobile cards + row data attributes + modal args
+        self.assertIn("Cost $4.00", html)
+        self.assertIn("Cost $5.00/lb", html)
+        self.assertIn('data-val-cents="10000" data-cost-cents="4000"', html)
+        self.assertIn('null, 400)', html)
+        self.assertIn('500, null)', html)
+
+        # Updating cost via modal with blank quantity preserves stock count
+        r_cost = owner.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(ids["WC-1"]),
+                "mode": "restock",
+                "quantity": "",
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+                "cost_present": "1",
+                "cost_dollars": "2.25",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_cost.status_code, 303)
+        self.assertIn("Updated+product+settings", r_cost.headers["location"])
+        wc = next(r for r in list_stock(self.mid) if r["id"] == ids["WC-1"])
+        self.assertEqual(wc["on_hand"], 4)
+        self.assertEqual(wc["cost_override_cents"], 225)
+        self.assertEqual(wc["cost_cents"], 225)
+
+        html2 = owner.get("/inventory").text
+        self.assertIn("All 3 in-stock SKUs costed", html2)
+        self.assertIn('id="kpi-cost">$61.50<', html2)
+        self.assertIn('id="kpi-net">$82.50<', html2)
+
+        # Updating stock without cost_present preserves existing manual cost override
+        r_restock = owner.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(ids["WC-1"]),
+                "mode": "restock",
+                "quantity": "2",
+                "low_stock_threshold": "5",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_restock.status_code, 303)
+        wc2 = next(r for r in list_stock(self.mid) if r["id"] == ids["WC-1"])
+        self.assertEqual(wc2["on_hand"], 6)
+        self.assertEqual(wc2["cost_override_cents"], 225)
+
+        # Saving cost with restock updates both cost and stock
+        r_both = owner.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(ids["HJ-1"]),
+                "mode": "restock",
+                "quantity": "5",
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+                "cost_present": "1",
+                "cost_dollars": "5.50",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_both.status_code, 303)
+        hj = next(r for r in list_stock(self.mid) if r["id"] == ids["HJ-1"])
+        self.assertEqual(hj["on_hand"], 15)
+        self.assertEqual(hj["cost_override_cents"], 550)
+        self.assertEqual(hj["zettle_cost_cents"], 400)
+
+        # Clearing cost_dollars reverts override back to Zettle cost
+        r_clear = owner.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(ids["HJ-1"]),
+                "mode": "restock",
+                "quantity": "",
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+                "cost_present": "1",
+                "cost_dollars": "",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_clear.status_code, 303)
+        hj2 = next(r for r in list_stock(self.mid) if r["id"] == ids["HJ-1"])
+        self.assertIsNone(hj2["cost_override_cents"])
+        self.assertEqual(hj2["cost_cents"], 400)
+
+        # Negative cost is rejected without modifying DB
+        r_neg = owner.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(ids["HJ-1"]),
+                "mode": "restock",
+                "quantity": "",
+                "low_stock_threshold": "5",
+                "cost_present": "1",
+                "cost_dollars": "-1.00",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_neg.status_code, 303)
+        self.assertIn("Error%3A", r_neg.headers["location"])
+
+        # Negative Est. net renders cleanly as -$... with text-red (never $-...)
+        set_cost_override(self.mid, ids["HJ-1"], 2000)
+        html_neg = owner.get("/inventory").text
+        self.assertIn('class="big text-red" id="kpi-net">-$', html_neg)
+        self.assertNotIn("$-", html_neg)
+
 
 if __name__ == "__main__":
     unittest.main()

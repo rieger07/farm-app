@@ -208,6 +208,81 @@ class SyncTest(unittest.TestCase):
         chicken = [r for r in list_stock(self.mid) if r["name"] == "Whole Chicken"][0]
         self.assertEqual(chicken["on_hand"], 24)
 
+    def test_cost_price_sync_and_manual_override(self):
+        from inventory.stock import set_cost_override
+
+        self.fake.catalog = [
+            {
+                "uuid": "p1",
+                "name": "Clover honey",
+                "category": {"name": "Honey"},
+                "variants": [
+                    {
+                        "uuid": "v1",
+                        "name": "250 g jar",
+                        "sku": "CL-250",
+                        "price": {"amount": 900, "currencyId": "USD"},
+                        "costPrice": {"amount": 425, "currencyId": "USD"},
+                    }
+                ],
+            },
+            {
+                "uuid": "p2",
+                "name": "Beeswax candle",
+                "category": {"name": "Beeswax"},
+                "variants": [
+                    {
+                        "uuid": "v2",
+                        "name": "",
+                        "sku": "BW-1",
+                        "price": {"amount": 600, "currencyId": "USD"},
+                    }
+                ],
+            },
+            {
+                "uuid": "p3",
+                "name": "Sample packet",
+                "category": {"name": "Promo"},
+                "variants": [
+                    {
+                        "uuid": "v3",
+                        "name": "",
+                        "sku": "SP-0",
+                        "price": {"amount": 100, "currencyId": "USD"},
+                        "costPrice": {"amount": 0, "currencyId": "USD"},
+                    }
+                ],
+            },
+        ]
+        sync.sync_merchant(self.mid, self.http)
+        by_code = {r["sku_code"]: r for r in list_stock(self.mid)}
+        self.assertEqual(by_code["CL-250"]["zettle_cost_cents"], 425)
+        self.assertIsNone(by_code["CL-250"]["cost_override_cents"])
+        self.assertEqual(by_code["CL-250"]["cost_cents"], 425)
+        self.assertEqual(by_code["CL-250"]["cost_source"], "zettle")
+        self.assertIsNone(by_code["BW-1"]["cost_cents"])
+        self.assertEqual(by_code["BW-1"]["cost_source"], "")
+        self.assertEqual(by_code["SP-0"]["zettle_cost_cents"], 0)
+        self.assertEqual(by_code["SP-0"]["cost_cents"], 0)
+        self.assertEqual(by_code["SP-0"]["cost_source"], "zettle")
+
+        # Manual override takes precedence and survives subsequent Zettle syncs
+        set_cost_override(self.mid, by_code["CL-250"]["id"], 510)
+        self.fake.catalog[0]["variants"][0]["costPrice"]["amount"] = 480
+        sync.sync_merchant(self.mid, self.http)
+        cl = next(r for r in list_stock(self.mid) if r["sku_code"] == "CL-250")
+        self.assertEqual(cl["zettle_cost_cents"], 480)
+        self.assertEqual(cl["cost_override_cents"], 510)
+        self.assertEqual(cl["cost_cents"], 510)
+        self.assertEqual(cl["cost_source"], "manual")
+
+        # Clearing manual override immediately falls back to updated Zettle cost
+        set_cost_override(self.mid, cl["id"], None)
+        cl = next(r for r in list_stock(self.mid) if r["sku_code"] == "CL-250")
+        self.assertIsNone(cl["cost_override_cents"])
+        self.assertEqual(cl["cost_cents"], 480)
+        self.assertEqual(cl["cost_source"], "zettle")
+
 
 if __name__ == "__main__":
     unittest.main()

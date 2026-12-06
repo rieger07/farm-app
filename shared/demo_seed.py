@@ -162,26 +162,26 @@ def seed_demo_database(
 
     # 4. Iron Ledger SKUs & Venues
     sku_specs = [
-        ("eggs_chicken", "Pasture-Raised Chicken Eggs", "Dozen", "MB-EGG-12", "Eggs", 700, 10.0, "unit", 24),
-        ("eggs_duck", "Pasture-Raised Duck Eggs", "Half Dozen", "MB-DUCK-6", "Eggs", 600, 8.0, "unit", 14),
-        ("chicken_whole", "Whole Pasture Chicken", "Per lb", "MB-CHK-LB", "Poultry", 550, 8.0, "lb_stock_unit", 18),
-        ("pork_chops", "Kunekune Pork Chops", "1 lb pack", "MB-PK-CHOP", "Pork", 1200, 6.0, "unit", 16),
-        ("pork_sausage", "Kunekune Breakfast Sausage", "1 lb chub", "MB-PK-SAUS", "Pork", 1050, 6.0, "unit", 15),
-        ("honey_jar", "Raw Wildflower Honey", "16 oz Jar", "MB-HNY-16", "Pantry", 1400, 8.0, "unit", 3),
-        ("alpaca_yarn", "Alpaca Fingering Yarn", "Fawn · 200 yd Skein", "MB-ALP-FAWN", "Fiber", 2800, 4.0, "unit", 12),
-        ("market_tote", "Canvas Market Tote", "Meadowbrook Logo", "MB-TOTE", "Merch", 1500, 5.0, "unit", 20),
+        ("eggs_chicken", "Pasture-Raised Chicken Eggs", "Dozen", "MB-EGG-12", "Eggs", 700, 320, 10.0, "unit", 24),
+        ("eggs_duck", "Pasture-Raised Duck Eggs", "Half Dozen", "MB-DUCK-6", "Eggs", 600, 275, 8.0, "unit", 14),
+        ("chicken_whole", "Whole Pasture Chicken", "Per lb", "MB-CHK-LB", "Poultry", 550, 310, 8.0, "lb_stock_unit", 18),
+        ("pork_chops", "Kunekune Pork Chops", "1 lb pack", "MB-PK-CHOP", "Pork", 1200, 640, 6.0, "unit", 16),
+        ("pork_sausage", "Kunekune Breakfast Sausage", "1 lb chub", "MB-PK-SAUS", "Pork", 1050, 520, 6.0, "unit", 15),
+        ("honey_jar", "Raw Wildflower Honey", "16 oz Jar", "MB-HNY-16", "Pantry", 1400, 580, 8.0, "unit", 3),
+        ("alpaca_yarn", "Alpaca Fingering Yarn", "Fawn · 200 yd Skein", "MB-ALP-FAWN", "Fiber", 2800, 1150, 4.0, "unit", 12),
+        ("market_tote", "Canvas Market Tote", "Meadowbrook Logo", "MB-TOTE", "Merch", 1500, 650, 5.0, "unit", 20),
     ]
     sku_map: dict[str, tuple[int, int, str, int]] = {}
-    for key, name, variant, code, cat, price_c, thresh, sell_mode, target_stock in sku_specs:
+    for key, name, variant, code, cat, price_c, cost_c, thresh, sell_mode, target_stock in sku_specs:
         sid = int(
             conn.execute(
                 """
                 INSERT INTO skus (
                     merchant_id, zettle_product_uuid, zettle_variant_uuid,
-                    name, variant_name, sku_code, category, price_cents,
+                    name, variant_name, sku_code, category, price_cents, zettle_cost_cents,
                     active, low_stock_threshold, show_in_quick_sale, sell_mode,
                     item_type, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, 'product', ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, 'product', ?)
                 """,
                 (
                     mid,
@@ -192,6 +192,7 @@ def seed_demo_database(
                     code,
                     cat,
                     price_c,
+                    cost_c,
                     thresh,
                     sell_mode,
                     now_utc,
