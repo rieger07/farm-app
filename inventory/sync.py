@@ -154,19 +154,26 @@ def sync_catalog(merchant_id: int, api: zettle.ZettleClient) -> int:
                     vname = ""
                 unit_name = str(p.get("unitName") or v.get("unitName") or "").strip().lower()
                 default_mode = "lb_stock_lb" if unit_name in ("lb", "lbs", "pound", "pounds") else "unit"
+                raw_cost = v.get("costPrice")
+                zettle_cost_cents = (
+                    max(0, int(raw_cost["amount"]))
+                    if isinstance(raw_cost, dict) and raw_cost.get("amount") not in (None, "")
+                    else None
+                )
                 conn.execute(
                     "INSERT INTO skus (merchant_id, zettle_product_uuid, zettle_variant_uuid,"
                     " name, variant_name, sku_code, category, price_cents, currency, active,"
-                    " sell_mode, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)"
+                    " sell_mode, zettle_cost_cents, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)"
                     " ON CONFLICT(merchant_id, zettle_product_uuid, zettle_variant_uuid)"
                     " DO UPDATE SET name = excluded.name, variant_name = excluded.variant_name,"
                     " sku_code = excluded.sku_code, category = excluded.category,"
                     " price_cents = excluded.price_cents, currency = excluded.currency,"
-                    " active = 1, updated_at = excluded.updated_at",
+                    " active = 1, zettle_cost_cents = excluded.zettle_cost_cents,"
+                    " updated_at = excluded.updated_at",
                     (
                         merchant_id, puid, vuid, p.get("name", "Unnamed"), vname,
                         v.get("sku") or "", category, int(price.get("amount") or 0),
-                        price.get("currencyId") or "USD", default_mode, now,
+                        price.get("currencyId") or "USD", default_mode, zettle_cost_cents, now,
                     ),
                 )
                 seen.add((puid, vuid))

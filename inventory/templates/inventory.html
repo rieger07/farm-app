@@ -14,6 +14,24 @@
   <div class="card"><small>Running low</small><div class="big">{{ low }}</div><small>Time to top up for market</small></div>
 </div>
 
+<div class="cards three">
+  <div class="card">
+    <small>Inventory value</small>
+    <div class="big" id="kpi-val">{{ valuation.value_cents|money }}</div>
+    <small id="kpi-val-sub">Retail across {{ valuation.valued_count }} in-stock {{ 'item' if valuation.valued_count == 1 else 'items' }}{% if valuation.excluded_lb_unit_count %} · Excludes {{ valuation.excluded_lb_unit_count }} sold-by-lb {{ 'item' if valuation.excluded_lb_unit_count == 1 else 'items' }}{% endif %}</small>
+  </div>
+  <div class="card">
+    <small>Inventory cost</small>
+    <div class="big" id="kpi-cost">{{ valuation.cost_cents|money }}</div>
+    <small id="kpi-cost-sub">{% if valuation.missing_cost_count %}<span class="text-amber">{{ valuation.missing_cost_count }} {{ 'SKU' if valuation.missing_cost_count == 1 else 'SKUs' }} missing cost</span>{% elif valuation.valued_count %}All {{ valuation.valued_count }} in-stock {{ 'SKU' if valuation.valued_count == 1 else 'SKUs' }} costed{% else %}No valued stock on hand{% endif %}</small>
+  </div>
+  <div class="card">
+    <small>Est. net</small>
+    <div class="big {{ 'text-red' if valuation.net_cents < 0 else ('text-green' if valuation.net_cents > 0 else '') }}" id="kpi-net">{{ valuation.net_cents|money }}</div>
+    <small id="kpi-net-sub">{% if valuation.margin_pct is not none %}{{ ('%.1f'|format(valuation.margin_pct)).rstrip('0').rstrip('.') }}% est. margin{% else %}Retail minus cost{% endif %}{% if valuation.missing_cost_count %} · missing costs counted as $0{% endif %}</small>
+  </div>
+</div>
+
 <div class="card table-card">
   <div class="filters">
     <input id="q" type="search" placeholder="Search by name or SKU...">
@@ -37,10 +55,10 @@
     <tbody id="rows-table">
     {% for r in rows %}
       {% set desktop_meta = [r.sku_code, r.variant_name]|select|join(' · ') %}
-      <tr data-item data-text="{{ (r.name ~ ' ' ~ r.variant_name ~ ' ' ~ r.sku_code)|lower }}" data-cat="{{ r.category }}" data-st="{{ r.status }}">
+      <tr data-item data-text="{{ (r.name ~ ' ' ~ r.variant_name ~ ' ' ~ r.sku_code)|lower }}" data-cat="{{ r.category }}" data-st="{{ r.status }}" data-val-cents="{{ r.stock_value_cents }}" data-cost-cents="{{ r.stock_cost_cents }}" data-in-stock="{{ 1 if r.on_hand > 0 else 0 }}" data-valued="{{ 1 if r.is_valued else 0 }}" data-has-cost="{{ 1 if r.cost_cents is not none else 0 }}">
         <td class="c-prod"><b>{{ r.name }}</b>{% if desktop_meta %}<small>{{ desktop_meta }}</small>{% endif %}{% if not r.show_in_quick_sale %}<small class="muted">Hidden from Quick Sale</small>{% endif %}</td>
         <td class="c-cat">{{ r.category }}</td>
-        <td class="c-price"><b>{{ r.price_cents|money }}</b>{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small class="inline">/lb</small>{% endif %}</td>
+        <td class="c-price"><b>{{ r.price_cents|money }}</b>{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small class="inline">/lb</small>{% endif %}{% if r.cost_cents is not none %}<small class="muted">Cost {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>{% endif %}</td>
         <td class="c-onhand"><b>{{ r.on_hand }}</b> <small class="inline">{{ r.stock_unit }}</small></td>
         <td class="c-status">
           {% if r.status == 'in_stock' %}<span class="pill green">In stock</span>
@@ -50,7 +68,7 @@
         </td>
         <td class="c-act" style="text-align:right">
           <button type="button" class="btn sm"
-            onclick='openStockModal({{ r.id }}, {{ (r.name ~ (" · " ~ r.variant_name if r.variant_name else ""))|tojson }}, {{ r.on_hand }}, {{ r.low_stock_threshold }}, {{ 1 if r.show_in_quick_sale else 0 }}, {{ r.sell_mode|tojson }})'>
+            onclick='openStockModal({{ r.id }}, {{ (r.name ~ (" · " ~ r.variant_name if r.variant_name else ""))|tojson }}, {{ r.on_hand }}, {{ r.low_stock_threshold }}, {{ 1 if r.show_in_quick_sale else 0 }}, {{ r.sell_mode|tojson }}, {{ r.cost_override_cents|tojson }}, {{ r.zettle_cost_cents|tojson }})'>
             Update
           </button>
         </td>
@@ -87,9 +105,10 @@
           <div class="inv-stat">
             <small class="muted">Price</small>
             <span class="inv-price-val">{{ r.price_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small class="inline">/lb</small>{% endif %}</span>
+            {% if r.cost_cents is not none %}<small class="muted">Cost {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>{% endif %}
           </div>
           <button type="button" class="btn inv-adjust-btn"
-            onclick='openStockModal({{ r.id }}, {{ (r.name ~ (" · " ~ r.variant_name if r.variant_name else ""))|tojson }}, {{ r.on_hand }}, {{ r.low_stock_threshold }}, {{ 1 if r.show_in_quick_sale else 0 }}, {{ r.sell_mode|tojson }})'>
+            onclick='openStockModal({{ r.id }}, {{ (r.name ~ (" · " ~ r.variant_name if r.variant_name else ""))|tojson }}, {{ r.on_hand }}, {{ r.low_stock_threshold }}, {{ 1 if r.show_in_quick_sale else 0 }}, {{ r.sell_mode|tojson }}, {{ r.cost_override_cents|tojson }}, {{ r.zettle_cost_cents|tojson }})'>
             Update
           </button>
         </div>
@@ -124,7 +143,7 @@
       </select>
     </label>
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span id="sm-qlabel">Units to add</span>
-      <input type="number" name="quantity" id="sm-qty" required style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
+      <input type="number" name="quantity" id="sm-qty" style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
     </label>
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span>Low-stock alert threshold (<span id="sm-tunit">units</span>)</span>
       <input type="number" name="low_stock_threshold" id="sm-thresh" min="0" step="1" required style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
@@ -135,6 +154,11 @@
         <option value="lb_stock_unit">Sold by lb · stock by unit (e.g. whole chicken)</option>
         <option value="lb_stock_lb">Sold by lb · stock by lb (e.g. bulk meat/produce)</option>
       </select>
+    </label>
+    <input type="hidden" name="cost_present" value="1">
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span><span id="sm-clabel">Unit cost ($)</span> <small class="inline muted">(optional)</small></span>
+      <input type="number" name="cost_dollars" id="sm-cost" min="0" step="0.01" placeholder="e.g. 4.50" style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
+      <small id="sm-cost-hint" class="muted"></small>
     </label>
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Note (optional)
       <input type="text" name="note" placeholder="e.g. Initial count, Jarred batch #4, Broken jar" style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
@@ -157,13 +181,59 @@
 
 <script>
 const q=document.getElementById('q'),cat=document.getElementById('cat'),st=document.getElementById('st'),attnBtn=document.getElementById('attn-btn');
+function fmtMoney(cents) {
+  const rounded = Math.round(Number(cents) || 0);
+  const neg = rounded < 0;
+  const abs = Math.abs(rounded);
+  const formatted = (abs / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return (neg ? '-$' : '$') + formatted;
+}
 function matchesStatus(itemSt, filterVal) {
   if (!filterVal) return true;
   if (filterVal === 'attention') return itemSt !== 'in_stock';
   return itemSt === filterVal;
 }
+function updateValuationKpis(valCents, costCents, valuedCount, missingCostCount, excludedLbUnitCount, isFiltered) {
+  const netCents = valCents - costCents;
+  const prefix = isFiltered ? 'Filtered · ' : '';
+  document.getElementById('kpi-val').textContent = fmtMoney(valCents);
+  let valSub = prefix + 'Retail across ' + valuedCount + ' in-stock ' + (valuedCount === 1 ? 'item' : 'items');
+  if (excludedLbUnitCount > 0) {
+    valSub += ' · Excludes ' + excludedLbUnitCount + ' sold-by-lb ' + (excludedLbUnitCount === 1 ? 'item' : 'items');
+  }
+  document.getElementById('kpi-val-sub').textContent = valSub;
+
+  document.getElementById('kpi-cost').textContent = fmtMoney(costCents);
+  const costSub = document.getElementById('kpi-cost-sub');
+  costSub.textContent = '';
+  if (missingCostCount > 0) {
+    const warn = document.createElement('span');
+    warn.className = 'text-amber';
+    warn.textContent = missingCostCount + ' ' + (missingCostCount === 1 ? 'SKU' : 'SKUs') + ' missing cost';
+    costSub.append(warn);
+  } else if (valuedCount > 0) {
+    costSub.textContent = 'All ' + valuedCount + ' in-stock ' + (valuedCount === 1 ? 'SKU' : 'SKUs') + ' costed';
+  } else {
+    costSub.textContent = 'No valued stock on hand';
+  }
+
+  const kpiNet = document.getElementById('kpi-net');
+  kpiNet.textContent = fmtMoney(netCents);
+  kpiNet.classList.toggle('text-red', netCents < 0);
+  kpiNet.classList.toggle('text-green', netCents > 0);
+  let netSub = 'Retail minus cost';
+  if (valCents > 0) {
+    const marginStr = ((Math.round((netCents / valCents) * 1000) / 10) || 0).toFixed(1).replace(/\.0$/, '');
+    netSub = marginStr + '% est. margin';
+  }
+  if (missingCostCount > 0) {
+    netSub += ' · missing costs counted as $0';
+  }
+  document.getElementById('kpi-net-sub').textContent = netSub;
+}
 function filt(){
   let n=0;
+  let valCents=0, costCents=0, valuedCount=0, missingCostCount=0, excludedLbUnitCount=0;
   const qval = q.value.toLowerCase();
   const cval = cat.value;
   const sval = st.value;
@@ -171,7 +241,21 @@ function filt(){
   document.querySelectorAll('#rows-table tr[data-item]').forEach(el => {
     const ok = el.dataset.text.includes(qval) && (!cval || el.dataset.cat === cval) && matchesStatus(el.dataset.st, sval);
     el.hidden = !ok;
-    if (ok) n++;
+    if (ok) {
+      n++;
+      if (el.dataset.inStock === '1') {
+        if (el.dataset.valued === '1') {
+          valuedCount++;
+          valCents += Number(el.dataset.valCents) || 0;
+          costCents += Number(el.dataset.costCents) || 0;
+          if (el.dataset.hasCost !== '1') {
+            missingCostCount++;
+          }
+        } else {
+          excludedLbUnitCount++;
+        }
+      }
+    }
   });
   document.querySelectorAll('#rows-cards .inv-card[data-item]').forEach(el => {
     const ok = el.dataset.text.includes(qval) && (!cval || el.dataset.cat === cval) && matchesStatus(el.dataset.st, sval);
@@ -179,6 +263,7 @@ function filt(){
   });
   document.getElementById('shown').textContent=n;
   document.getElementById('count').textContent=n+' products';
+  updateValuationKpis(valCents, costCents, valuedCount, missingCostCount, excludedLbUnitCount, Boolean(qval || cval || sval));
 }
 function toggleAttention() {
   st.value = st.value === 'attention' ? '' : 'attention';
@@ -188,25 +273,44 @@ function toggleAttention() {
 
 const defaultStockMode = {{ default_stock_mode|tojson }};
 let currentOnHand = 0;
-function openStockModal(skuId, title, onHand, threshold, showQs, sellMode) {
+function openStockModal(skuId, title, onHand, threshold, showQs, sellMode, costOverrideCents, zettleCostCents) {
   currentOnHand = onHand;
   document.getElementById('sm-sku').value = skuId;
   document.getElementById('sm-title').textContent = title;
   document.getElementById('sm-mode').value = defaultStockMode;
-  document.getElementById('sm-qty').value = defaultStockMode === 'set' ? onHand : '';
   document.getElementById('sm-thresh').value = threshold;
   document.getElementById('sm-qs').checked = Boolean(showQs);
   document.getElementById('sm-sellmode').value = sellMode || 'unit';
+
+  const costIn = document.getElementById('sm-cost');
+  const costHint = document.getElementById('sm-cost-hint');
+  const hasOverride = costOverrideCents !== null && costOverrideCents !== undefined;
+  const hasZettle = zettleCostCents !== null && zettleCostCents !== undefined;
+  costIn.value = hasOverride ? (costOverrideCents / 100).toFixed(2) : '';
+  if (hasZettle) {
+    const zText = fmtMoney(zettleCostCents);
+    costIn.placeholder = (zettleCostCents / 100).toFixed(2) + ' (from Zettle)';
+    costHint.textContent = hasOverride
+      ? 'Manual override (Zettle: ' + zText + '). Clear field to revert to Zettle.'
+      : 'Synced from Zettle (' + zText + '). Leave blank to keep syncing, or enter a value to override.';
+  } else {
+    costIn.placeholder = 'e.g. 4.50';
+    costHint.textContent = hasOverride
+      ? 'Manual cost. Clear field to unset.'
+      : 'Not set in Zettle. Enter a cost to include in Inventory Cost & Est. Net.';
+  }
+
   syncSellMode();
-  syncModeLabel();
   loadStockHistory(skuId);
   document.getElementById('stockm').showModal();
 }
 function syncSellMode() {
-  const isLbStock = document.getElementById('sm-sellmode').value === 'lb_stock_lb';
+  const sellMode = document.getElementById('sm-sellmode').value;
+  const isLbStock = sellMode === 'lb_stock_lb';
   const unit = isLbStock ? 'lb' : 'units';
   document.getElementById('sm-current').textContent = 'Currently on hand: ' + currentOnHand + ' ' + unit;
   document.getElementById('sm-tunit').textContent = unit;
+  document.getElementById('sm-clabel').textContent = (sellMode === 'lb_stock_lb' || sellMode === 'lb_stock_unit') ? 'Cost per lb ($)' : 'Unit cost ($)';
   document.getElementById('sm-qty').step = isLbStock ? 'any' : '1';
   document.getElementById('sm-thresh').step = isLbStock ? 'any' : '1';
   syncModeLabel();
@@ -266,12 +370,15 @@ function syncModeLabel() {
   const unit = document.getElementById('sm-sellmode').value === 'lb_stock_lb' ? 'lb' : 'units';
   if (mode === 'set') {
     lbl.textContent = 'New exact on-hand count (' + unit + ')';
+    qty.placeholder = '';
     qty.value = currentOnHand;
   } else if (mode === 'restock') {
     lbl.textContent = (unit === 'lb' ? 'Pounds' : 'Units') + ' to add';
+    qty.placeholder = 'Leave blank to keep current stock';
     qty.value = '';
   } else {
     lbl.textContent = 'Change in ' + unit + ' (e.g. -2 for spoilage)';
+    qty.placeholder = 'Leave blank to keep current stock';
     qty.value = '';
   }
 }

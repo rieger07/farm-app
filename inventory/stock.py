@@ -143,8 +143,28 @@ def set_item_type(merchant_id: int, sku_id: int, item_type: str) -> None:
         conn.close()
 
 
+def set_cost_override(
+    merchant_id: int, sku_id: int, cost_cents: int | None
+) -> None:
+    if cost_cents is not None and int(cost_cents) < 0:
+        raise ValueError("Unit cost must be $0.00 or more.")
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE skus SET cost_override_cents = ? WHERE id = ? AND merchant_id = ?",
+            (
+                None if cost_cents is None else int(cost_cents),
+                int(sku_id),
+                int(merchant_id),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def list_stock(merchant_id: int, include_fees: bool = False) -> list[dict]:
-    """Active SKUs with derived on-hand quantity and status."""
+    """Active SKUs with derived on-hand quantity, status, and cost/value breakdown."""
     fee_filter = "" if include_fees else " AND COALESCE(s.item_type, 'product') != 'fee'"
     conn = get_connection()
     try:
@@ -166,8 +186,64 @@ def list_stock(merchant_id: int, include_fees: bool = False) -> list[dict]:
         d["item_type"] = d.get("item_type") or "product"
         d["stock_unit"] = "lb" if d["sell_mode"] == "lb_stock_lb" else "units"
         d["status"] = stock_status(d["on_hand"], d["low_stock_threshold"])
+        d["zettle_cost_cents"] = (
+            int(d["zettle_cost_cents"])
+            if d.get("zettle_cost_cents") is not None
+            else None
+        )
+        d["cost_override_cents"] = (
+            int(d["cost_override_cents"])
+            if d.get("cost_override_cents") is not None
+            else None
+        )
+        d["cost_cents"] = (
+            d["cost_override_cents"]
+            if d["cost_override_cents"] is not None
+            else d["zettle_cost_cents"]
+        )
+        d["cost_source"] = (
+            "manual"
+            if d["cost_override_cents"] is not None
+            else ("zettle" if d["zettle_cost_cents"] is not None else "")
+        )
+        qty_pos = max(float(d["on_hand"]), 0.0)
+        is_valued = d["sell_mode"] != "lb_stock_unit"
+        d["is_valued"] = is_valued
+        d["stock_value_cents"] = (
+            round(qty_pos * int(d.get("price_cents") or 0)) if is_valued else 0
+        )
+        d["stock_cost_cents"] = (
+            round(qty_pos * int(d["cost_cents"]))
+            if (is_valued and d["cost_cents"] is not None)
+            else 0
+        )
         out.append(d)
     return out
+
+
+def summarize_stock_valuation(rows: list[dict]) -> dict:
+    """Aggregate retail value, cost, and estimated net across in-stock valued SKUs."""
+    in_stock_rows = [r for r in rows if float(r["on_hand"]) > 0]
+    valued_rows = [r for r in in_stock_rows if r["is_valued"]]
+    value_cents = sum(int(r["stock_value_cents"]) for r in valued_rows)
+    cost_cents = sum(int(r["stock_cost_cents"]) for r in valued_rows)
+    net_cents = value_cents - cost_cents
+    margin_pct = (
+        round((net_cents / value_cents) * 100.0, 1) if value_cents > 0 else None
+    )
+    return {
+        "value_cents": value_cents,
+        "cost_cents": cost_cents,
+        "net_cents": net_cents,
+        "margin_pct": margin_pct,
+        "valued_count": len(valued_rows),
+        "missing_cost_count": sum(
+            1 for r in valued_rows if r["cost_cents"] is None
+        ),
+        "excluded_lb_unit_count": sum(
+            1 for r in in_stock_rows if not r["is_valued"]
+        ),
+    }
 
 
 def list_sku_history(merchant_id: int, sku_id: int, limit: int = 8) -> list[dict]:
