@@ -84,6 +84,11 @@ class CogsTest(unittest.TestCase):
         costs_page = zach.get("/costs")
         self.assertEqual(costs_page.status_code, 200)
         self.assertIn("Product Costs &amp; Supplies", costs_page.text)
+        self.assertIn('<span>Unit cost ($ per <span id="sup-unit-span">each</span>)</span>', costs_page.text)
+        self.assertIn('<span>Starting count (<span id="sup-init-unit">each</span>)</span>', costs_page.text)
+        self.assertIn('<span>Low-stock alert at (<span id="sup-thresh-unit">each</span>)</span>', costs_page.text)
+        self.assertIn('<span>Quantity (<span id="sup-adj-unit">each</span>)</span>', costs_page.text)
+        self.assertIn('class="modal-section hist-box"', costs_page.text)
 
         # Manager also gets access when COGS is enabled
         mgr_user = create_user("casey", "honey1234", "Casey")
