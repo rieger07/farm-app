@@ -110,6 +110,8 @@ details.sale[open]{background:var(--surface-soft)}
 .hist-box{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .hist-box .hist-list{display:flex;flex-direction:column;gap:6px;max-height:170px;overflow-y:auto}
 .hist-box .hist-row{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:13px;padding:4px 0;border-bottom:1px solid var(--line)}
+.hist-box .hist-row>div:first-child{min-width:0}
+.hist-box .hist-row>div:last-child{flex-shrink:0}
 .hist-box .hist-row:last-child{border-bottom:0}
 .hist-box .hist-row b.pos{color:var(--green)}
 .hist-box .hist-row b.neg{color:var(--redink)}
@@ -165,6 +167,7 @@ details.collapse-card[open]>summary .chev{transform:rotate(180deg)}
 /* Product Costs & Supplies (COGS) */
 .cogs-lines{display:flex;flex-direction:column;gap:8px}
 .cogs-line-row{display:grid;grid-template-columns:minmax(150px,1.5fr) 84px 92px 68px 28px;gap:8px;align-items:center}
+.cogs-line-row>*{min-width:0}
 .cogs-line-row .rcp-line-cost{text-align:right;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--muted)}
 .cogs-inline-box{background:var(--surface-soft);border:1px solid var(--line);border-radius:10px;padding:12px}
 .cogs-preview-box{background:var(--sage);border:1px solid #b8ccb9;border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:10px}
@@ -191,5 +194,7 @@ details.collapse-card[open]>summary .chev{transform:rotate(180deg)}
   .edit-item-row>b{grid-column:1/-1}
   .cogs-line-row{grid-template-columns:1fr 1fr}
   .cogs-line-row .rcp-sup{grid-column:1/-1}
+  .cogs-line-row .rcp-line-cost{text-align:left}
+  .cogs-line-row .line-rm{justify-self:end}
   .cogs-preview-grid{grid-template-columns:1fr}
 }

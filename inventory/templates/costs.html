@@ -413,14 +413,14 @@
       <label>Default supplier
         <input type="text" name="supplier" id="sup-supplier" placeholder="e.g. Fillmore Container">
       </label>
-      <label>Recipe / stock base unit
+      <label id="sup-base-unit-wrap">Recipe / stock base unit
         <select name="base_unit" id="sup-base-unit" onchange="syncSupUnitUI()">
           {% for code, lbl, fam in unit_options %}
           <option value="{{ code }}">{{ lbl }} ({{ fam }})</option>
           {% endfor %}
         </select>
       </label>
-      <label id="sup-direct-cost-wrap">Unit cost ($ per <span id="sup-unit-span">each</span>)
+      <label id="sup-direct-cost-wrap"><span>Unit cost ($ per <span id="sup-unit-span">each</span>)</span>
         <input type="number" step="0.001" min="0" name="unit_cost" id="sup-unit-cost" placeholder="0.00">
       </label>
     </div>
@@ -448,10 +448,10 @@
         <input type="checkbox" name="track_stock" id="sup-track" value="1" onchange="syncSupTrackUI()">
         Track on-hand count &amp; auto-deduct when restocking products
       </label>
-      <label id="sup-init-qty-wrap" hidden>Starting count (<span id="sup-init-unit">each</span>)
+      <label id="sup-init-qty-wrap" hidden><span>Starting count (<span id="sup-init-unit">each</span>)</span>
         <input type="number" step="any" name="initial_qty" id="sup-init-qty" placeholder="0">
       </label>
-      <label id="sup-thresh-wrap" hidden>Low-stock alert at (<span id="sup-thresh-unit">each</span>)
+      <label id="sup-thresh-wrap" hidden><span>Low-stock alert at (<span id="sup-thresh-unit">each</span>)</span>
         <input type="number" step="any" min="0" name="low_stock_threshold" id="sup-thresh" value="0">
       </label>
       <label class="full">Notes (optional)
@@ -476,7 +476,7 @@
             <option value="adjust">Relative adjustment (+ or −)</option>
           </select>
         </label>
-        <label>Quantity (<span id="sup-adj-unit">each</span>)
+        <label><span>Quantity (<span id="sup-adj-unit">each</span>)</span>
           <input type="number" step="any" name="quantity" required>
         </label>
         <label class="full">Note (optional)
@@ -488,7 +488,7 @@
       </form>
     </div>
 
-    <div class="modal-section">
+    <div class="modal-section hist-box">
       <small class="muted" style="font-weight:600;letter-spacing:.04em;text-transform:uppercase;margin-bottom:6px">Purchase &amp; price history</small>
       <div id="sup-hist-list" class="hist-list"><small class="muted">Loading...</small></div>
     </div>
@@ -887,8 +887,9 @@ function setSupEntryMode(mode) {
   document.getElementById('sup-entry-mode').value = mode;
   document.querySelectorAll('#sup-entry-toggle .seg-btn').forEach(b => b.classList.toggle('on', b.dataset.em === mode));
   document.getElementById('sup-direct-cost-wrap').hidden = mode !== 'direct';
+  document.getElementById('sup-base-unit-wrap').classList.toggle('full', mode !== 'direct');
   document.getElementById('sup-pack-box').hidden = mode !== 'pack';
-  document.getElementById('sup-init-qty-wrap').hidden = !document.getElementById('sup-track').checked || mode !== 'direct' || !document.getElementById('sup-edit-extras').hidden;
+  syncSupTrackUI();
 }
 
 let lastSupBaseUnit = 'each';
@@ -928,8 +929,10 @@ function syncSupTrackUI() {
   const on = document.getElementById('sup-track').checked;
   const isNew = document.getElementById('sup-edit-extras').hidden;
   const em = document.getElementById('sup-entry-mode').value;
+  const showInit = on && isNew && em === 'direct';
   document.getElementById('sup-thresh-wrap').hidden = !on;
-  document.getElementById('sup-init-qty-wrap').hidden = !on || !isNew || em !== 'direct';
+  document.getElementById('sup-thresh-wrap').classList.toggle('full', on && !showInit);
+  document.getElementById('sup-init-qty-wrap').hidden = !showInit;
 }
 
 function previewCreatePack() {
@@ -1021,7 +1024,7 @@ async function loadConsumableHistory(cid) {
       row.className = 'hist-row';
       const left = document.createElement('div');
       const title = document.createElement('span');
-      const parts = [e.reason.replace('_', ' ')];
+      const parts = [e.reason.replace(/_/g, ' ')];
       if (e.reason === 'purchase' && e.total_cost_cents) parts.push(fmtMoneyCents(e.total_cost_cents) + ' (' + e.unit_cost_display + '/u)');
       else if (e.reason === 'price_update') parts.push(e.unit_cost_display + '/u');
       if (e.note) parts.push(e.note);

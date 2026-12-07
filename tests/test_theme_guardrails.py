@@ -26,6 +26,9 @@ class ThemeGuardrailsTest(unittest.TestCase):
             self.assertIn(".card.kpi .val", resp.text, label)
             self.assertIn(".resp-cards", resp.text, label)
             self.assertIn("minmax(0,3fr)", resp.text, label)
+            self.assertIn("dialog.card{margin:auto;min-width:0}", resp.text, label)
+            self.assertNotIn("dialog.card{margin-bottom:0", resp.text, label)
+            self.assertIn("label.inline-form{display:inline-flex;flex-direction:row;", resp.text, label)
 
     def test_both_base_templates_load_theme_before_app_style(self):
         for rel in ("homestead/templates/base.html", "inventory/templates/base.html"):
