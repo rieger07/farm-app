@@ -1,6 +1,5 @@
 """Bulk receipt uploads (multi-file queue + CSV) and historical batch onboarding routes."""
 
-from datetime import date
 import json
 from urllib.parse import quote_plus
 
@@ -40,6 +39,7 @@ from homestead.web import (
     current_user,
 )
 from shared.bridge import HOMESTEAD_PAYMENT_METHODS
+from shared.tz import local_today_iso
 
 router = APIRouter()
 
@@ -130,7 +130,7 @@ async def api_receipt_save(
     user: dict = Depends(current_user),
 ):
     _require_financials(user)
-    rdate = receipt_date.strip()[:10] or date.today().isoformat()
+    rdate = receipt_date.strip()[:10] or local_today_iso()
     clean_vendor = vendor.strip()
     try:
         raw_lines = json.loads(lines_json or "[]")

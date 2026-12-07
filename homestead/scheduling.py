@@ -20,6 +20,7 @@ from homestead.database import (
 )
 from homestead.db.expenses import list_batch_expenses
 from homestead.db.shares import effective_share_weight, list_batch_harvest_shares
+from shared.tz import local_today
 
 
 def get_batch_status_badge(schedule: dict) -> str:
@@ -893,13 +894,13 @@ def compute_batch_schedule(
         "cost_delta_vs_plan": cost_delta_vs_plan,
         "yield_delta_vs_plan": yield_delta_vs_plan,
         "actual_fcr": actual_fcr,
-        "is_planned": start_dt > date.today(),
+        "is_planned": start_dt > local_today(),
         "historic_incomplete": bool(batch.get("historic_incomplete")),
-        "days_until_start": max(0, (start_dt - date.today()).days),
+        "days_until_start": max(0, (start_dt - local_today()).days),
         "live_sold_head": live_sold_head,
         "live_sales_revenue": live_sales_revenue,
         "harvest_target_head": harvest_target_head,
-        "on_farm_head": 0 if start_dt > date.today() else max(0, harvest_target_head - harvested_head),
+        "on_farm_head": 0 if start_dt > local_today() else max(0, harvest_target_head - harvested_head),
         "sold_lbs": sold_lbs,
         "actual_sales_revenue": actual_sales_revenue,
         "freezer_lbs": freezer_lbs,
@@ -1127,7 +1128,7 @@ def compute_upcoming_milestones(
     chronological order if all milestones are historical.
     """
     if today is None:
-        today = date.today()
+        today = local_today()
 
     milestones: list[dict] = []
     for s in schedules:

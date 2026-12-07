@@ -20,6 +20,7 @@ from inventory.merchants import (
     add_member,
     get_cogs_enabled,
     get_default_stock_mode,
+    get_merchant_timezone,
     get_payment_handles,
     list_members,
     remove_member,
@@ -27,6 +28,7 @@ from inventory.merchants import (
     update_cogs_enabled,
     update_default_stock_mode,
     update_member_role,
+    update_merchant_timezone,
     update_payment_handles,
 )
 from inventory.stock import ITEM_TYPES, list_stock, set_item_type
@@ -38,6 +40,7 @@ from inventory.web import (
     require,
 )
 from shared.auth import create_user, get_user_by_username
+from shared.tz import timezone_groups_for_select, timezone_preview
 
 router = APIRouter()
 
@@ -58,6 +61,7 @@ def _redirect_uri(request: Request) -> str:
 @router.get("/settings")
 def settings_page(request: Request, msg: str = "", ctx: Ctx = Depends(require("settings"))):
     status = sync.connection_status(ctx.merchant_id)
+    workspace_tz = get_merchant_timezone(ctx.merchant_id)
     return render(
         request, "settings.html", ctx, "settings",
         status=status,
@@ -71,8 +75,27 @@ def settings_page(request: Request, msg: str = "", ctx: Ctx = Depends(require("s
         marketplaces=list_marketplaces(ctx.merchant_id),
         payment_handles=get_payment_handles(ctx.merchant_id),
         default_stock_mode=get_default_stock_mode(ctx.merchant_id),
+        workspace_tz=workspace_tz,
+        tz_groups=timezone_groups_for_select(workspace_tz),
+        tz_preview=timezone_preview(workspace_tz),
         redirect_uri=_redirect_uri(request),
         msg=msg,
+    )
+
+
+@router.post("/settings/timezone")
+def settings_timezone(
+    timezone: str = Form(...),
+    ctx: Ctx = Depends(require("settings")),
+):
+    try:
+        saved = update_merchant_timezone(ctx.merchant_id, timezone)
+        msg = f"Workspace timezone set to {saved}."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return RedirectResponse(
+        f"/settings?msg={quote_plus(msg)}#workspace-timezone",
+        status_code=303,
     )
 
 

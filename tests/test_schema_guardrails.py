@@ -207,6 +207,7 @@ class SchemaGuardrailsTest(unittest.TestCase):
             self.assertIn("venmo_handle", m_cols)
             self.assertIn("paypal_handle", m_cols)
             self.assertIn("cogs_enabled", m_cols)
+            self.assertIn("timezone", m_cols)
 
             md_cols = {r["name"] for r in c2.execute("PRAGMA table_info(market_days)").fetchall()}
             self.assertIn("status", md_cols)

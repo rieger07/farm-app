@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import timedelta
 import statistics
 
 from homestead.config import DEFAULT_BAG_WEIGHT, format_species_display
@@ -19,6 +19,7 @@ from homestead.insights._common import (
     slug_key,
     year_of,
 )
+from shared.tz import local_today
 
 
 def _classify_batch_feed(feed_type: str | None) -> str:
@@ -701,7 +702,7 @@ def compute_preset_calibrations(
     """Compare trailing actual bag prices against species-specific Starter/Grower & Layer/Scratch presets."""
     catalog = get_species_catalog(user_id=user_id)
     layer_cfg = get_layer_settings(user_id)
-    cutoff_90 = (date.today() - timedelta(days=90)).isoformat()
+    cutoff_90 = (local_today() - timedelta(days=90)).isoformat()
     safe_bw = max(1, int(bag_weight or DEFAULT_BAG_WEIGHT))
 
     targets: list[tuple[str, str, str, float]] = []  # (kind, species_key, label, preset_price)

@@ -27,7 +27,7 @@
   const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
   const d0 = INIT_DATE ? new Date(INIT_DATE + 'T12:00:00') : new Date();
   let viewY = d0.getFullYear(), viewM = d0.getMonth();
-  const todayIso = new Date().toLocaleDateString('en-CA');
+  const todayIso = {{ today_iso|tojson }} || new Date().toLocaleDateString('en-CA');
 
   function pad(n) { return String(n).padStart(2, '0'); }
   function money(c) { return '$' + (c / 100).toFixed(2); }

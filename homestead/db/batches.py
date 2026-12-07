@@ -1,6 +1,6 @@
 """Livestock batches, mortality losses, harvests, sales, feed logs, and milestones."""
 
-from datetime import date, datetime
+from datetime import datetime
 import secrets
 
 from homestead.config import LIFECYCLE_TYPES, infer_lifecycle_type
@@ -16,6 +16,7 @@ from homestead.db.shares import (
 )
 from homestead.db.herds import resolve_batch_lineage
 from shared.bridge import normalize_homestead_payment_method
+from shared.tz import local_today_iso
 
 
 def _opt_pos_int(val: object) -> int | None:
@@ -515,7 +516,7 @@ def _normalize_batch_payload(
         )
         grower_feed_lbs = round(max(0.0, feed_total - starter_feed_lbs), 2)
 
-    start_str = str(batch_data.get("start_date", date.today().isoformat()))
+    start_str = str(batch_data.get("start_date", local_today_iso()))
     end_str = str(batch_data.get("end_date", start_str))
     days_to_birth = min(
         3650,

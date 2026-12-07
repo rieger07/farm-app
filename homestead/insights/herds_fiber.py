@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
-
 from homestead.db.core import get_species_catalog
 from homestead.db.fiber import (
     fiber_grade_label,
@@ -17,6 +15,7 @@ from homestead.db.herds import (
     list_herds,
 )
 from homestead.insights._common import safe_iso_date, year_of
+from shared.tz import local_today
 
 
 def _grade_index(raw_grade: str | None) -> int | None:
@@ -259,7 +258,7 @@ def compute_herds_and_fiber_insights(
         if aid:
             shearings_by_animal.setdefault(int(aid), []).append(sh)
 
-    cur_yr = date.today().year
+    cur_yr = local_today().year
     alpaca_profiles: list[dict] = []
     for anm in animals:
         hid = int(anm["herd_id"])

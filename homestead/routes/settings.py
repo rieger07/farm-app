@@ -43,10 +43,12 @@ from homestead.db.workspaces import (
     HOMESTEAD_ROLES,
     add_homestead_merchant_member,
     create_homestead_merchant,
+    get_homestead_merchant_timezone,
     list_homestead_merchant_members,
     remove_homestead_merchant_member,
     rename_homestead_merchant,
     update_homestead_merchant_member_role,
+    update_homestead_merchant_timezone,
 )
 from homestead.gdrive import (
     GoogleDriveError,
@@ -67,6 +69,7 @@ from homestead.web import (
     current_user,
 )
 from shared.crypto import encrypt_token
+from shared.tz import timezone_groups_for_select, timezone_preview
 
 router = APIRouter()
 _GDRIVE_OAUTH_STATES: dict[str, tuple[int, float]] = {}
@@ -74,6 +77,7 @@ _GDRIVE_OAUTH_STATES: dict[str, tuple[int, float]] = {}
 
 @router.get("/settings")
 def settings_page(request: Request, msg: str = "", user: dict = Depends(current_user)):
+    workspace_tz = get_homestead_merchant_timezone(user["merchant_id"])
     return _render(
         request, "settings.html", user, "settings",
         species_catalog=get_species_catalog(user_id=user["id"]),
@@ -87,8 +91,29 @@ def settings_page(request: Request, msg: str = "", user: dict = Depends(current_
         gdrive_conn=get_google_drive_connection(user["id"]),
         ntfy_cfg=get_ntfy_config(user["id"]),
         pickup_cfg=get_farm_pickup_settings(user["id"]),
+        workspace_tz=workspace_tz,
+        tz_groups=timezone_groups_for_select(workspace_tz),
+        tz_preview=timezone_preview(workspace_tz),
         actor_id=user.get("actor_id", user["id"]),
         msg=msg,
+    )
+
+
+@router.post("/settings/timezone")
+def settings_timezone_save(
+    timezone: str = Form(...),
+    user: dict = Depends(current_user),
+):
+    if (user.get("role") or "owner") != "owner":
+        raise HTTPException(status_code=403, detail="Only farm owners can update farm settings.")
+    try:
+        saved = update_homestead_merchant_timezone(user["merchant_id"], timezone)
+        msg = f"Workspace timezone set to {saved}."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return RedirectResponse(
+        "/settings?msg=" + quote_plus(msg) + "#workspace-timezone",
+        status_code=303,
     )
 
 

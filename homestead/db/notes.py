@@ -7,6 +7,7 @@ import re
 from urllib.parse import urlparse
 
 from homestead.db.core import get_db_connection
+from shared.tz import format_local_ts
 
 NOTE_CATEGORIES: tuple[tuple[str, str, str], ...] = (
     ("sop", "SOP / Reference", "blue"),
@@ -277,18 +278,15 @@ def reset_checklist_in_body(body: str) -> tuple[str, int]:
     return "\n".join(out_lines) + trailing_nl, reset_count
 
 
-def _fmt_ts(iso_str: str | None) -> str:
-    clean = str(iso_str or "").strip()
-    if len(clean) >= 16:
-        return f"{clean[:10]} {clean[11:16]}"
-    return clean
+def _fmt_ts(iso_str: str | None, tz=None) -> str:
+    return format_local_ts(iso_str, tz=tz)
 
 
 def _now_utc_iso() -> str:
     return datetime.utcnow().isoformat(timespec="seconds")
 
 
-def _format_comment_row(cr) -> dict:
+def _format_comment_row(cr, tz=None) -> dict:
     cd = dict(cr)
     return {
         "id": int(cd["id"]),
@@ -299,11 +297,11 @@ def _format_comment_row(cr) -> dict:
         ).strip(),
         "body": str(cd.get("body") or ""),
         "created_at": str(cd.get("created_at") or ""),
-        "created_at_short": _fmt_ts(cd.get("created_at")),
+        "created_at_short": _fmt_ts(cd.get("created_at"), tz=tz),
     }
 
 
-def _enrich_note_row(row_dict: dict, comments: list[dict]) -> dict:
+def _enrich_note_row(row_dict: dict, comments: list[dict], tz=None) -> dict:
     meta = note_category_meta(row_dict.get("category"))
     blocks, done, total = parse_note_body(row_dict.get("body"))
     created_at = str(row_dict.get("created_at") or "")
@@ -335,8 +333,8 @@ def _enrich_note_row(row_dict: dict, comments: list[dict]) -> dict:
         "attachment_url": att_url,
         "author_name": author_name,
         "updated_by_name": updated_by_name,
-        "created_at_short": _fmt_ts(created_at),
-        "updated_at_short": _fmt_ts(updated_at),
+        "created_at_short": _fmt_ts(created_at, tz=tz),
+        "updated_at_short": _fmt_ts(updated_at, tz=tz),
         "was_edited": bool(updated_at and created_at and updated_at != created_at),
         "blocks": blocks,
         "check_done": done,
@@ -354,6 +352,7 @@ def list_farm_notes(
     include_archived: bool = False,
     pinned_only: bool = False,
     include_comments: bool = True,
+    tz=None,
 ) -> list[dict]:
     uid = int(user_id)
     clauses = ["n.user_id = ?"]
@@ -406,7 +405,7 @@ def list_farm_notes(
                 (uid, *note_ids),
             ).fetchall()
             for cr in c_rows:
-                item = _format_comment_row(cr)
+                item = _format_comment_row(cr, tz=tz)
                 comments_by_note.setdefault(item["note_id"], []).append(item)
 
     clean_q = str(query or "").strip().lower()
@@ -415,7 +414,7 @@ def list_farm_notes(
         d = dict(r)
         nid = int(d["id"])
         note_comments = comments_by_note.get(nid, [])
-        enriched = _enrich_note_row(d, note_comments)
+        enriched = _enrich_note_row(d, note_comments, tz=tz)
         if clean_q:
             haystack = " ".join(
                 [
@@ -456,7 +455,7 @@ def count_farm_notes_by_category(user_id: int, *, include_archived: bool = False
     return counts
 
 
-def get_farm_note(user_id: int, note_id: int) -> dict | None:
+def get_farm_note(user_id: int, note_id: int, *, tz=None) -> dict | None:
     uid = int(user_id)
     nid = int(note_id)
     with get_db_connection() as conn:
@@ -490,8 +489,8 @@ def get_farm_note(user_id: int, note_id: int) -> dict | None:
             """,
             (nid, uid),
         ).fetchall()
-    comments = [_format_comment_row(cr) for cr in c_rows]
-    return _enrich_note_row(dict(row), comments)
+    comments = [_format_comment_row(cr, tz=tz) for cr in c_rows]
+    return _enrich_note_row(dict(row), comments, tz=tz)
 
 
 def save_farm_note(
@@ -655,6 +654,7 @@ def toggle_farm_note_checklist(
     item_index: int,
     *,
     actor_id: int | None = None,
+    tz=None,
 ) -> dict:
     uid = int(user_id)
     nid = int(note_id)
@@ -693,7 +693,7 @@ def toggle_farm_note_checklist(
         "checked": new_checked,
         "done": done,
         "total": total,
-        "updated_at_short": _fmt_ts(now_iso),
+        "updated_at_short": _fmt_ts(now_iso, tz=tz),
         "updated_by_name": actor_name,
     }
 

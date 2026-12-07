@@ -1,7 +1,6 @@
 """Feed planner, unified financials, Schedule F tax books, and JSON backup download."""
 
 import csv
-from datetime import date
 import io
 import json
 import secrets
@@ -80,6 +79,7 @@ from homestead.web import (
     _schedules_for_user,
     current_user,
 )
+from shared.tz import local_today, local_today_iso
 
 router = APIRouter()
 
@@ -198,7 +198,7 @@ def feed_page(request: Request, msg: str = "", user: dict = Depends(current_user
         schedules, barrel_capacity=barrel_cap
     )
     purchase_events, _ = compute_purchasing_schedule(schedules, bag_weight=bag_wt)
-    today_iso = date.today().isoformat()
+    today_iso = local_today_iso()
     next_feed = next(
         (e for e in purchase_events if e["Feed Bags"] > 0 and e["Date"] >= today_iso),
         next((e for e in purchase_events if e["Feed Bags"] > 0), None),
@@ -287,7 +287,7 @@ def financials_page(
         selected_year = int(yr_raw)
         selected_year_str = yr_raw
     else:
-        cur_yr = date.today().year
+        cur_yr = local_today().year
         entry_years = [
             int(e["date"][:4])
             for e in all_books["entries"]
@@ -478,7 +478,7 @@ async def expense_receipt_submit(
     user: dict = Depends(current_user),
 ):
     _require_financials(user)
-    rdate = receipt_date.strip()[:10] or date.today().isoformat()
+    rdate = receipt_date.strip()[:10] or local_today_iso()
     yr = rdate[:4] if len(rdate) >= 4 and rdate[:4].isdigit() else ""
     try:
         raw_lines = json.loads(lines_json or "[]")
@@ -587,7 +587,7 @@ async def expense_add_submit(
     user: dict = Depends(current_user),
 ):
     _require_financials(user)
-    edate = expense_date.strip() or date.today().isoformat()
+    edate = expense_date.strip() or local_today_iso()
     bid = int(batch_id) if batch_id.strip().isdigit() else None
     if bid is not None:
         _get_owned_batch(bid, user)
@@ -667,7 +667,7 @@ async def expense_attach_receipt_submit(
     user: dict = Depends(current_user),
 ):
     _require_financials(user)
-    edate = entry_date.strip()[:10] or date.today().isoformat()
+    edate = entry_date.strip()[:10] or local_today_iso()
     r_url, drive_id, warn = await _resolve_receipt_attachment(
         user["id"], receipt_file, receipt_url, edate, label or "Receipt"
     )

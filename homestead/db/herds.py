@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from homestead.db.core import get_db_connection
 from homestead.db.fiber import (
@@ -15,6 +15,7 @@ from homestead.db.fiber import (
     parse_fleece_factors,
 )
 from shared.bridge import delete_ledger_entry
+from shared.tz import local_today, local_today_iso
 
 HERD_TYPES = ("breeding", "fiber", "other")
 HERD_SPECIES = ("pig", "alpaca", "goat", "sheep", "cattle", "other")
@@ -79,7 +80,7 @@ def herd_species_label(species: str) -> str:
 def list_herds(user_id: int, include_inactive: bool = False) -> list[dict]:
     """List perennial herds enriched with active roster counts and YTD / 12-mo feed KPIs."""
     uid = int(user_id)
-    today = date.today()
+    today = local_today()
     ytd_prefix = f"{today.year}-"
     cutoff_12m = (today - timedelta(days=365)).isoformat()
 
@@ -653,7 +654,7 @@ def add_herd_feed_log(
     drive_file_id: str = "",
     receipt_group_id: str = "",
 ) -> int:
-    clean_date = (feed_date or date.today().isoformat()).strip()[:10]
+    clean_date = (feed_date or local_today_iso()).strip()[:10]
     fcat = normalize_herd_feed_category(feed_category)
     funit = normalize_herd_feed_unit(unit, fcat)
     now_iso = datetime.utcnow().isoformat(timespec="seconds")

@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from inventory.db import get_connection
 from inventory.stock import fmt_qty
 from shared.bridge import list_homestead_paid_transactions
+from shared.tz import local_today
 
 SEASONS: tuple[tuple[str, str, str, tuple[int, int, int]], ...] = (
     ("spring", "Spring", "Mar–May", (3, 4, 5)),
@@ -44,7 +45,7 @@ def season_for_month(month: int) -> str:
 
 def current_and_next_season(today: date | None = None) -> tuple[dict, dict]:
     """Return ``(current_season_meta, next_season_meta)`` for ``today``."""
-    ref = today or date.today()
+    ref = today or local_today()
     cur_key = season_for_month(ref.month)
     order = [s[0] for s in SEASONS]
     idx = order.index(cur_key)
@@ -97,7 +98,8 @@ def seasonal_product_performance(
     src = source if source in ("all", "pos", "homestead") else "all"
     grp_mode = group_by if group_by in ("item", "category") else "item"
     met = metric if metric in ("revenue", "units") else "revenue"
-    cur_season, nxt_season = current_and_next_season(today)
+    ref_today = today or (datetime.now(tz).date() if tz is not None else local_today())
+    cur_season, nxt_season = current_and_next_season(ref_today)
 
     conn = get_connection()
     try:

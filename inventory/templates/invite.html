@@ -22,6 +22,7 @@
           <label>Business name
             <input name="merchant_name" value="{{ invite.default_merchant_name }}" placeholder="Your business name" required autofocus>
           </label>
+          <input type="hidden" name="timezone" data-auto-tz="1">
         {% endif %}
         <label>Your display name
           <input name="display_name" placeholder="Alex" {{ 'autofocus' if invite.merchant_id }}>
@@ -37,4 +38,7 @@
     {% endif %}
   </div>
 </div>
+{% if invite and invite.valid and not invite.merchant_id %}
+<script src="{{ shared_asset('tz_detect.js') }}"></script>
+{% endif %}
 {% endblock %}

@@ -6,6 +6,8 @@ from datetime import date, datetime, timezone
 import sqlite3
 
 from shared.db.connection import get_connection
+from shared.merchants import resolve_merchant_tz
+from shared.tz import active_tz, local_date_to_utc_iso, utc_to_local
 
 
 HOMESTEAD_PAYMENT_METHODS = ("cash", "venmo", "paypal", "card", "check")
@@ -277,18 +279,27 @@ def get_sku_completed_sales_summary(
     *,
     year: int | None = None,
     since_date: str | None = None,
+    tz=None,
 ) -> tuple[float, float]:
     """Return (units_sold, revenue_dollars) across completed sales for a SKU."""
     owns_conn = conn is None
     c = conn if conn is not None else get_connection()
+    target_tz = active_tz(tz)
     clauses: list[str] = []
     params: list[object] = [int(sku_id)]
     if year is not None:
-        clauses.append(" AND substr(s.occurred_at, 1, 4) = ?")
-        params.append(f"{int(year):04d}")
+        yr_start = local_date_to_utc_iso(date(int(year), 1, 1), target_tz)
+        yr_end = local_date_to_utc_iso(date(int(year) + 1, 1, 1), target_tz)
+        clauses.append(" AND s.occurred_at >= ? AND s.occurred_at < ?")
+        params.extend([yr_start, yr_end])
     if since_date:
-        clauses.append(" AND substr(s.occurred_at, 1, 10) >= ?")
-        params.append(str(since_date)[:10])
+        try:
+            sd = date.fromisoformat(str(since_date)[:10])
+            clauses.append(" AND s.occurred_at >= ?")
+            params.append(local_date_to_utc_iso(sd, target_tz))
+        except ValueError:
+            clauses.append(" AND substr(s.occurred_at, 1, 10) >= ?")
+            params.append(str(since_date)[:10])
     extra_clause = "".join(clauses)
     try:
         row = c.execute(
@@ -379,83 +390,76 @@ def list_ledger_market_day_costs(
 
 
 def get_ledger_sales_summary_by_year(
-    merchant_id: int | None, tax_year: int | None = None
+    merchant_id: int | None, tax_year: int | None = None, tz=None
 ) -> dict:
     """Read-only completed Iron Ledger POS sales summary (and active years)."""
     if not merchant_id:
         return {"total_dollars": 0.0, "sale_count": 0, "years": []}
+    target_tz = resolve_merchant_tz(merchant_id, tz)
     with get_connection() as conn:
-        year_rows = conn.execute(
+        rows = conn.execute(
             """
-            SELECT DISTINCT substr(occurred_at, 1, 4) AS yr
+            SELECT occurred_at, total_cents
             FROM sales
             WHERE merchant_id = ? AND status = 'completed'
             """,
             (int(merchant_id),),
         ).fetchall()
-        years = sorted(
-            {
-                int(str(r["yr"]))
-                for r in year_rows
-                if r["yr"] and str(r["yr"]).isdigit() and len(str(r["yr"])) == 4
-            }
-        )
-        if tax_year is not None:
-            row = conn.execute(
-                """
-                SELECT COALESCE(SUM(total_cents), 0) AS total_cents, COUNT(*) AS cnt
-                FROM sales
-                WHERE merchant_id = ? AND status = 'completed'
-                  AND substr(occurred_at, 1, 4) = ?
-                """,
-                (int(merchant_id), str(int(tax_year))),
-            ).fetchone()
-        else:
-            row = conn.execute(
-                """
-                SELECT COALESCE(SUM(total_cents), 0) AS total_cents, COUNT(*) AS cnt
-                FROM sales
-                WHERE merchant_id = ? AND status = 'completed'
-                """,
-                (int(merchant_id),),
-            ).fetchone()
-        total_cents = float(row["total_cents"] or 0.0) if row else 0.0
-        cnt = int(row["cnt"] or 0) if row else 0
-        return {
-            "total_dollars": round(total_cents / 100.0, 2),
-            "sale_count": cnt,
-            "years": years,
-        }
+    years: set[int] = set()
+    total_cents = 0.0
+    cnt = 0
+    for r in rows:
+        occ = str(r["occurred_at"] or "").strip()
+        try:
+            local_yr: int | None = utc_to_local(occ, target_tz).year
+        except ValueError:
+            yr_str = occ[:4]
+            local_yr = int(yr_str) if yr_str.isdigit() and len(yr_str) == 4 else None
+        if local_yr is not None:
+            years.add(local_yr)
+        if tax_year is None or local_yr == int(tax_year):
+            total_cents += float(r["total_cents"] or 0.0)
+            cnt += 1
+    return {
+        "total_dollars": round(total_cents / 100.0, 2),
+        "sale_count": cnt,
+        "years": sorted(years),
+    }
 
 
 def get_ledger_monthly_sales(
-    merchant_id: int | None, year: int | None = None
+    merchant_id: int | None, year: int | None = None, tz=None
 ) -> dict[str, float]:
     """Read-only completed Iron Ledger POS sales totals grouped by YYYY-MM."""
     if not merchant_id:
         return {}
+    target_tz = resolve_merchant_tz(merchant_id, tz)
     params: list[object] = [int(merchant_id)]
     year_clause = ""
     if year is not None:
-        year_clause = " AND substr(occurred_at, 1, 4) = ?"
-        params.append(f"{int(year):04d}")
+        yr_start = local_date_to_utc_iso(date(int(year), 1, 1), target_tz)
+        yr_end = local_date_to_utc_iso(date(int(year) + 1, 1, 1), target_tz)
+        year_clause = " AND occurred_at >= ? AND occurred_at < ?"
+        params.extend([yr_start, yr_end])
     with get_connection() as conn:
         rows = conn.execute(
             f"""
-            SELECT substr(occurred_at, 1, 7) AS ym,
-                   COALESCE(SUM(total_cents), 0) AS total_cents
+            SELECT occurred_at, total_cents
             FROM sales
             WHERE merchant_id = ? AND status = 'completed'{year_clause}
-            GROUP BY substr(occurred_at, 1, 7)
             """,
             tuple(params),
         ).fetchall()
-    out: dict[str, float] = {}
+    totals_cents: dict[str, float] = {}
     for r in rows:
-        ym = str(r["ym"] or "").strip()
+        occ = str(r["occurred_at"] or "").strip()
+        try:
+            ym = utc_to_local(occ, target_tz).strftime("%Y-%m")
+        except ValueError:
+            ym = occ[:7]
         if len(ym) == 7 and ym[4] == "-":
-            out[ym] = round(float(r["total_cents"] or 0.0) / 100.0, 2)
-    return out
+            totals_cents[ym] = totals_cents.get(ym, 0.0) + float(r["total_cents"] or 0.0)
+    return {ym: round(cents / 100.0, 2) for ym, cents in totals_cents.items()}
 
 
 def list_homestead_paid_transactions(
@@ -467,6 +471,7 @@ def list_homestead_paid_transactions(
     """Read paid Homestead harvest & bulk sales live for Iron Ledger display (no DB duplication)."""
     if not merchant_id:
         return []
+    target_tz = resolve_merchant_tz(merchant_id, tz)
     with get_connection() as conn:
         owner_uid = _get_merchant_owner_user_id(conn, int(merchant_id))
         if owner_uid is None:
@@ -618,7 +623,7 @@ def list_homestead_paid_transactions(
     grouped_harvests: dict[tuple, dict] = {}
     for r in harvest_rows:
         local_date, sort_ts, occurred_at, time_label = _resolve_harvest_timestamp(
-            r["paid_at"], r["pickup_date"], r["harvest_date"], tz
+            r["paid_at"], r["pickup_date"], r["harvest_date"], target_tz
         )
         if date_from and local_date < date_from:
             continue
@@ -662,7 +667,7 @@ def list_homestead_paid_transactions(
     grouped_shares: dict[tuple, dict] = {}
     for r in share_rows:
         local_date, sort_ts, occurred_at, time_label = _resolve_harvest_timestamp(
-            r["paid_at"], r["pickup_date"], r["harvest_date"], tz
+            r["paid_at"], r["pickup_date"], r["harvest_date"], target_tz
         )
         if date_from and local_date < date_from:
             continue

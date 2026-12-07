@@ -9,6 +9,7 @@ import sqlite3
 import uuid
 
 from shared.auth import hash_password
+from shared.tz import local_today
 
 DEMO_USERNAME = "demo"
 DEMO_MANAGER_USERNAME = "demo_mgr"
@@ -32,7 +33,7 @@ def seed_demo_database(
     conn: sqlite3.Connection, *, today: date | None = None
 ) -> dict[str, object]:
     """Populate a freshly migrated SQLite connection with Meadowbrook Heritage Farm demo data."""
-    ref = today or date.today()
+    ref = today or local_today()
     now_utc = datetime.utcnow().isoformat(timespec="seconds")
     rng = random.Random(42)
 

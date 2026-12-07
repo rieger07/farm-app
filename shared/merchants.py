@@ -5,8 +5,16 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import secrets
 import sqlite3
+from zoneinfo import ZoneInfo
 
 from shared.db import get_connection
+from shared.tz import (
+    default_timezone_name,
+    has_request_tz,
+    normalize_timezone,
+    resolve_tz,
+    safe_timezone_name,
+)
 
 OWNER, MANAGER, STAFF = "owner", "manager", "staff"
 ROLES = (OWNER, MANAGER, STAFF)
@@ -65,17 +73,20 @@ def count_merchants() -> int:
         conn.close()
 
 
-def create_merchant(name: str, owner_user_id: int | None = None) -> int:
+def create_merchant(
+    name: str, owner_user_id: int | None = None, timezone: str | None = None
+) -> int:
     """Create a merchant workspace and optionally assign an owner member."""
     clean = str(name or "").strip()[:120]
     if not clean:
         raise ValueError("Merchant name cannot be empty.")
+    tz_clean = safe_timezone_name(timezone)
     conn = get_connection()
     try:
         now_iso = _now()
         cur = conn.execute(
-            "INSERT INTO merchants (name, created_at) VALUES (?, ?)",
-            (clean, now_iso),
+            "INSERT INTO merchants (name, timezone, created_at) VALUES (?, ?, ?)",
+            (clean, tz_clean, now_iso),
         )
         merchant_id = int(cur.lastrowid)
         if owner_user_id is not None:
@@ -211,6 +222,45 @@ def update_cogs_enabled(merchant_id: int, enabled: bool) -> bool:
         conn.close()
 
 
+def get_merchant_timezone(merchant_id: int) -> str:
+    """Return the validated IANA timezone configured for a merchant workspace."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT timezone FROM merchants WHERE id = ?",
+            (int(merchant_id),),
+        ).fetchone()
+        return safe_timezone_name(row["timezone"] if row else None)
+    finally:
+        conn.close()
+
+
+def update_merchant_timezone(merchant_id: int, tz_name: str) -> str:
+    """Validate and persist an IANA timezone for a merchant workspace."""
+    clean = normalize_timezone(tz_name)
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE merchants SET timezone = ? WHERE id = ?",
+            (clean, int(merchant_id)),
+        )
+        conn.commit()
+        return clean
+    finally:
+        conn.close()
+
+
+def resolve_merchant_tz(merchant_id: int | None, tz=None) -> ZoneInfo:
+    """Resolve an explicit tz, active request tz, or a workspace's stored timezone."""
+    if tz is not None:
+        return resolve_tz(tz)
+    if has_request_tz():
+        return resolve_tz()
+    if merchant_id:
+        return ZoneInfo(get_merchant_timezone(int(merchant_id)))
+    return resolve_tz()
+
+
 def list_user_merchants(user_id: int, is_admin: bool = False) -> list[dict]:
     """Return merchants available in the workspace switcher for a user."""
     conn = get_connection()
@@ -219,6 +269,7 @@ def list_user_merchants(user_id: int, is_admin: bool = False) -> list[dict]:
             rows = conn.execute(
                 """
                 SELECT mr.id AS merchant_id, mr.name AS merchant_name,
+                       mr.timezone AS timezone,
                        COALESCE(m.role, 'owner') AS role
                 FROM merchants mr
                 LEFT JOIN merchant_members m
@@ -230,7 +281,8 @@ def list_user_merchants(user_id: int, is_admin: bool = False) -> list[dict]:
         else:
             rows = conn.execute(
                 """
-                SELECT m.merchant_id, mr.name AS merchant_name, m.role
+                SELECT m.merchant_id, mr.name AS merchant_name,
+                       mr.timezone AS timezone, m.role
                 FROM merchant_members m
                 JOIN merchants mr ON mr.id = m.merchant_id
                 WHERE m.user_id = ?
@@ -238,7 +290,12 @@ def list_user_merchants(user_id: int, is_admin: bool = False) -> list[dict]:
                 """,
                 (int(user_id),),
             ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["timezone"] = safe_timezone_name(d.get("timezone"))
+            out.append(d)
+        return out
     finally:
         conn.close()
 
@@ -353,41 +410,47 @@ def get_membership(
     try:
         if merchant_id is not None:
             row = conn.execute(
-                "SELECT m.merchant_id, m.role, mr.name AS merchant_name"
+                "SELECT m.merchant_id, m.role, mr.name AS merchant_name, mr.timezone AS timezone"
                 " FROM merchant_members m JOIN merchants mr ON mr.id = m.merchant_id"
                 " WHERE m.user_id = ? AND m.merchant_id = ?",
                 (int(user_id), int(merchant_id)),
             ).fetchone()
             if row:
-                return dict(row)
+                d = dict(row)
+                d["timezone"] = safe_timezone_name(d.get("timezone"))
+                return d
             if is_admin:
                 mr = conn.execute(
-                    "SELECT id AS merchant_id, name AS merchant_name FROM merchants WHERE id = ?",
+                    "SELECT id AS merchant_id, name AS merchant_name, timezone FROM merchants WHERE id = ?",
                     (int(merchant_id),),
                 ).fetchone()
                 if mr:
                     return {
                         "merchant_id": int(mr["merchant_id"]),
                         "merchant_name": mr["merchant_name"],
+                        "timezone": safe_timezone_name(mr["timezone"]),
                         "role": OWNER,
                     }
 
         row = conn.execute(
-            "SELECT m.merchant_id, m.role, mr.name AS merchant_name"
+            "SELECT m.merchant_id, m.role, mr.name AS merchant_name, mr.timezone AS timezone"
             " FROM merchant_members m JOIN merchants mr ON mr.id = m.merchant_id"
             " WHERE m.user_id = ? ORDER BY m.merchant_id LIMIT 1",
             (int(user_id),),
         ).fetchone()
         if row:
-            return dict(row)
+            d = dict(row)
+            d["timezone"] = safe_timezone_name(d.get("timezone"))
+            return d
         if is_admin:
             mr = conn.execute(
-                "SELECT id AS merchant_id, name AS merchant_name FROM merchants ORDER BY id ASC LIMIT 1"
+                "SELECT id AS merchant_id, name AS merchant_name, timezone FROM merchants ORDER BY id ASC LIMIT 1"
             ).fetchone()
             if mr:
                 return {
                     "merchant_id": int(mr["merchant_id"]),
                     "merchant_name": mr["merchant_name"],
+                    "timezone": safe_timezone_name(mr["timezone"]),
                     "role": OWNER,
                 }
         return None
@@ -518,7 +581,7 @@ def get_invite(token: str) -> dict | None:
 
 
 def redeem_invite(
-    token: str, user_id: int, merchant_name: str = ""
+    token: str, user_id: int, merchant_name: str = "", timezone: str = ""
 ) -> int:
     """Redeem a valid invite for user_id. Returns the merchant_id joined or created."""
     inv = get_invite(token)
@@ -534,7 +597,7 @@ def redeem_invite(
             or inv["default_merchant_name"]
             or "My Business"
         )
-        mid = create_merchant(chosen_name, int(user_id))
+        mid = create_merchant(chosen_name, int(user_id), timezone=timezone)
     conn = get_connection()
     try:
         conn.execute(

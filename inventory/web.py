@@ -15,6 +15,7 @@ from inventory.merchants import (
     can_access,
     get_cogs_enabled,
     get_membership,
+    get_merchant_timezone,
     home_page,
     list_user_merchants,
 )
@@ -22,6 +23,15 @@ from inventory.sales import money
 from shared.auth import create_user_session, get_user_by_session_token
 from shared.db import is_demo_request
 from shared.demo import demo_reset_hours, get_demo_user, homestead_demo_url
+from shared.tz import (
+    active_tz,
+    local_date_to_utc_iso,
+    local_today_iso,
+    reset_request_tz,
+    safe_timezone_name,
+    set_request_tz,
+    utc_to_local,
+)
 
 
 BASE = Path(__file__).parent
@@ -55,43 +65,41 @@ templates.env.filters["money_mills"] = money_mills
 templates.env.globals["asset"] = asset
 
 
-def local_tz() -> ZoneInfo:
-    return ZoneInfo(os.environ.get("INVENTORY_TZ", "America/New_York"))
+def local_tz(merchant_id: int | None = None) -> ZoneInfo:
+    if merchant_id is not None:
+        return ZoneInfo(get_merchant_timezone(int(merchant_id)))
+    return active_tz()
 
 
-def utc_bounds(d0: date, d1: date) -> tuple[str, str]:
+def utc_bounds(d0: date, d1: date, tz: ZoneInfo | None = None) -> tuple[str, str]:
     """UTC ISO bounds [start, end) for the local dates d0 (inclusive) to d1 (exclusive)."""
-    tz = local_tz()
-
-    def conv(d: date) -> str:
-        local = datetime(d.year, d.month, d.day, tzinfo=tz)
-        return local.astimezone(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
-
-    return conv(d0), conv(d1)
+    target_tz = tz or local_tz()
+    return local_date_to_utc_iso(d0, target_tz), local_date_to_utc_iso(d1, target_tz)
 
 
-def to_local(occurred_at: str) -> datetime:
-    return datetime.fromisoformat(occurred_at).replace(tzinfo=timezone.utc).astimezone(local_tz())
+def to_local(occurred_at: str, tz: ZoneInfo | None = None) -> datetime:
+    return utc_to_local(occurred_at, tz or local_tz())
 
 
-def local_input_to_utc_iso(raw: str) -> str:
+def local_input_to_utc_iso(raw: str, tz: ZoneInfo | None = None) -> str:
     """Parse a local HTML datetime-local string into a naive UTC ISO seconds string."""
     txt = (raw or "").strip()
     if not txt:
         raise ValueError("Date & time is required.")
     dt = datetime.fromisoformat(txt)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=local_tz())
+        dt = dt.replace(tzinfo=tz or local_tz())
     return dt.astimezone(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
 
 
-def format_last_sync(iso_ts: str | None) -> str:
+def format_last_sync(iso_ts: str | None, tz: ZoneInfo | None = None) -> str:
     """Format an ISO UTC timestamp as a human-readable relative + local time string."""
     if not iso_ts:
         return "Never"
     try:
-        local_dt = to_local(iso_ts)
-        now_local = datetime.now(local_tz())
+        target_tz = tz or local_tz()
+        local_dt = to_local(iso_ts, target_tz)
+        now_local = datetime.now(target_tz)
         diff_sec = max(0, int((now_local - local_dt).total_seconds()))
         if diff_sec < 60:
             rel = "just now"
@@ -122,10 +130,14 @@ MAX_RANGE_DAYS = 366
 
 
 def resolve_range(
-    period: str, date_from: str = "", date_to: str = "", market_date: str = ""
+    period: str,
+    date_from: str = "",
+    date_to: str = "",
+    market_date: str = "",
+    tz: ZoneInfo | None = None,
 ) -> dict:
     """Turn a period choice into local date bounds plus the window the chart covers."""
-    today = datetime.now(local_tz()).date()
+    today = datetime.now(tz or local_tz()).date()
     one = timedelta(days=1)
     if period == "day":
         d = _parse_date(market_date)
@@ -195,9 +207,11 @@ def chart_granularity(chart_start: date, chart_end: date) -> str:
     return "year"
 
 
-def chart_buckets(chart_start: date, chart_end: date) -> list[dict]:
+def chart_buckets(
+    chart_start: date, chart_end: date, tz: ZoneInfo | None = None
+) -> list[dict]:
     """Adaptive buckets (day, week, month, quarter, or year) with unambiguous year labels."""
-    today = datetime.now(local_tz()).date()
+    today = datetime.now(tz or local_tz()).date()
     n = max(1, (chart_end - chart_start).days)
     last_day = max(chart_start, chart_end - timedelta(days=1))
     multi_year = chart_start.year != last_day.year
@@ -295,6 +309,10 @@ class Ctx:
     def merchant_id(self) -> int:
         return int(self.membership["merchant_id"])
 
+    @property
+    def timezone(self) -> str:
+        return safe_timezone_name(self.membership.get("timezone"))
+
 
 class NeedsLogin(Exception):
     pass
@@ -305,7 +323,7 @@ class Forbidden(Exception):
         self.redirect = redirect
 
 
-def current_ctx(request: Request) -> Ctx:
+def _resolve_ctx(request: Request) -> Ctx:
     if is_demo_request():
         demo_u = get_demo_user()
         if not demo_u:
@@ -324,6 +342,16 @@ def current_ctx(request: Request) -> Ctx:
         raise NeedsLogin()
     workspaces = list_user_merchants(user["id"], is_admin=is_admin)
     return Ctx(user, membership, workspaces)
+
+
+async def current_ctx(request: Request):
+    ctx = _resolve_ctx(request)
+    tok = set_request_tz(ctx.timezone) if ctx.merchant_id else None
+    try:
+        yield ctx
+    finally:
+        if tok is not None:
+            reset_request_tz(tok)
 
 
 def require(page: str):
@@ -380,6 +408,7 @@ def render(request: Request, name: str, ctx: Ctx, active: str, **extra):
             "billing_sub": sub,
             "billing_grace": grace_flag == "grace",
             "nav": nav,
+            "today_iso": local_today_iso(),
             "demo_mode": is_demo_request(),
             "demo_reset_hours": demo_reset_hours(),
             "other_demo_url": homestead_demo_url(),
@@ -406,10 +435,15 @@ def _set_session_cookies(resp: RedirectResponse, user_id: int, merchant_id: int 
 
 
 def _sales_query(
-    period: str, date_from: str, date_to: str, market_date: str = ""
+    period: str,
+    date_from: str,
+    date_to: str,
+    market_date: str = "",
+    tz: ZoneInfo | None = None,
 ) -> dict:
-    rng = resolve_range(period, date_from, date_to, market_date)
-    rng["since"], rng["until"] = utc_bounds(rng["start"], rng["end"])
+    target_tz = tz or local_tz()
+    rng = resolve_range(period, date_from, date_to, market_date, tz=target_tz)
+    rng["since"], rng["until"] = utc_bounds(rng["start"], rng["end"], tz=target_tz)
     return rng
 
 

@@ -129,7 +129,7 @@
         <thead><tr><th>Date</th><th>Batch</th><th class="num">Weight</th><th class="num">Paid / Calc</th><th>Status</th></tr></thead>
         <tbody>
         {% for b in sel_birds %}
-          {% set pd = (b.paid_at or '')[:10] %}
+          {% set pd = b.paid_at|local_date %}
           <tr>
             <td>
               {{ pd or b.harvest_date }}

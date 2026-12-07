@@ -1,6 +1,5 @@
 """Multi-species eggs tracker, carton packing + Iron Ledger sync, flock & layer feed."""
 
-from datetime import date
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
@@ -28,6 +27,7 @@ from homestead.web import (
     _resolve_receipt_attachment,
     current_user,
 )
+from shared.tz import local_today_iso
 from shared.web import safe_redirect, safe_redirect_path
 
 router = APIRouter()
@@ -77,7 +77,7 @@ def eggs_log_submit(
     try:
         add_egg_log(
             user["id"],
-            log_date=log_date or date.today().isoformat(),
+            log_date=log_date or local_today_iso(),
             total_collected=total_collected,
             cracked_unusable=cracked_unusable,
             home_used=home_used,
@@ -110,7 +110,7 @@ def eggs_home_use_submit(
     try:
         res = deduct_home_eggs(
             user["id"],
-            log_date=log_date or date.today().isoformat(),
+            log_date=log_date or local_today_iso(),
             count=count,
             source=source,
             notes=notes,
@@ -159,7 +159,7 @@ def eggs_pack_submit(
     sp = normalize_egg_species(species)
     res = pack_egg_cartons(
         user["id"],
-        pack_date=pack_date or date.today().isoformat(),
+        pack_date=pack_date or local_today_iso(),
         dozens_packed=max(1, int(dozens_packed)),
         notes=notes,
         sync_to_ledger=bool(sync_to_ledger),
@@ -207,7 +207,7 @@ def eggs_flock_submit(
     delta = -qty if direction == "remove" or reason in ("loss", "cull") else qty
     add_layer_flock_event(
         user["id"],
-        event_date=event_date or date.today().isoformat(),
+        event_date=event_date or local_today_iso(),
         delta=delta,
         reason=reason,
         notes=notes,
@@ -249,7 +249,7 @@ async def eggs_feed_submit(
     receipt_file: UploadFile | None = File(None),
     user: dict = Depends(current_user),
 ):
-    fdate = feed_date.strip() or date.today().isoformat()
+    fdate = feed_date.strip() or local_today_iso()
     r_url, drive_id, warn = await _resolve_receipt_attachment(
         user["id"], receipt_file, receipt_url, fdate, f"Layer Feed ({feed_type})"
     )

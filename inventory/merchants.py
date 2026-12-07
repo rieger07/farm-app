@@ -22,6 +22,7 @@ from shared.merchants import (
     get_cogs_enabled,
     get_invite,
     get_membership,
+    get_merchant_timezone,
     get_payment_handles,
     list_all_users_with_memberships,
     list_invites,
@@ -33,6 +34,7 @@ from shared.merchants import (
     update_cogs_enabled,
     update_default_stock_mode,
     update_member_role,
+    update_merchant_timezone,
     update_payment_handles,
 )
 
@@ -57,6 +59,7 @@ __all__ = [
     "get_default_stock_mode",
     "get_invite",
     "get_membership",
+    "get_merchant_timezone",
     "get_payment_handles",
     "home_page",
     "list_all_merchants",
@@ -71,6 +74,7 @@ __all__ = [
     "update_cogs_enabled",
     "update_default_stock_mode",
     "update_member_role",
+    "update_merchant_timezone",
     "update_payment_handles",
 ]
 
@@ -103,6 +107,7 @@ def list_all_merchants() -> list[dict]:
             SELECT
                 mr.id,
                 mr.name,
+                COALESCE(NULLIF(mr.timezone, ''), 'America/New_York') AS timezone,
                 mr.created_at,
                 (SELECT COUNT(*) FROM merchant_members m WHERE m.merchant_id = mr.id) AS member_count,
                 (SELECT COUNT(*) FROM skus s WHERE s.merchant_id = mr.id AND s.active = 1) AS sku_count,

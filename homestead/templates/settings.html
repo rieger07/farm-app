@@ -69,6 +69,34 @@
   </div>
 </div>
 
+<div class="card" id="workspace-timezone">
+  <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+    <h2 style="margin:0">Workspace Timezone</h2>
+    <span class="pill green">{{ tz_preview.now_display }}</span>
+  </div>
+  <p class="sub" style="margin-bottom:12px">Shared across Homestead Planner and Iron Ledger for Today dates, Egg logs, Team Notes, and sales timestamps.</p>
+  <form method="post" action="/settings/timezone" class="fgrid">
+    <label class="full">Business timezone
+      <select name="timezone" id="hs-tz-select" data-saved-tz="{{ workspace_tz }}">
+        {% for grp_label, opts in tz_groups %}
+        <optgroup label="{{ grp_label }}">
+          {% for tz_val, tz_lbl in opts %}
+          <option value="{{ tz_val }}"{{ ' selected' if workspace_tz == tz_val }}>{{ tz_lbl }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="full row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <small id="hs-tz-status" class="muted">Current workspace timezone: <code>{{ workspace_tz }}</code> ({{ tz_preview.offset }}).</small>
+      <div class="row" style="gap:8px">
+        <button type="button" class="btn sm" onclick="detectWorkspaceTimezone('hs-tz-select', 'hs-tz-status')">Detect my timezone</button>
+        <button class="btn sm primary">Save timezone</button>
+      </div>
+    </div>
+  </form>
+</div>
+
 <div class="card" id="egg-species">
   <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
     <h2 style="margin:0">Active Laying Species &amp; Carton Defaults</h2>
@@ -481,4 +509,5 @@ function openHsEditUser(btn) {
   document.getElementById('dlg-admin-edit-user').showModal();
 }
 </script>
+<script src="{{ shared_asset('tz_detect.js') }}"></script>
 {% endblock %}

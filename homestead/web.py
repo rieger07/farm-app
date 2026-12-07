@@ -1,7 +1,6 @@
 """Shared FastAPI request context, templates, auth cookies, and cross-route helpers."""
 
 import asyncio
-from datetime import date
 import json
 import os
 from pathlib import Path
@@ -37,6 +36,13 @@ from homestead.gdrive import GoogleDriveError
 from homestead.scheduling import compute_batch_schedule, get_batch_status_badge
 from shared.db import is_demo_request
 from shared.demo import demo_reset_hours, get_demo_user, iron_ledger_demo_url
+from shared.tz import (
+    format_local_ts,
+    local_date_str,
+    local_today_iso,
+    reset_request_tz,
+    set_request_tz,
+)
 
 BASE = Path(__file__).resolve().parent
 COOKIE = "homestead_session"
@@ -74,14 +80,38 @@ templates.env.filters["money0"] = _fmt_money0
 templates.env.filters["species_name"] = format_species_display
 templates.env.filters["species_plural"] = lambda sp: format_species_display(sp, plural=True)
 templates.env.filters["species_preset"] = format_species_preset_label
+templates.env.filters["local_date"] = local_date_str
+templates.env.filters["local_ts"] = format_local_ts
 
 
 class _LoginRedirect(Exception):
     pass
 
 
-def current_user(request: Request) -> dict:
-    user = optional_user(request)
+def _resolve_optional_user(request: Request) -> dict | None:
+    if is_demo_request():
+        demo_u = get_demo_user()
+        return resolve_homestead_workspace(demo_u) if demo_u else None
+    tok = request.cookies.get(COOKIE)
+    user = get_user_by_session_token(tok) if tok else None
+    if not user:
+        return None
+    raw_mid = (request.cookies.get(MERCHANT_COOKIE) or "").strip()
+    pref_mid = int(raw_mid) if raw_mid.isdigit() else None
+    return resolve_homestead_workspace(user, preferred_merchant_id=pref_mid)
+
+
+async def optional_user(request: Request):
+    user = _resolve_optional_user(request)
+    tok = set_request_tz(user.get("timezone")) if user else None
+    try:
+        yield user
+    finally:
+        if tok is not None:
+            reset_request_tz(tok)
+
+
+def current_user(user: dict | None = Depends(optional_user)) -> dict:
     if not user:
         raise _LoginRedirect()
     return user
@@ -154,26 +184,13 @@ def _render(request: Request, tpl: str, user: dict, active: str, **kw) -> HTMLRe
             "active": nav_active,
             "sub_active": active,
             "active_count": active_count,
-            "today_iso": date.today().isoformat(),
+            "today_iso": local_today_iso(),
             "demo_mode": is_demo_request(),
             "demo_reset_hours": demo_reset_hours(),
             "other_demo_url": iron_ledger_demo_url(),
             **kw,
         },
     )
-
-
-def optional_user(request: Request) -> dict | None:
-    if is_demo_request():
-        demo_u = get_demo_user()
-        return resolve_homestead_workspace(demo_u) if demo_u else None
-    tok = request.cookies.get(COOKIE)
-    user = get_user_by_session_token(tok) if tok else None
-    if not user:
-        return None
-    raw_mid = (request.cookies.get(MERCHANT_COOKIE) or "").strip()
-    pref_mid = int(raw_mid) if raw_mid.isdigit() else None
-    return resolve_homestead_workspace(user, preferred_merchant_id=pref_mid)
 
 
 def _batch_stage_info(b: dict, s: dict, user_id: int, tally: dict | None = None) -> dict:
@@ -352,7 +369,7 @@ def _harvest_tally_payload(batch: dict, user_id: int) -> dict:
                 "customer_butcher_fee": round(float(sh.get("customer_butcher_fee") or 0.0), 2),
                 "payment_status": sh_pay,
                 "payment_method": str(sh.get("payment_method") or ""),
-                "paid_at": str(sh.get("paid_at") or ""),
+                "paid_at": local_date_str(sh.get("paid_at")),
                 "butcher_notified_at": sh_bnot_at,
                 "butcher_notified": bool(sh_bnot_at),
                 "pickup_status": sh_pick,
@@ -417,7 +434,7 @@ def _harvest_tally_payload(batch: dict, user_id: int) -> dict:
             "deposit_paid": dep,
             "payment_status": pay_stat,
             "payment_method": h.get("payment_method") or "",
-            "paid_at": h.get("paid_at") or "",
+            "paid_at": local_date_str(h.get("paid_at")),
             "pickup_status": pick_stat,
             "est_price": est_price,
             "actual_sale_price": actual_p,

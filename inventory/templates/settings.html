@@ -104,6 +104,35 @@
   {% endif %}
 </div>
 
+<div class="card" id="workspace-timezone" style="margin-bottom:20px">
+  <div class="flex-between" style="align-items:flex-start;gap:12px;margin-bottom:6px">
+    <div>
+      <h2 style="margin-bottom:4px">Workspace Timezone</h2>
+      <p class="sub" style="margin:0">Shared with Homestead Planner for Market Day cutoffs, Sales charts, and local timestamps.</p>
+    </div>
+    <span class="pill green">{{ tz_preview.now_display }}</span>
+  </div>
+  <form method="post" action="/settings/timezone" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-top:12px">
+    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;flex:1;min-width:250px">
+      <span>Business timezone</span>
+      <select name="timezone" id="inv-tz-select" data-saved-tz="{{ workspace_tz }}">
+        {% for grp_label, opts in tz_groups %}
+        <optgroup label="{{ grp_label }}">
+          {% for tz_val, tz_lbl in opts %}
+          <option value="{{ tz_val }}"{{ ' selected' if workspace_tz == tz_val }}>{{ tz_lbl }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="row" style="gap:8px">
+      <button type="button" class="btn" onclick="detectWorkspaceTimezone('inv-tz-select', 'inv-tz-status')">Detect my timezone</button>
+      <button class="btn primary">Save timezone</button>
+    </div>
+  </form>
+  <small id="inv-tz-status" class="muted" style="margin-top:8px;display:block">Current workspace timezone: <code>{{ workspace_tz }}</code> ({{ tz_preview.offset }}).</small>
+</div>
+
 <div class="card ws-card" id="workspace-team" style="margin-bottom:20px">
   <div class="ws-head">
     <div>
@@ -343,4 +372,5 @@ function openEditMarketplace(btn) {
   document.getElementById('dlg-edit-mp').showModal();
 }
 </script>
+<script src="{{ shared_asset('tz_detect.js') }}"></script>
 {% endblock %}

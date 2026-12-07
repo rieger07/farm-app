@@ -35,7 +35,9 @@ from homestead.db.shares import (
     settle_customer_shares,
     update_customer_share_payment_details,
 )
+from homestead.db.workspaces import get_owner_timezone
 from shared.bridge import HOMESTEAD_PAYMENT_METHODS
+from shared.tz import reset_request_tz, set_request_tz
 from homestead.scheduling import compute_batch_schedule
 from homestead.web import (
     _batch_stage_info,
@@ -303,7 +305,11 @@ def public_reserve_page(request: Request, slug: str):
         raise HTTPException(status_code=404, detail="Reservation page not found.")
     enabled = bool(batch.get("preorder_enabled"))
     bag_weight = get_bag_weight(user_id=int(batch["user_id"]))
-    s = compute_batch_schedule(batch, bag_weight=bag_weight)
+    tok = set_request_tz(get_owner_timezone(int(batch["user_id"])))
+    try:
+        s = compute_batch_schedule(batch, bag_weight=bag_weight)
+    finally:
+        reset_request_tz(tok)
     cap = _effective_preorder_cap(batch, s)
     preorders = list_batch_preorders(int(batch["id"]))
     sale_unit = normalize_sale_unit(batch.get("sale_unit"))
@@ -374,7 +380,11 @@ async def api_public_reserve(slug: str, request: Request):
         frac, s_label = 1.0, ""
 
     bag_weight = get_bag_weight(user_id=int(batch["user_id"]))
-    s = compute_batch_schedule(batch, bag_weight=bag_weight)
+    tok = set_request_tz(get_owner_timezone(int(batch["user_id"])))
+    try:
+        s = compute_batch_schedule(batch, bag_weight=bag_weight)
+    finally:
+        reset_request_tz(tok)
     cap = _effective_preorder_cap(batch, s)
     dpb = round(float(batch.get("deposit_per_bird") or 0.0), 2)
     po = create_public_preorder_atomic(

@@ -254,7 +254,7 @@
           {% endif %}
         </td>
         <td><small>{{ p.notes or '—' }}</small></td>
-        <td><small class="muted">{{ p.created_at[:10] }}</small></td>
+        <td><small class="muted">{{ p.created_at|local_date }}</small></td>
         <td class="num">
           <div class="row" style="justify-content:flex-end;gap:6px">
             <form method="post" action="/batches/{{ b.id }}/preorders/{{ p.id }}/promote" style="display:inline">

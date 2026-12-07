@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 
 from homestead.db.core import get_db_connection
 from shared.bridge import (
@@ -11,6 +11,7 @@ from shared.bridge import (
     list_active_ledger_skus,
     restock_ledger_sku,
 )
+from shared.tz import local_today, local_today_iso
 
 MILL_LOT_STATUSES = ("draft", "sent_to_mill", "received")
 
@@ -219,7 +220,7 @@ def add_fiber_shearing(
 ) -> int:
     uid = int(user_id)
     hid = int(herd_id)
-    clean_date = str(shear_date or "").strip()[:10] or date.today().isoformat()
+    clean_date = str(shear_date or "").strip()[:10] or local_today_iso()
     prime = round(max(0.0, float(prime_lbs or 0.0)), 2)
     seconds = round(max(0.0, float(seconds_lbs or 0.0)), 2)
     if prime > 0 or seconds > 0:
@@ -802,7 +803,7 @@ def add_fiber_lot_output(
     u = normalize_output_unit(unit)
     actor = int(created_by if created_by is not None else uid)
     now_iso = _now_utc_iso()
-    today_iso = date.today().isoformat()
+    today_iso = local_today_iso()
 
     with get_db_connection() as conn:
         lot = conn.execute(
@@ -944,7 +945,7 @@ def compute_fiber_dashboard(
 ) -> dict:
     uid = int(user_id)
     hid = int(herd_id)
-    yr_prefix = f"{date.today().year}-"
+    yr_prefix = f"{local_today().year}-"
     shearings = list_fiber_shearings(uid, herd_id=hid)
     available_shearings = [s for s in shearings if float(s["remaining_lbs"] or 0.0) > 0]
 

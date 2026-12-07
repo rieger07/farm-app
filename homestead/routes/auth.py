@@ -13,6 +13,7 @@ from homestead.db.core import (
     get_user_by_session_token,
     is_public_registration_enabled,
 )
+from homestead.db.workspaces import ensure_user_merchant_workspace
 from homestead.web import (
     COOKIE,
     MERCHANT_COOKIE,
@@ -107,6 +108,7 @@ def register_submit(
     username: str = Form(...),
     password: str = Form(...),
     display_name: str = Form(""),
+    timezone: str = Form(""),
 ):
     if count_users() > 0 and not is_public_registration_enabled():
         return RedirectResponse("/login?msg=" + quote_plus("Registration is closed."), status_code=303)
@@ -114,6 +116,7 @@ def register_submit(
         user = create_user(username, password, display_name=display_name)
     except ValueError as exc:
         return RedirectResponse("/login?msg=" + quote_plus(str(exc)), status_code=303)
+    ensure_user_merchant_workspace(user, timezone=timezone or None)
     resp = RedirectResponse("/", status_code=303)
     resp.delete_cookie(HOMESTEAD_DEMO_COOKIE)
     _set_session_cookie(resp, request, user["id"])

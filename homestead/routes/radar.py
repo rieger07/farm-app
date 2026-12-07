@@ -21,6 +21,7 @@ from homestead.web import (
     optional_user,
     templates,
 )
+from shared.tz import local_today
 
 router = APIRouter()
 
@@ -33,7 +34,7 @@ def _build_timeline(schedules: list[dict]) -> dict | None:
     span = max(1, (max_d - min_d).days)
     pct = lambda d: round(max(0.0, min(100.0, (d - min_d).days / span * 100)), 2)
 
-    today = date.today()
+    today = local_today()
     today_pct = pct(today) if min_d <= today <= max_d else None
 
     months = []

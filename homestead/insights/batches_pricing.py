@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import timedelta
 
 from homestead.config import DEFAULT_BAG_WEIGHT, format_species_display
 from homestead.db.batches import list_batch_losses
@@ -10,6 +10,7 @@ from homestead.db.core import get_species_catalog
 from homestead.db.eggs import get_layer_settings, list_egg_logs
 from homestead.insights._common import safe_iso_date, year_of
 from shared.bridge import list_active_ledger_skus
+from shared.tz import local_today
 
 
 def compute_batch_benchmarks(schedules: list[dict], *, year: int | None) -> list[dict]:
@@ -374,7 +375,7 @@ def compute_freezer_value(
 def _trailing_species_feed_per_lb(
     all_feed: list[dict], *, species_key: str, feed_group: str, fallback_bag_price: float, bag_weight: int
 ) -> tuple[float, bool]:
-    cutoff_180 = (date.today() - timedelta(days=180)).isoformat()
+    cutoff_180 = (local_today() - timedelta(days=180)).isoformat()
     safe_bw = max(1, int(bag_weight or DEFAULT_BAG_WEIGHT))
     exact = [
         r

@@ -1,7 +1,6 @@
 """Harvest tally API, customer bird assignment, and public live /pick/<slug> SSE claiming."""
 
 import asyncio
-from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -48,6 +47,7 @@ from homestead.web import (
     current_user,
     templates,
 )
+from shared.tz import local_today_iso
 
 router = APIRouter()
 
@@ -78,7 +78,7 @@ async def api_batch_harvest_add(
 ):
     b = _get_owned_batch(batch_id, user)
     payload = await request.json()
-    hdate = str(payload.get("harvest_date") or date.today().isoformat()).strip()
+    hdate = str(payload.get("harvest_date") or local_today_iso()).strip()
     dressed_lbs = float(payload.get("dressed_lbs") or 0)
     notes = str(payload.get("notes") or "").strip()
     proc_cost = float(payload.get("processing_cost_total") or 0.0)

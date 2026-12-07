@@ -19,10 +19,13 @@ from shared.bridge import (
     get_ledger_sales_summary_by_year,
     list_ledger_market_day_costs,
 )
+from shared.tz import local_date_str, local_today
 
 
 def _year_of(date_str: str | None) -> int | None:
     s = str(date_str or "").strip()
+    if len(s) > 10:
+        s = local_date_str(s)
     if len(s) >= 4 and s[:4].isdigit():
         return int(s[:4])
     return None
@@ -294,7 +297,7 @@ def build_unified_tax_books(
     all_sales = list_batch_sales(user_id=uid)
     ledger_all = get_ledger_sales_summary_by_year(merchant_id, tax_year=None)
 
-    years: set[int] = {date.today().year}
+    years: set[int] = {local_today().year}
     for entry in all_entries:
         yr = _year_of(entry["date"])
         if yr is not None:

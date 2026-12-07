@@ -31,6 +31,7 @@ from shared.auth import (
     update_user_password,
 )
 from shared.bridge import delete_user_account
+from shared.tz import local_date_str
 
 router = APIRouter()
 
@@ -50,6 +51,8 @@ def admin_page(
         m["members"] = list_members(m["id"])
         m["last_sync_display"] = format_last_sync(m.get("last_sync_at"))
     invites = list_invites()
+    for inv in invites:
+        inv["expires_at_local"] = local_date_str(inv.get("expires_at"))
     active_invite_count = sum(
         1 for i in invites if not i["redeemed"] and not i["expired"]
     )

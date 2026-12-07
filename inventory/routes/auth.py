@@ -160,6 +160,7 @@ def login(
     password: str = Form(...),
     merchant_name: str = Form(""),
     display_name: str = Form(""),
+    timezone: str = Form(""),
 ):
     first_run = count_merchants() == 0
     user = authenticate_user(username, password)
@@ -183,7 +184,7 @@ def login(
                     {"error": str(exc), "first_run": True},
                     status_code=400,
                 )
-        created_mid = create_merchant(clean_merchant, user["id"])
+        created_mid = create_merchant(clean_merchant, user["id"], timezone=timezone)
     elif not user or (not get_membership(user["id"], is_admin=bool(user.get("is_admin"))) and not user.get("is_admin")):
         return templates.TemplateResponse(
             request,
@@ -274,6 +275,7 @@ def invite_accept(
     password: str = Form(...),
     display_name: str = Form(""),
     merchant_name: str = Form(""),
+    timezone: str = Form(""),
 ):
     inv = get_invite(token)
     if not inv or not inv["valid"]:
@@ -312,7 +314,7 @@ def invite_accept(
                 status_code=400,
             )
     try:
-        mid = redeem_invite(token, user["id"], merchant_name=merchant_name)
+        mid = redeem_invite(token, user["id"], merchant_name=merchant_name, timezone=timezone)
     except ValueError as exc:
         return templates.TemplateResponse(
             request,

@@ -88,6 +88,7 @@
           {% if m.last_error %}
             <span class="pill red" title="{{ m.last_error }}">Sync error</span>
           {% endif %}
+          <span class="pill gray">{{ m.timezone }}</span>
           <span><b>{{ m.sku_count }}</b> SKUs · <b>{{ m.sale_count }}</b> sales</span>
         </div>
       </div>
@@ -248,7 +249,7 @@
             {% elif i.expired %}
               <span class="pill red">Expired</span>
             {% else %}
-              <span class="pill green">Active · expires {{ i.expires_at[:10] }}</span>
+              <span class="pill green">Active · expires {{ i.expires_at_local }}</span>
             {% endif %}
           </div>
           <small>

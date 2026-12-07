@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import timedelta
 import math
 
 from homestead.config import DEFAULT_BAG_WEIGHT, format_species_display
@@ -24,6 +24,7 @@ from shared.bridge import (
     get_ledger_monthly_sales,
     get_sku_completed_sales_summary,
 )
+from shared.tz import local_today
 
 
 def compute_enterprise_breakdown(
@@ -446,7 +447,7 @@ def compute_cashflow_seasonality(
     chart = _build_cashflow_svg(months)
 
     # 60-Day Planned Cash-Outlay Forecast
-    today = date.today()
+    today = local_today()
     today_iso = today.isoformat()
     horizon_iso = (today + timedelta(days=60)).isoformat()
     active_scheds = [

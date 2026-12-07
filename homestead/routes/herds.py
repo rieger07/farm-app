@@ -1,6 +1,5 @@
 """Perennial herds management (breeding pigs, fiber alpacas), named animals, and feed logs."""
 
-from datetime import date
 import json
 from urllib.parse import quote_plus
 
@@ -47,6 +46,7 @@ from homestead.db.herds import (
 )
 from homestead.scheduling import get_batch_status_badge
 from homestead.web import _render, _resolve_receipt_attachment, _schedules_for_user, current_user
+from shared.tz import local_today_iso
 
 router = APIRouter()
 
@@ -384,7 +384,7 @@ def herd_shearing_add_submit(
             user["id"],
             herd_id,
             animal_id=aid,
-            shear_date=shear_date or date.today().isoformat(),
+            shear_date=shear_date or local_today_iso(),
             fleece_color=fleece_color,
             fiber_grade=fiber_grade,
             fleece_factors=(
@@ -442,7 +442,7 @@ async def herd_mill_lot_save_submit(
         user["id"],
         upload,
         manual_url,
-        received_date or sent_date or date.today().isoformat(),
+        received_date or sent_date or local_today_iso(),
         f"Fiber Mill ({lot_name or 'Lot'})",
     )
 

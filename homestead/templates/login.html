@@ -9,6 +9,7 @@
 
   {% if first_setup %}
   <form method="post" action="/register" class="stack" style="margin-top:16px">
+    <input type="hidden" name="timezone" data-auto-tz="1">
     <label>Display name<input name="display_name" placeholder="e.g. Steve" required></label>
     <label>Username<input name="username" required autocomplete="username"></label>
     <label>Password<input name="password" type="password" minlength="4" required autocomplete="new-password"></label>
@@ -24,6 +25,7 @@
   <details style="margin-top:18px;border-top:1px solid var(--line);padding-top:14px">
     <summary style="cursor:pointer;font-size:13px;color:var(--green);font-weight:600">Create a new account</summary>
     <form method="post" action="/register" class="stack" style="margin-top:12px">
+      <input type="hidden" name="timezone" data-auto-tz="1">
       <label>Display name<input name="display_name" placeholder="Optional"></label>
       <label>Username<input name="username" required></label>
       <label>Password<input name="password" type="password" minlength="4" required></label>
@@ -39,4 +41,5 @@
     <a href="/home">About</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms</a>
   </p>
 </div>
+<script src="{{ shared_asset('tz_detect.js') }}"></script>
 {% endblock %}

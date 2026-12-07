@@ -8,12 +8,15 @@ from shared.merchants import (
     add_member as _shared_add_member,
     create_merchant as _shared_create_merchant,
     get_merchant_primary_owner_user_id,
+    get_merchant_timezone,
     list_members as list_homestead_merchant_members,
     list_user_merchants as _shared_list_user_merchants,
     remove_member as _shared_remove_member,
     rename_merchant as _shared_rename_merchant,
     update_member_role as _shared_update_member_role,
+    update_merchant_timezone,
 )
+from shared.tz import default_timezone_name, safe_timezone_name
 
 
 HOMESTEAD_ROLE_PAGES = {
@@ -27,7 +30,7 @@ def can_access_homestead_page(role: str, page: str) -> bool:
     return page in HOMESTEAD_ROLE_PAGES.get(role or "staff", set())
 
 
-def ensure_user_merchant_workspace(user: dict) -> None:
+def ensure_user_merchant_workspace(user: dict, timezone: str | None = None) -> None:
     """Ensure a user has at least one merchant membership (auto-linking or creating a default farm workspace)."""
     uid = int(user["id"])
     now_iso = datetime.utcnow().isoformat(timespec="seconds")
@@ -59,9 +62,10 @@ def ensure_user_merchant_workspace(user: dict) -> None:
         if not farm_name:
             disp = (user.get("display_name") or user.get("username") or "Homestead").strip()
             farm_name = f"{disp}'s Farm"
+        tz_clean = safe_timezone_name(timezone)
         cur = conn.execute(
-            "INSERT INTO merchants (name, created_at) VALUES (?, ?)",
-            (farm_name[:120], now_iso),
+            "INSERT INTO merchants (name, timezone, created_at) VALUES (?, ?, ?)",
+            (farm_name[:120], tz_clean, now_iso),
         )
         mid = int(cur.lastrowid)
         conn.execute(
@@ -105,6 +109,7 @@ def resolve_homestead_workspace(user: dict, preferred_merchant_id: int | None = 
             "actor_id": actor_id,
             "merchant_id": 1,
             "merchant_name": "Homestead",
+            "timezone": default_timezone_name(),
             "role": "owner",
             "merchants": [],
         }
@@ -114,9 +119,36 @@ def resolve_homestead_workspace(user: dict, preferred_merchant_id: int | None = 
         "actor_id": actor_id,
         "merchant_id": int(active["merchant_id"]),
         "merchant_name": active["merchant_name"],
+        "timezone": safe_timezone_name(active.get("timezone")),
         "role": active["role"],
         "merchants": merchants,
     }
+
+
+def get_homestead_merchant_timezone(merchant_id: int) -> str:
+    return get_merchant_timezone(merchant_id)
+
+
+def update_homestead_merchant_timezone(merchant_id: int, tz_name: str) -> str:
+    return update_merchant_timezone(merchant_id, tz_name)
+
+
+def get_owner_timezone(user_id: int) -> str:
+    """Return the IANA timezone for a workspace owner's primary merchant."""
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT mr.timezone
+            FROM merchant_members m
+            JOIN merchants mr ON mr.id = m.merchant_id
+            WHERE m.user_id = ?
+            ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'manager' THEN 1 ELSE 2 END,
+                     m.merchant_id ASC
+            LIMIT 1
+            """,
+            (int(user_id),),
+        ).fetchone()
+        return safe_timezone_name(row["timezone"] if row else None)
 
 
 def add_homestead_merchant_member(merchant_id: int, user_id: int, role: str = "manager") -> None:

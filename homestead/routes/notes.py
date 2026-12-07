@@ -1,6 +1,5 @@
 """Farm -> Team Notes routes (living SOPs, bulletin board, tappable checklists, replies)."""
 
-from datetime import date
 from urllib.parse import quote_plus, urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -29,6 +28,7 @@ from homestead.db.notes import (
 )
 from homestead.db.workspaces import can_access_homestead_page
 from homestead.web import _render, _resolve_receipt_attachment, current_user
+from shared.tz import local_today_iso
 
 router = APIRouter()
 
@@ -153,7 +153,7 @@ async def note_save_submit(request: Request, user: dict = Depends(current_user))
         uid,
         upload,
         manual_url,
-        date.today().isoformat(),
+        local_today_iso(),
         f"Team Note ({title[:40] or 'Note'})",
     )
 

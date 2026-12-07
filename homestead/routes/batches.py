@@ -59,6 +59,7 @@ from homestead.web import (
     _schedules_for_user,
     current_user,
 )
+from shared.tz import local_today, local_today_iso
 
 router = APIRouter()
 
@@ -82,7 +83,7 @@ def batches_page(
             t12 = float(herd.get("trailing_12m_cost") or 0.0)
             suggested_unit = round(t12 / default_qty, 2) if t12 > 0 else float(species_catalog.get(sp_key, {}).get("unit_cost") or 0.0)
             litter_preset = {
-                "name": f"{herd['name']} Litter ({date.today().strftime('%b %Y')})",
+                "name": f"{herd['name']} Litter ({local_today().strftime('%b %Y')})",
                 "species": sp_key,
                 "lifecycle_type": "mammal_breeding" if herd["species"] == "pig" else "direct_arrival",
                 "quantity": default_qty,
@@ -379,7 +380,7 @@ def batch_start_now(
     old_start = date.fromisoformat(b["start_date"])
     old_end = date.fromisoformat(b.get("end_date") or b["start_date"])
     win_days = max(0, (old_end - old_start).days)
-    today = date.today()
+    today = local_today()
     updated = dict(b)
     updated["start_date"] = today.isoformat()
     updated["end_date"] = (today + timedelta(days=win_days)).isoformat()
@@ -551,7 +552,7 @@ async def batch_log_feed(
     user: dict = Depends(current_user),
 ):
     b = _get_owned_batch(batch_id, user)
-    fdate = feed_date.strip() or date.today().isoformat()
+    fdate = feed_date.strip() or local_today_iso()
     label = f"{b['name']}-{feed_type}"
     r_url, drive_id, warn = await _resolve_receipt_attachment(
         user["id"], receipt_file, receipt_url, fdate, label

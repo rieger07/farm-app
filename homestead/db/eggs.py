@@ -15,6 +15,7 @@ from shared.bridge import (
     list_active_ledger_skus,
     restock_ledger_sku,
 )
+from shared.tz import local_today, local_today_iso
 
 
 EGG_SPECIES_ORDER = ("chicken", "duck", "goose")
@@ -254,7 +255,7 @@ def add_layer_flock_event(
     notes: str = "",
     species: str = "chicken",
 ) -> int:
-    clean_date = (event_date or date.today().isoformat()).strip()[:10]
+    clean_date = (event_date or local_today_iso()).strip()[:10]
     sp = normalize_egg_species(species)
     d_val = int(delta)
     if d_val == 0:
@@ -347,7 +348,7 @@ def graduate_batch_to_layers(
         save_egg_species_settings(user_id, [*cfg["enabled_species"], sp], cfg["goose_pack_size"])
     ev_id = add_layer_flock_event(
         user_id,
-        event_date or date.today().isoformat(),
+        event_date or local_today_iso(),
         delta=hc,
         reason="graduated_batch",
         source_batch_id=batch_id,
@@ -369,7 +370,7 @@ def add_egg_log(
     created_by: int | None = None,
     species: str = "chicken",
 ) -> int:
-    clean_date = (log_date or date.today().isoformat()).strip()[:10]
+    clean_date = (log_date or local_today_iso()).strip()[:10]
     sp = normalize_egg_species(species)
     tot = max(0, int(total_collected or 0))
     cracked = max(0, min(tot, int(cracked_unusable or 0)))
@@ -427,7 +428,7 @@ def deduct_home_eggs(
     cfg = get_layer_settings(user_id)
     meta = cfg["species_meta"][sp]
     pack_size = max(1, int(meta["pack_size"]))
-    clean_date = (log_date or date.today().isoformat()).strip()[:10]
+    clean_date = (log_date or local_today_iso()).strip()[:10]
     actor = int(created_by if created_by is not None else user_id)
     now_iso = datetime.utcnow().isoformat(timespec="seconds")
 
@@ -586,7 +587,7 @@ def pack_egg_cartons(
     pack_size = max(1, int(pack_size_override or meta["pack_size"]))
     packs_count = max(1, int(dozens_packed or 1))
     eggs_used = packs_count * pack_size
-    clean_date = (pack_date or date.today().isoformat()).strip()[:10]
+    clean_date = (pack_date or local_today_iso()).strip()[:10]
     actor = int(created_by if created_by is not None else user_id)
     now_iso = datetime.utcnow().isoformat(timespec="seconds")
     sku_id = meta["ledger_sku_id"] if sync_to_ledger else None
@@ -697,7 +698,7 @@ def add_layer_feed_log(
     vendor: str = "",
     receipt_group_id: str = "",
 ) -> int:
-    clean_date = (feed_date or date.today().isoformat()).strip()[:10]
+    clean_date = (feed_date or local_today_iso()).strip()[:10]
     ftype = feed_type if feed_type in ("layer", "scratch", "supplement") else "layer"
     norm_tags = normalize_feed_species_tags(species_tags)
     now_iso = datetime.utcnow().isoformat(timespec="seconds")
@@ -826,7 +827,7 @@ def compute_egg_dashboard(
         )
         return max(0, tot)
 
-    today = date.today()
+    today = local_today()
     today_iso = today.isoformat()
     if clean_window == "6m":
         window_start_iso: str | None = (today - timedelta(days=182)).isoformat()
