@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import app
 from homestead.database import init_db
+from shared.tz import local_today
 
 
 class FarmWebTest(unittest.TestCase):
@@ -47,7 +48,7 @@ class FarmWebTest(unittest.TestCase):
         r_b = self.c.post("/batches/save", data={
             "name": "Spring Broilers",
             "species": "cornish cross",
-            "start_date": (date.today() - timedelta(days=20)).isoformat(),
+            "start_date": (local_today() - timedelta(days=20)).isoformat(),
             "initial_quantity": "30",
             "unit_cost": "3.50",
             "avg_dressed_weight": "4.5",
@@ -597,7 +598,7 @@ class FarmWebTest(unittest.TestCase):
 
         # 2. Add 5 more hens via /eggs/flock -> 20 active laying hens
         r_fl = self.c.post("/eggs/flock", data={
-            "event_date": date.today().isoformat(),
+            "event_date": local_today().isoformat(),
             "reason": "purchase",
             "count": "5",
             "notes": "ISA Browns",
@@ -616,7 +617,7 @@ class FarmWebTest(unittest.TestCase):
 
         # 4. Log 30 eggs collected today (2 cracked, 1 home used -> 27 packable loose eggs = 2 full dz + 3 loose)
         r_log = self.c.post("/eggs/log", data={
-            "log_date": date.today().isoformat(),
+            "log_date": local_today().isoformat(),
             "total_collected": "30",
             "cracked_unusable": "2",
             "home_used": "1",
@@ -626,7 +627,7 @@ class FarmWebTest(unittest.TestCase):
 
         # Log 1 bag of layer feed (50 lb @ $15.00 = $0.30/lb) + 1 bag of scratch (50 lb @ $12.50 = $0.25/lb)
         r_fd1 = self.c.post("/eggs/feed", data={
-            "feed_date": date.today().isoformat(),
+            "feed_date": local_today().isoformat(),
             "feed_type": "layer",
             "bags": "1",
             "feed_lbs": "50",
@@ -635,7 +636,7 @@ class FarmWebTest(unittest.TestCase):
         }, follow_redirects=False)
         self.assertEqual(r_fd1.status_code, 303)
         r_fd2 = self.c.post("/eggs/feed", data={
-            "feed_date": date.today().isoformat(),
+            "feed_date": local_today().isoformat(),
             "feed_type": "scratch",
             "bags": "1",
             "feed_lbs": "50",
@@ -660,7 +661,7 @@ class FarmWebTest(unittest.TestCase):
 
         # 5. Pack 2 dozen cartons & sync to Iron Ledger -> loose_eggs drops to 3, Iron Ledger stock becomes +2 dz!
         r_pk = self.c.post("/eggs/pack", data={
-            "pack_date": date.today().isoformat(),
+            "pack_date": local_today().isoformat(),
             "dozens_packed": "2",
             "sync_to_ledger": "1",
             "notes": "Market cooler",
@@ -737,8 +738,8 @@ class FarmWebTest(unittest.TestCase):
         finally:
             conn.close()
 
-        today_iso = date.today().isoformat()
-        yesterday_iso = (date.today() - timedelta(days=1)).isoformat()
+        today_iso = local_today().isoformat()
+        yesterday_iso = (local_today() - timedelta(days=1)).isoformat()
 
         # Setup flock (20 hens), link Chicken Egg SKU, log feed bag, and enable ducks (unlinked)
         self.c.post(
@@ -871,7 +872,7 @@ class FarmWebTest(unittest.TestCase):
             data={"species": "duck", "log_date": today_iso, "source": "loose", "count": "3"},
             follow_redirects=False,
         )
-        ins = compute_farm_insights(1, merchant_id=mid, year=date.today().year, schedules=[])
+        ins = compute_farm_insights(1, merchant_id=mid, year=local_today().year, schedules=[])
         self.assertEqual(ins["freezer_value"]["total_home_eggs"], 21)
 
         # 5. HTML checks for /eggs and Radar (/)
@@ -978,7 +979,7 @@ class FarmWebTest(unittest.TestCase):
         self.assertIn("4. Pickup Day", sarah_tally)
 
         c_sarah.post("/eggs/log", data={
-            "log_date": date.today().isoformat(),
+            "log_date": local_today().isoformat(),
             "total_collected": "18",
             "notes": "Morning coop run",
         }, follow_redirects=False)
@@ -1005,7 +1006,7 @@ class FarmWebTest(unittest.TestCase):
         self.assertEqual(c_mom.get(f"/batches/{bid}/harvest").status_code, 200)
         self.assertEqual(c_mom.get("/eggs").status_code, 200)
         c_mom.post("/eggs/log", data={
-            "log_date": date.today().isoformat(),
+            "log_date": local_today().isoformat(),
             "total_collected": "6",
             "notes": "Afternoon check",
         }, follow_redirects=False)
@@ -1100,7 +1101,7 @@ class FarmWebTest(unittest.TestCase):
         }, follow_redirects=False)
 
         # 4. Log separate headcounts & egg collections for Chickens and Ducks
-        today_iso = date.today().isoformat()
+        today_iso = local_today().isoformat()
         self.c.post("/eggs/flock", data={"species": "chicken", "event_date": today_iso, "reason": "initial", "count": "10"})
         self.c.post("/eggs/flock", data={"species": "duck", "event_date": today_iso, "reason": "initial", "count": "5"})
 
@@ -2589,7 +2590,7 @@ class FarmWebTest(unittest.TestCase):
         self.assertEqual(alp_after_retire["effective_head_count"], 1)
 
         # 3. Log split receipt: 50/50 Hay Bales across both herds + signed Grain Bag refund for Pigs
-        today = date.today()
+        today = local_today()
         today_iso = today.isoformat()
         yr = today.year
         r_rec = self.c.post(
@@ -2862,8 +2863,8 @@ class FarmWebTest(unittest.TestCase):
         from homestead.tax_books import build_unified_tax_books
         from shared.bridge import list_homestead_paid_transactions
 
-        today_iso = date.today().isoformat()
-        yr = date.today().year
+        today_iso = local_today().isoformat()
+        yr = local_today().year
 
         self.c.post(
             "/register",
@@ -3234,8 +3235,8 @@ class FarmWebTest(unittest.TestCase):
         from shared.bridge import list_active_ledger_skus
         from shared.db.connection import get_connection
 
-        today_iso = date.today().isoformat()
-        yr = date.today().year
+        today_iso = local_today().isoformat()
+        yr = local_today().year
 
         self.c.post(
             "/register",
@@ -3869,7 +3870,7 @@ class FarmWebTest(unittest.TestCase):
         )
         from homestead.db.herds import list_herd_animals, list_herds
 
-        today_iso = date.today().isoformat()
+        today_iso = local_today().isoformat()
         self.c.post(
             "/register",
             data={"display_name": "Steve", "username": "steve", "password": "secret"},
@@ -5102,7 +5103,7 @@ class FarmWebTest(unittest.TestCase):
             data={"display_name": "Steve", "username": "steve", "password": "secret"},
             follow_redirects=False,
         )
-        today = date.today()
+        today = local_today()
         old_d = (today - timedelta(days=500)).isoformat()
         recent_d = (today - timedelta(days=5)).isoformat()
         add_layer_feed_log(1, old_d, bags=4, feed_lbs=200.0, cost_total=120.0, feed_type="layer", vendor="Old Store", species_tags="chicken")
@@ -5299,8 +5300,8 @@ class FarmWebTest(unittest.TestCase):
             mid = int(m_row["merchant_id"]) if m_row else create_merchant("Steve Farm", owner_user_id=1)
         finally:
             conn_m.close()
-        yr = date.today().year
-        cur_m = date.today().strftime("%Y-%m")
+        yr = local_today().year
+        cur_m = local_today().strftime("%Y-%m")
 
         # 1. Breeding Pig Herd + 2 Kunekune Litters (Piglet Break-Even + Pre-Order Shares)
         pig_herd = save_herd(1, "Kune Breeders", species="pig", herd_type="breeding", head_count=3)
@@ -5396,7 +5397,7 @@ class FarmWebTest(unittest.TestCase):
         hv_frz = add_batch_harvest(b_done, f"{yr}-05-27", 4, 20.0, 20.00, for_sale=False)
 
         # Active batch whose grower feed / processing falls within next 60 days for Cash-Flow Forecast
-        today = date.today()
+        today = local_today()
         save_batch(
             {
                 "name": "Upcoming Cornish",

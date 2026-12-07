@@ -23,6 +23,7 @@ from inventory.seed import seed
 from inventory.stock import set_cost_override
 from inventory.sync import import_purchase
 from shared.auth import create_user
+from shared.tz import local_today_iso
 
 
 class CogsTest(unittest.TestCase):
@@ -468,7 +469,7 @@ class CogsTest(unittest.TestCase):
 
         # Tag today as a market day to verify Marketplace comparison includes True Net (after COGS + booth)
         mp_id = save_marketplace(self.mid, "Saturday Stand", booth_fee_cents=2000, travel_cost_cents=0)
-        today_local = datetime.now().date().isoformat()
+        today_local = local_today_iso()
         save_market_day(self.mid, today_local, mp_id)
 
         ins_html = zach.get("/insights?period=week").text
