@@ -3,7 +3,7 @@
 import os
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from inventory import billing
 from inventory.merchants import (
@@ -37,6 +37,7 @@ from shared.demo import (
     ensure_demo_db,
     is_demo_enabled,
 )
+from shared.runtime_mode import build_health_payload, build_ready_payload
 from shared.web import safe_redirect
 
 router = APIRouter()
@@ -44,7 +45,14 @@ router = APIRouter()
 
 @router.get("/healthz")
 def healthz():
-    return {"status": "ok"}
+    payload, code = build_health_payload("inventory")
+    return JSONResponse(payload, status_code=code)
+
+
+@router.get("/readyz")
+def readyz():
+    payload, code = build_ready_payload("inventory")
+    return JSONResponse(payload, status_code=code)
 
 
 _CONTACT_BUCKETS: dict[str, list[float]] = {}

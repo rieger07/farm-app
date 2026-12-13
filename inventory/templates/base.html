@@ -81,7 +81,25 @@
       </div>
     </div>
     {% endif %}
+    {% set _rt_mode = runtime_mode() %}
+    {% if not demo_mode and _rt_mode != 'primary' %}
+    <div class="mode-banner {{ _rt_mode }}" role="status" aria-live="polite">
+      <div class="mode-banner-left">
+        <span class="pill {{ 'amber' if _rt_mode == 'readonly' else 'red' }}">{{ 'Read-Only Standby' if _rt_mode == 'readonly' else 'Draining' }}</span>
+        <span>
+          {% if _rt_mode == 'readonly' %}
+          <b>Failover mode ({{ node_id() }})</b> · Viewing replicated data; sales and stock writes are paused.
+          {% else %}
+          <b>Maintenance drain ({{ node_id() }})</b> · Switching primary node; writes are paused.
+          {% endif %}
+        </span>
+      </div>
+    </div>
+    {% endif %}
     <div class="content">
+      {% if request.query_params.get('mode_msg') %}
+      <div class="notice warn">{{ request.query_params.get('mode_msg') }}</div>
+      {% endif %}
       {% if demo_mode and request.query_params.get('demo_msg') %}
       <div class="notice warn">{{ request.query_params.get('demo_msg') }}</div>
       {% endif %}

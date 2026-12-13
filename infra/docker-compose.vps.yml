@@ -1,0 +1,72 @@
+# VPS Primary Stack (Homestead Planner + Iron Ledger + Site + Litestream SFTP + Beszel Agent)
+services:
+  farm-app:
+    image: asralis/farm-app:${IMAGE_TAG:-latest}
+    ports:
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - farm-data:/app/data
+    environment:
+      - FARM_DB_PATH=/app/data/homestead.db
+      - APP_MODE=${APP_MODE:-primary}
+      - APP_NODE_ID=vps
+      - INVENTORY_SECRET_KEY=${INVENTORY_SECRET_KEY:?Set identical INVENTORY_SECRET_KEY on VPS and NAS}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_OCR_MODEL=${GEMINI_OCR_MODEL:-gemini-3.8-flash}
+      - GEMINI_OCR_THINKING_LEVEL=${GEMINI_OCR_THINKING_LEVEL:-LOW}
+    restart: unless-stopped
+
+  inventory:
+    image: asralis/farm-inventory:${IMAGE_TAG:-latest}
+    ports:
+      - "127.0.0.1:8600:8600"
+    volumes:
+      - farm-data:/app/data
+    environment:
+      - FARM_DB_PATH=/app/data/homestead.db
+      - APP_MODE=${APP_MODE:-primary}
+      - APP_NODE_ID=vps
+      - INVENTORY_SECRET_KEY=${INVENTORY_SECRET_KEY:?Set identical INVENTORY_SECRET_KEY on VPS and NAS}
+      - FENCE_CHECK_URL=${FENCE_CHECK_URL:-}
+      - INVENTORY_TZ=${INVENTORY_TZ:-America/New_York}
+      - INVENTORY_COOKIE_SECURE=${INVENTORY_COOKIE_SECURE:-1}
+      - ZETTLE_CLIENT_ID=${ZETTLE_CLIENT_ID:-}
+      - ZETTLE_CLIENT_SECRET=${ZETTLE_CLIENT_SECRET:-}
+      - ZETTLE_REDIRECT_URI=${ZETTLE_REDIRECT_URI:-}
+      - ZETTLE_POLL_SECONDS=${ZETTLE_POLL_SECONDS:-300}
+    restart: unless-stopped
+
+  site:
+    image: asralis/ironclad-site:${IMAGE_TAG:-latest}
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  litestream:
+    image: litestream/litestream:0.3
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    volumes:
+      - farm-data:/app/data
+      - ./litestream/litestream.yml:/etc/litestream.yml:ro
+      - ${LITESTREAM_SSH_KEY_PATH:-./secrets/nas_sftp_id_ed25519}:/etc/litestream/id_ed25519:ro
+    environment:
+      - NAS_SSH_HOST=${NAS_SSH_HOST:?Set NAS SSH hostname or IP}
+      - NAS_SSH_PORT=${NAS_SSH_PORT:-22}
+      - NAS_LITESTREAM_USER=${NAS_LITESTREAM_USER:-farm-replica}
+      - NAS_REPLICA_PATH=${NAS_REPLICA_PATH:-/litestream/homestead}
+    depends_on:
+      - farm-app
+    restart: unless-stopped
+
+  beszel-agent:
+    image: henrygd/beszel-agent:latest
+    network_mode: host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - PORT=45876
+      - KEY=${BESZEL_AGENT_KEY:-}
+    restart: unless-stopped
+
+volumes:
+  farm-data:

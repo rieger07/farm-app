@@ -53,12 +53,17 @@ def reset_request_db_context(tokens: tuple[Token, Token]) -> None:
 
 def get_connection(*, isolation_level: str | None = "") -> sqlite3.Connection:
     """Open a configured SQLite connection with foreign keys and busy_timeout enabled."""
+    from shared.runtime_mode import is_readonly_mode
+
     db_path = get_db_path()
+    readonly = is_readonly_mode() and not is_demo_request()
     db_dir = os.path.dirname(db_path)
-    if db_dir:
+    if db_dir and not readonly:
         os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(db_path, timeout=10, isolation_level=isolation_level)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 10000")
+    if readonly:
+        conn.execute("PRAGMA query_only = ON")
     return conn

@@ -20,6 +20,10 @@
   </header>
 
   <div id="toast" class="notice" hidden></div>
+  {% set _rt_paused = (runtime_mode() != 'primary') %}
+  {% if _rt_paused %}
+  <div class="notice warn mb-md"><b>Temporarily paused for maintenance:</b> You can view pricing and availability below, but submitting reservations is paused for a few minutes.</div>
+  {% endif %}
 
   {% if not preorder_enabled %}
   <div class="card empty">
@@ -98,7 +102,7 @@
       </div>
       {% endif %}
       <div class="full">
-        <button type="submit" class="btn primary wide" id="r-btn">
+        <button type="submit" class="btn primary wide" id="r-btn" {% if _rt_paused %}disabled{% endif %}>
           {{ 'Join Waitlist →' if is_waitlist_mode else 'Reserve Now →' }}
         </button>
       </div>

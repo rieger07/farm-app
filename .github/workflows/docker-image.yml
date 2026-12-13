@@ -96,3 +96,22 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts
           ssh -p "$VPS_PORT" -i ~/.ssh/id_ed25519 "deploy@$VPS_HOST"
+
+  deploy_nas:
+    name: Pull matching images on NAS standby
+    needs: push_to_registry
+    if: ${{ vars.ENABLE_NAS_DEPLOY == 'true' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Trigger NAS standby image pull
+        env:
+          SSH_KEY: ${{ secrets.NAS_SSH_KEY }}
+          NAS_HOST: ${{ secrets.NAS_HOST }}
+          NAS_PORT: ${{ secrets.NAS_SSH_PORT }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "$NAS_PORT" -H "$NAS_HOST" >> ~/.ssh/known_hosts
+          ssh -p "$NAS_PORT" -i ~/.ssh/id_ed25519 "deploy@$NAS_HOST"

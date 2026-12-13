@@ -28,6 +28,7 @@ from inventory.web import (
     templates,
 )
 from shared.demo import DemoModeMiddleware, INVENTORY_BLOCKED_RULES, INVENTORY_DEMO_COOKIE
+from shared.runtime_mode import RuntimeModeMiddleware, is_fenced_by_peer, is_primary_mode
 from shared.web import RevalidatingStatic, mount_shared_static
 
 __all__ = ["app", "local_tz"]
@@ -42,7 +43,8 @@ async def lifespan(_: FastAPI):
         async def poll():
             await asyncio.sleep(5)
             while True:
-                await asyncio.to_thread(sync.sync_all)
+                if is_primary_mode() and not is_fenced_by_peer():
+                    await asyncio.to_thread(sync.sync_all)
                 await asyncio.sleep(interval)
 
         task = asyncio.create_task(poll())
@@ -52,6 +54,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="iron ledger", lifespan=lifespan)
+app.add_middleware(RuntimeModeMiddleware, redirect_fallback="/inventory")
 app.add_middleware(
     DemoModeMiddleware,
     app_name="inventory",

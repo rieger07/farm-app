@@ -14,6 +14,10 @@
   </header>
 
   <div id="toast" class="notice" hidden style="position:sticky;top:10px;z-index:20"></div>
+  {% set _rt_paused = (runtime_mode() != 'primary') %}
+  {% if _rt_paused %}
+  <div class="notice warn mb-md"><b>Temporarily paused for maintenance:</b> You can browse availability below, but claiming is paused for a few minutes.</div>
+  {% endif %}
 
   {% if not picking_enabled %}
   <div class="card empty">
@@ -35,7 +39,7 @@
     <form class="fgrid" onsubmit="identifyCustomer(event)">
       <label>Your name<input id="p-name" required placeholder="e.g. Sarah Miller"></label>
       <label>Phone or email<input id="p-contact" required placeholder="(555) 123-4567 or email"></label>
-      <div class="full"><button type="submit" class="btn primary wide" id="ident-btn">Continue to pick a {{ 'share' if is_share_mode else u.singular }} →</button></div>
+      <div class="full"><button type="submit" class="btn primary wide" id="ident-btn" {% if _rt_paused %}disabled{% endif %}>{% if _rt_paused %}Picking temporarily paused{% else %}Continue to pick a {{ 'share' if is_share_mode else u.singular }} →{% endif %}</button></div>
     </form>
   </div>
 

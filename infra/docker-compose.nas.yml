@@ -1,0 +1,157 @@
+# NAS Warm-Standby & Observability Stack
+# Runs farm-app & inventory in READ-ONLY mode by default, continuously restores Litestream
+# replicas, watches VPS health, switches Cloudflare DNS on failure, and hosts Ops + Monitoring.
+services:
+  farm-app:
+    image: asralis/farm-app:${IMAGE_TAG:-latest}
+    ports:
+      - "8501:8501"
+    volumes:
+      - farm-data-nas:/app/data
+    environment:
+      - FARM_DB_PATH=/app/data/homestead.db
+      - APP_MODE=readonly
+      - APP_NODE_ID=nas
+      - INVENTORY_SECRET_KEY=${INVENTORY_SECRET_KEY:?Set identical INVENTORY_SECRET_KEY on VPS and NAS}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_OCR_MODEL=${GEMINI_OCR_MODEL:-gemini-3.8-flash}
+      - GEMINI_OCR_THINKING_LEVEL=${GEMINI_OCR_THINKING_LEVEL:-LOW}
+    restart: unless-stopped
+
+  inventory:
+    image: asralis/farm-inventory:${IMAGE_TAG:-latest}
+    ports:
+      - "8600:8600"
+    volumes:
+      - farm-data-nas:/app/data
+    environment:
+      - FARM_DB_PATH=/app/data/homestead.db
+      - APP_MODE=readonly
+      - APP_NODE_ID=nas
+      - INVENTORY_SECRET_KEY=${INVENTORY_SECRET_KEY:?Set identical INVENTORY_SECRET_KEY on VPS and NAS}
+      - INVENTORY_TZ=${INVENTORY_TZ:-America/New_York}
+      - INVENTORY_COOKIE_SECURE=${INVENTORY_COOKIE_SECURE:-1}
+      - ZETTLE_CLIENT_ID=${ZETTLE_CLIENT_ID:-}
+      - ZETTLE_CLIENT_SECRET=${ZETTLE_CLIENT_SECRET:-}
+      - ZETTLE_REDIRECT_URI=${ZETTLE_REDIRECT_URI:-}
+      - ZETTLE_POLL_SECONDS=${ZETTLE_POLL_SECONDS:-300}
+    restart: unless-stopped
+
+  site:
+    image: asralis/ironclad-site:${IMAGE_TAG:-latest}
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+
+  standby-sync:
+    image: litestream/litestream:0.3
+    entrypoint: ["/bin/sh", "-c", "apk add --no-cache sqlite curl >/dev/null 2>&1 || true; exec /app/litestream/standby-sync.sh"]
+    volumes:
+      - farm-data-nas:/app/data
+      - ${NAS_BACKUP_ROOT:-/srv/farm-backups}:/backups
+      - ./litestream:/app/litestream:ro
+    environment:
+      - FARM_DB_PATH=/app/data/homestead.db
+      - REPLICA_DIR=/backups/litestream/homestead
+      - STANDBY_SYNC_INTERVAL=${STANDBY_SYNC_INTERVAL:-30}
+    restart: unless-stopped
+
+  snapshot-archive:
+    image: alpine:3.21
+    entrypoint: ["/bin/sh", "-c", "apk add --no-cache sqlite curl gzip rclone >/dev/null 2>&1 && while true; do /app/litestream/snapshot-archive.sh || true; sleep 3600; done"]
+    volumes:
+      - farm-data-nas:/app/data:ro
+      - ${NAS_BACKUP_ROOT:-/srv/farm-backups}:/backups
+      - ops-state:/state
+      - ./litestream:/app/litestream:ro
+    environment:
+      - FARM_DB_PATH=/app/data/homestead.db
+      - SNAPSHOT_DIR=/backups/snapshots
+      - SNAPSHOT_STATUS_JSON=/state/snapshot_status.json
+      - NTFY_URL=${NTFY_URL:-}
+      - NTFY_TOPIC=${NTFY_TOPIC:-}
+      - NTFY_TOKEN=${NTFY_TOKEN:-}
+      - RCLONE_REMOTE=${RCLONE_REMOTE:-}
+    restart: unless-stopped
+
+  failover-watchdog:
+    image: python:3.13-slim
+    command: ["python3", "/app/failover/watchdog.py"]
+    volumes:
+      - farm-data-nas:/app/data
+      - ops-state:/state
+      - ./failover:/app/failover:ro
+    environment:
+      - CF_ZONE_ID=${CF_ZONE_ID:?Set Cloudflare Zone ID}
+      - CF_API_TOKEN=${CF_API_TOKEN:?Set scoped Cloudflare DNS Edit token}
+      - CF_DNS_RECORDS=${CF_DNS_RECORDS:?Set comma-separated FQDNs}
+      - VPS_PUBLIC_IP=${VPS_PUBLIC_IP:?Set VPS public IP}
+      - NAS_PUBLIC_IP=${NAS_PUBLIC_IP:-}
+      - VPS_DIRECT_READYZ_URL=${VPS_DIRECT_READYZ_URL:?Set direct VPS /readyz URL}
+      - VPS_DIRECT_HOST_HEADER=${VPS_DIRECT_HOST_HEADER:-}
+      - VPS_PROXIED_READYZ_URL=${VPS_PROXIED_READYZ_URL:?Set proxied public /readyz URL}
+      - AUTO_FAILBACK_READONLY=${AUTO_FAILBACK_READONLY:-0}
+      - NTFY_URL=${NTFY_URL:-}
+      - NTFY_TOPIC=${NTFY_TOPIC:-}
+      - NTFY_TOKEN=${NTFY_TOKEN:-}
+      - HEALTHCHECKS_PING_URL=${HEALTHCHECKS_PING_URL:-}
+    restart: unless-stopped
+
+  ops-dashboard:
+    build:
+      context: ..
+      dockerfile: infra/ops-dashboard/Dockerfile
+    ports:
+      - "8700:8700"
+    volumes:
+      - farm-data-nas:/app/data
+      - ${NAS_BACKUP_ROOT:-/srv/farm-backups}:/backups
+      - ops-state:/state
+      - ${VPS_SSH_KEY_PATH:-./secrets/vps_id_ed25519}:/etc/failover/vps_id_ed25519:ro
+    environment:
+      - OPS_ADMIN_TOKEN=${OPS_ADMIN_TOKEN:?Set strong OPS_ADMIN_TOKEN}
+      - CF_ZONE_ID=${CF_ZONE_ID:?Set Cloudflare Zone ID}
+      - CF_API_TOKEN=${CF_API_TOKEN:?Set scoped Cloudflare DNS Edit token}
+      - CF_DNS_RECORDS=${CF_DNS_RECORDS:?Set comma-separated FQDNs}
+      - VPS_PUBLIC_IP=${VPS_PUBLIC_IP:?Set VPS public IP}
+      - NAS_PUBLIC_IP=${NAS_PUBLIC_IP:-}
+      - VPS_DIRECT_READYZ_URL=${VPS_DIRECT_READYZ_URL:?Set direct VPS /readyz URL}
+      - VPS_DIRECT_HOST_HEADER=${VPS_DIRECT_HOST_HEADER:-}
+      - VPS_SSH_TARGET=${VPS_SSH_TARGET:-}
+      - VPS_SSH_PORT=${VPS_SSH_PORT:-22}
+      - VPS_DATA_DIR=${VPS_DATA_DIR:-/var/lib/docker/volumes/farm-app_farm-data/_data}
+      - VPS_COMPOSE_DIR=${VPS_COMPOSE_DIR:-/opt/farm-app}
+      - NTFY_URL=${NTFY_URL:-}
+      - NTFY_TOPIC=${NTFY_TOPIC:-}
+      - NTFY_TOKEN=${NTFY_TOKEN:-}
+    restart: unless-stopped
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    ports:
+      - "3001:3001"
+    volumes:
+      - uptime-kuma-data:/app/data
+    restart: unless-stopped
+
+  beszel:
+    image: henrygd/beszel:latest
+    ports:
+      - "8090:8090"
+    volumes:
+      - beszel-data:/beszel_data
+    restart: unless-stopped
+
+  dozzle:
+    image: amir20/dozzle:latest
+    ports:
+      - "8888:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+
+volumes:
+  farm-data-nas:
+  ops-state:
+  uptime-kuma-data:
+  beszel-data:

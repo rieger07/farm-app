@@ -198,9 +198,15 @@ label.check-row input[type="checkbox"]{margin:0;flex-shrink:0}
 .demo-pill{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;background:var(--green);color:#fff;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase}
 .demo-banner-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 
+/* Shared runtime-mode (readonly / drain) failover banner */
+.mode-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 24px;font-size:13px;border-bottom:1px solid var(--line)}
+.mode-banner.readonly{background:var(--amber);color:var(--amberink);border-bottom-color:#e2c68f}
+.mode-banner.drain{background:var(--red);color:var(--redink);border-bottom-color:#e4b4ad}
+.mode-banner-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+
 /* Responsive breakpoint (shared across both apps) */
 @media(max-width:860px){
-  .demo-banner{padding:10px 14px}
+  .demo-banner,.mode-banner{padding:10px 14px}
   .demo-banner-actions{width:100%}
   .sidebar,.topbar{display:none}
   .content{padding:16px 14px 88px}

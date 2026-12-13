@@ -62,6 +62,17 @@ def list_migrations() -> list[tuple[int, str, ModuleType]]:
 
 def migrate() -> list[int]:
     """Enable WAL mode and apply any unapplied numbered migrations under a write lock."""
+    from shared.db.connection import is_demo_request
+    from shared.runtime_mode import is_readonly_mode
+
+    if is_readonly_mode() and not is_demo_request():
+        conn = get_connection(isolation_level=None)
+        try:
+            conn.execute("SELECT 1").fetchone()
+        finally:
+            conn.close()
+        return []
+
     migrations = list_migrations()
     conn: sqlite3.Connection = get_connection(isolation_level=None)
     applied_now: list[int] = []

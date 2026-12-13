@@ -10,6 +10,8 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from shared.runtime_mode import get_node_id, get_replica_lag_seconds, get_runtime_mode
+
 SHARED_STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
@@ -39,6 +41,9 @@ def mount_shared_static(app: FastAPI, templates: Jinja2Templates) -> None:
         name="shared_static",
     )
     templates.env.globals["shared_asset"] = shared_asset
+    templates.env.globals["runtime_mode"] = get_runtime_mode
+    templates.env.globals["node_id"] = get_node_id
+    templates.env.globals["replica_lag_seconds"] = get_replica_lag_seconds
 
 
 def safe_redirect_path(raw: str | None, fallback: str = "/") -> str:

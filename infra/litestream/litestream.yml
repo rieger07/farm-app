@@ -1,0 +1,18 @@
+# Litestream configuration for the VPS primary node.
+# Replicates /app/data/homestead.db continuously over SFTP (SSH key-only) to the NAS.
+# Your existing daily rclone -> Google Drive job remains the 30-day off-site cold DR tier.
+
+dbs:
+  - path: /app/data/homestead.db
+    meta-path: /app/data/.homestead.db-litestream
+    replicas:
+      - name: nas-sftp
+        type: sftp
+        host: "${NAS_SSH_HOST}:${NAS_SSH_PORT}"
+        user: "${NAS_LITESTREAM_USER}"
+        key-path: /etc/litestream/id_ed25519
+        path: "${NAS_REPLICA_PATH}"
+        sync-interval: 2s
+        snapshot-interval: 1h
+        retention: 168h
+        validation-interval: 6h

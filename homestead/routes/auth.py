@@ -3,7 +3,7 @@
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from homestead.db.core import (
     authenticate_user,
@@ -29,6 +29,7 @@ from shared.demo import (
     ensure_demo_db,
     is_demo_enabled,
 )
+from shared.runtime_mode import build_health_payload, build_ready_payload
 from shared.web import safe_redirect
 
 router = APIRouter()
@@ -57,7 +58,14 @@ def switch_merchant_submit(
 
 @router.get("/healthz")
 def healthz():
-    return {"ok": True}
+    payload, code = build_health_payload("homestead")
+    return JSONResponse(payload, status_code=code)
+
+
+@router.get("/readyz")
+def readyz():
+    payload, code = build_ready_payload("homestead")
+    return JSONResponse(payload, status_code=code)
 
 
 @router.get("/home")

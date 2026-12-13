@@ -1,5 +1,5 @@
 // Minimal service worker: lets /quick-sale load offline.
-const CACHE = 'il-v15';
+const CACHE = 'il-v16';
 const SHELL = ['/shared-static/theme.css', '/shared-static/qrcode.min.js', '/shared-static/pay_qr.js', '/shared-static/tz_detect.js', '/static/style.css', '/static/quicksale.js'];
 
 self.addEventListener('install', e => {
@@ -13,10 +13,12 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== location.origin) return;
+  // Never cache health or readiness probes.
+  if (url.pathname === '/healthz' || url.pathname === '/readyz') return;
   // Network-first for the quick-sale page, falling back to the last copy.
   if (url.pathname === '/quick-sale') {
     e.respondWith(fetch(req).then(r => {
-      if (r.ok && r.headers.get('x-demo-mode') !== '1') { const copy = r.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
+      if (r.ok && r.headers.get('x-demo-mode') !== '1' && r.headers.get('x-runtime-mode') !== 'readonly') { const copy = r.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
       return r;
     }).catch(() => caches.match(req)));
     return;

@@ -22,7 +22,9 @@ class FarmWebTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_full_farm_workflow(self):
-        self.assertEqual(self.c.get("/healthz").json(), {"ok": True})
+        health = self.c.get("/healthz")
+        self.assertEqual(health.status_code, 200)
+        self.assertTrue(health.json()["ok"])
 
         # Unauthenticated public homepage, privacy policy & terms for Google OAuth verification
         home_resp = self.c.get("/", follow_redirects=False)

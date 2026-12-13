@@ -31,6 +31,7 @@ DEMO_SESSION_MAX_AGE = 7 * 86400
 _BYPASS_EXACT = frozenset(
     {
         "/healthz",
+        "/readyz",
         "/sw.js",
         "/manifest.webmanifest",
         "/favicon.ico",
