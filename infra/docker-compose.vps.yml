@@ -10,7 +10,7 @@ services:
       - FARM_DB_PATH=/app/data/homestead.db
       - APP_MODE=${APP_MODE:-primary}
       - APP_NODE_ID=vps
-      - INVENTORY_SECRET_KEY=${INVENTORY_SECRET_KEY:?Set identical INVENTORY_SECRET_KEY on VPS and NAS}
+      - INVENTORY_SECRET_KEY=${INVENTORY_SECRET_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_OCR_MODEL=${GEMINI_OCR_MODEL:-gemini-3.8-flash}
       - GEMINI_OCR_THINKING_LEVEL=${GEMINI_OCR_THINKING_LEVEL:-LOW}
@@ -26,7 +26,7 @@ services:
       - FARM_DB_PATH=/app/data/homestead.db
       - APP_MODE=${APP_MODE:-primary}
       - APP_NODE_ID=vps
-      - INVENTORY_SECRET_KEY=${INVENTORY_SECRET_KEY:?Set identical INVENTORY_SECRET_KEY on VPS and NAS}
+      - INVENTORY_SECRET_KEY=${INVENTORY_SECRET_KEY:-}
       - FENCE_CHECK_URL=${FENCE_CHECK_URL:-}
       - INVENTORY_TZ=${INVENTORY_TZ:-America/New_York}
       - INVENTORY_COOKIE_SECURE=${INVENTORY_COOKIE_SECURE:-1}
