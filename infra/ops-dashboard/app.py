@@ -288,6 +288,16 @@ def dashboard(request: Request, msg: str = ""):
     ) or "<li>No failover events recorded yet.</li>"
 
     can_ro_failback = nas_mode == "readonly" and bool(vps_hs.get("ready"))
+    vps_fp = vps_hs.get("db_fingerprint")
+    nas_fp = nas_hs.get("db_fingerprint")
+    if vps_fp and nas_fp:
+        sync_badge = (
+            f'<span class="pill green">Data In Sync ({html.escape(str(nas_fp))})</span>'
+            if vps_fp == nas_fp
+            else f'<span class="pill amber">Syncing ({html.escape(str(nas_fp))} != {html.escape(str(vps_fp))})</span>'
+        )
+    else:
+        sync_badge = ""
     last_out = html.escape(last_action.get("output", "")) if last_action else ""
     msg_html = f'<div class="notice">{html.escape(msg)}</div>' if msg else ""
 
@@ -326,14 +336,15 @@ ul{{padding-left:18px;font-size:13px;line-height:1.5}}
     <h2>VPS (Primary Host)</h2>
     <p><span class="pill {'green' if vps_hs.get('reachable') else 'red'}">{'Reachable' if vps_hs.get('reachable') else 'Unreachable'}</span>
        <span class="pill {'green' if vps_hs.get('ready') else 'amber'}">{html.escape(str(vps_hs.get('mode', 'unknown')))}</span></p>
-    <p style="font-size:13px">Schema: <b>v{html.escape(str(vps_hs.get('db_schema_version','-')))}</b> · In-flight: <b>{html.escape(str(vps_hs.get('in_flight','-')))}</b> · Uptime: <b>{html.escape(str(vps_hs.get('uptime_seconds','-')))}s</b></p>
+    <p style="font-size:13px">Schema: <b>v{html.escape(str(vps_hs.get('db_schema_version','-')))}</b> · Data hash: <code>{html.escape(str(vps_fp or '-'))}</code> · In-flight: <b>{html.escape(str(vps_hs.get('in_flight','-')))}</b> · Uptime: <b>{html.escape(str(vps_hs.get('uptime_seconds','-')))}s</b></p>
     {'<small style="color:#8b261d">' + html.escape(str(vps_hs.get('error',''))) + '</small>' if not vps_hs.get('reachable') else ''}
   </div>
   <div class="card">
     <h2>NAS (Standby Host)</h2>
     <p><span class="pill {'green' if nas_hs.get('reachable') and nas_inv.get('reachable') else 'red'}">{'Apps Healthy' if nas_hs.get('reachable') and nas_inv.get('reachable') else 'Degraded'}</span>
-       <span class="pill {'amber' if nas_mode == 'readonly' else ('green' if nas_mode == 'primary' else 'red')}">{html.escape(nas_mode)}</span></p>
-    <p style="font-size:13px">Schema: <b>v{html.escape(str(nas_hs.get('db_schema_version','-')))}</b> · Replica lag: <b>{html.escape(str(nas_hs.get('replica_lag_seconds','-')))}s</b></p>
+       <span class="pill {'amber' if nas_mode == 'readonly' else ('green' if nas_mode == 'primary' else 'red')}">{html.escape(nas_mode)}</span>
+       {sync_badge}</p>
+    <p style="font-size:13px">Schema: <b>v{html.escape(str(nas_hs.get('db_schema_version','-')))}</b> · Data hash: <code>{html.escape(str(nas_fp or '-'))}</code> · Replica lag: <b>{html.escape(str(nas_hs.get('replica_lag_seconds','-')))}s</b></p>
     <p style="font-size:13px">Last snapshot: <b>{html.escape(str(snap.get('timestamp_utc','none')))}</b> ({html.escape(str(snap.get('integrity','-')))} · users={html.escape(str(snap.get('counts',{}).get('users','-')))} batches={html.escape(str(snap.get('counts',{}).get('batches','-')))} sales={html.escape(str(snap.get('counts',{}).get('sales','-')))})</p>
   </div>
 </div>

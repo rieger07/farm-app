@@ -6,20 +6,30 @@
   <h1 style="font-size:26px;margin-top:8px">{{ 'Create your account' if first_setup else 'Sign in' }}</h1>
   <p class="sub">{{ 'Set up the first admin account to get started.' if first_setup else 'Track batches, feed runs, and harvests.' }}</p>
   {% if msg %}<div class="notice err">{{ msg }}</div>{% endif %}
+  {% set _rt_mode = runtime_mode() %}
+  {% set _rt_paused = (_rt_mode != 'primary') %}
+  {% if _rt_paused %}
+  <div class="notice warn mb-sm">
+    <b>{{ 'Read-Only Standby Mode' if _rt_mode == 'readonly' else 'Maintenance Drain' }} ({{ node_id() }}):</b>
+    New sign-ins and changes are temporarily paused. Existing signed-in sessions can still view data.
+  </div>
+  {% elif request.query_params.get('mode_msg') %}
+  <div class="notice warn mb-sm">{{ request.query_params.get('mode_msg') }}</div>
+  {% endif %}
 
   {% if first_setup %}
   <form method="post" action="/register" class="stack" style="margin-top:16px">
     <input type="hidden" name="timezone" data-auto-tz="1">
-    <label>Display name<input name="display_name" placeholder="e.g. Steve" required></label>
-    <label>Username<input name="username" required autocomplete="username"></label>
-    <label>Password<input name="password" type="password" minlength="4" required autocomplete="new-password"></label>
-    <button class="btn primary wide">Create admin &amp; sign in</button>
+    <label>Display name<input name="display_name" placeholder="e.g. Steve" required {% if _rt_paused %}disabled{% endif %}></label>
+    <label>Username<input name="username" required autocomplete="username" {% if _rt_paused %}disabled{% endif %}></label>
+    <label>Password<input name="password" type="password" minlength="4" required autocomplete="new-password" {% if _rt_paused %}disabled{% endif %}></label>
+    <button class="btn primary wide" {% if _rt_paused %}disabled{% endif %}>{{ 'Sign-in paused (Read-Only)' if _rt_paused else 'Create admin & sign in' }}</button>
   </form>
   {% else %}
   <form method="post" action="/login" class="stack" style="margin-top:16px">
-    <label>Username<input name="username" required autocomplete="username"></label>
-    <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
-    <button class="btn primary wide">Sign in</button>
+    <label>Username<input name="username" required autocomplete="username" {% if _rt_paused %}disabled{% endif %}></label>
+    <label>Password<input name="password" type="password" required autocomplete="current-password" {% if _rt_paused %}disabled{% endif %}></label>
+    <button class="btn primary wide" {% if _rt_paused %}disabled{% endif %}>{{ 'Sign-in paused (Read-Only)' if _rt_paused else 'Sign in' }}</button>
   </form>
   {% if reg_open %}
   <details style="margin-top:18px;border-top:1px solid var(--line);padding-top:14px">

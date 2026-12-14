@@ -54,6 +54,7 @@ class RuntimeModeTest(unittest.TestCase):
             self.assertEqual(body["node_id"], "vps-test")
             self.assertEqual(body["mode"], "primary")
             self.assertGreater(body["db_schema_version"], 0)
+            self.assertEqual(len(body["db_fingerprint"]), 12)
             self.assertEqual(h.headers.get("x-runtime-mode"), "primary")
             self.assertEqual(h.headers.get("x-node-id"), "vps-test")
 
@@ -104,6 +105,12 @@ class RuntimeModeTest(unittest.TestCase):
         form_resp = hs_client.post("/login", data={"username": "a", "password": "b"}, follow_redirects=False)
         self.assertEqual(form_resp.status_code, 303)
         self.assertIn("mode_msg=", form_resp.headers.get("location", ""))
+
+        # /login renders readonly banner and disables form inputs
+        for fastapi_app in (homestead_app, inventory_app):
+            login_html = TestClient(fastapi_app).get("/login").text
+            self.assertIn("Read-Only Standby Mode", login_html)
+            self.assertIn("Sign-in paused (Read-Only)", login_html)
 
         # /healthz and /readyz both remain 200 in readonly mode
         self.assertEqual(hs_client.get("/healthz").status_code, 200)

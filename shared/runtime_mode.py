@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -131,8 +132,30 @@ def is_fenced_by_peer() -> bool:
     return fenced
 
 
-def _probe_db() -> tuple[bool, int | None, str | None, str | None]:
-    """Verify the primary SQLite database is readable and return (ok, schema_version, mtime_utc, error)."""
+def _compute_db_fingerprint(conn: sqlite3.Connection) -> str:
+    """Compute a fast, zero-PII logical fingerprint across all tables (identical across WAL and DELETE modes)."""
+    h = hashlib.sha256()
+    tables = [
+        str(row[0])
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        ).fetchall()
+    ]
+    for tbl in tables:
+        safe_tbl = tbl.replace('"', '""')
+        try:
+            cnt, max_rid = conn.execute(
+                f'SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM "{safe_tbl}"'
+            ).fetchone()
+        except sqlite3.OperationalError:
+            cnt = conn.execute(f'SELECT COUNT(*) FROM "{safe_tbl}"').fetchone()[0]
+            max_rid = 0
+        h.update(f"{tbl}:{cnt}:{max_rid}\n".encode("utf-8"))
+    return h.hexdigest()[:12]
+
+
+def _probe_db() -> tuple[bool, int | None, str | None, str | None, str | None]:
+    """Verify the primary SQLite database is readable and return (ok, schema_version, mtime_utc, fingerprint, error)."""
     db_path = Path(get_primary_db_path())
     mtime_utc: str | None = None
     try:
@@ -158,9 +181,10 @@ def _probe_db() -> tuple[bool, int | None, str | None, str | None]:
             v_row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
             if v_row and v_row[0] is not None:
                 version = int(v_row[0])
-        return True, version, mtime_utc, None
+        fingerprint = _compute_db_fingerprint(conn)
+        return True, version, mtime_utc, fingerprint, None
     except Exception as exc:
-        return False, None, mtime_utc, str(exc)
+        return False, None, mtime_utc, None, str(exc)
     finally:
         if conn is not None:
             try:
@@ -172,7 +196,7 @@ def _probe_db() -> tuple[bool, int | None, str | None, str | None]:
 def build_health_payload(service: str) -> tuple[dict, int]:
     """Build liveness payload and HTTP status code for /healthz."""
     mode = get_runtime_mode()
-    db_ok, schema_version, db_mtime_utc, db_error = _probe_db()
+    db_ok, schema_version, db_mtime_utc, db_fingerprint, db_error = _probe_db()
     payload: dict = {
         "ok": db_ok,
         "status": "ok" if db_ok else "error",
@@ -182,6 +206,7 @@ def build_health_payload(service: str) -> tuple[dict, int]:
         "db_ok": db_ok,
         "db_schema_version": schema_version,
         "db_mtime_utc": db_mtime_utc,
+        "db_fingerprint": db_fingerprint,
         "replica_lag_seconds": get_replica_lag_seconds(),
         "in_flight": get_in_flight_requests(),
         "uptime_seconds": int(time.monotonic() - _START_TIME),
