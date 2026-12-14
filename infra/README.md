@@ -11,6 +11,17 @@ Avoid exposing Synology SSH publicly:
 2. Scope VPS `AllowedIPs` strictly to `<wg-subnet>, <nas-lan-ip>/32` (never `0.0.0.0/0`).
 3. On the Pi, firewall the VPS peer so it can reach only `<nas-lan-ip>` ports `22` (SFTP) and `8700` (Ops fence API).
 4. Keep NAS -> VPS SSH (`VPS_SSH_TARGET`) on the VPS public IP so Synology requires zero WireGuard install or static routes.
+5. Lock down the NAS -> VPS key on the VPS using `infra/failover/scripts/vps-failover-helper.sh`:
+   - Copy `vps-failover-helper.sh` to `/root/failover-helper.sh` (`chmod 700 /root/failover-helper.sh`).
+   - Add to `/etc/sudoers.d/deploy-failover`:
+     ```text
+     Defaults:deploy env_keep += "SSH_ORIGINAL_COMMAND"
+     deploy ALL=(root) NOPASSWD: /root/failover-helper.sh
+     ```
+   - Add to `/home/deploy/.ssh/authorized_keys`:
+     ```text
+     command="sudo /root/failover-helper.sh",restrict ssh-ed25519 <NAS_VPS_PUBKEY> nas-failover
+     ```
 
 Create a key-only SFTP user `farm-replica` on the NAS chrooted to `/srv/farm-backups`:
 ```text
