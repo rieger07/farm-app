@@ -17,13 +17,16 @@ def get_primary_db_path() -> str:
 
 
 def get_demo_db_path() -> str:
-    """Return the isolated demo SQLite database path alongside the primary DB."""
+    """Return the isolated demo SQLite database path alongside the primary DB (or /tmp if unwritable)."""
     explicit = os.environ.get("DEMO_DB_PATH", "").strip()
     if explicit:
         return explicit
     primary = Path(get_primary_db_path())
     suffix = primary.suffix or ".db"
-    return str(primary.with_name(f"{primary.stem}_demo{suffix}"))
+    demo_name = f"{primary.stem}_demo{suffix}"
+    if primary.parent.exists() and not os.access(primary.parent, os.W_OK):
+        return str(Path("/tmp") / demo_name)
+    return str(primary.with_name(demo_name))
 
 
 def get_db_path() -> str:

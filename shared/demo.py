@@ -308,7 +308,7 @@ def _rebuild_demo_db_locked(demo_path: str, *, manual_reset: bool) -> None:
     src_conn: sqlite3.Connection | None = None
     dst_conn: sqlite3.Connection | None = None
     try:
-        tokens = set_request_db_context(tmp_path, demo_mode=False)
+        tokens = set_request_db_context(tmp_path, demo_mode=True)
         try:
             migrate()
         finally:

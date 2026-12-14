@@ -7,6 +7,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends sqlite3 openssh-client curl \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=litestream/litestream:0.3 /usr/local/bin/litestream /usr/local/bin/litestream
+
 WORKDIR /app
 COPY infra/ops-dashboard/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt

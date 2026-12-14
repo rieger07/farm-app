@@ -27,6 +27,7 @@ mkdir -p "$DB_DIR"
 printf 'primary\n' > "$MODE_FILE"
 
 echo "[promote-nas] 4. Ensuring SQLite WAL mode and appuser write permissions on promoted NAS DB..."
+chmod 777 "$DB_DIR"
 chmod 666 "$DB_PATH"
 sqlite3 "$DB_PATH" "PRAGMA journal_mode=WAL; PRAGMA integrity_check;"
 chmod 666 "${DB_PATH}"* 2>/dev/null || true

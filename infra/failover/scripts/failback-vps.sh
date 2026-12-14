@@ -42,12 +42,15 @@ ssh -p "$VPS_SSH_PORT" -i "$VPS_SSH_KEY" -o StrictHostKeyChecking=accept-new -o 
 rm -f "$snap"
 
 echo "[failback] 5. Rotating old NAS Litestream replica generation and unlocking SFTP directory..."
+prev_replica="${REPLICA_DIR}.pre-failback-${ts}"
 if [ -d "$REPLICA_DIR" ]; then
-  chmod -R u+w "$REPLICA_DIR" || true
-  mv "$REPLICA_DIR" "${REPLICA_DIR}.pre-failback-${ts}"
+  chmod -R ug+w "$REPLICA_DIR" || true
+  mkdir -p "$prev_replica"
+  mv "$REPLICA_DIR"/* "$prev_replica"/ 2>/dev/null || true
+else
+  mkdir -p "$REPLICA_DIR"
+  chmod 775 "$REPLICA_DIR"
 fi
-mkdir -p "$REPLICA_DIR"
-chmod 755 "$REPLICA_DIR"
 
 echo "[failback] 6. Promoting VPS to primary and restarting VPS Litestream..."
 vps_cmd "promote"

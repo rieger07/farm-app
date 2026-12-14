@@ -17,6 +17,7 @@ import ssl
 import subprocess
 import sys
 from urllib.parse import urlsplit
+import urllib.error
 import urllib.request
 
 from fastapi import FastAPI, Form, Request
@@ -133,6 +134,15 @@ def _probe_json(url: str, *, host_header: str = "", insecure_tls: bool = False) 
             data["reachable"] = True
             data["http_status"] = resp.status
             return data
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read().decode("utf-8")
+            data = json.loads(raw) if raw.strip().startswith("{") else {"error": str(exc)}
+            data["reachable"] = True
+            data["http_status"] = exc.code
+            return data
+        except Exception:
+            return {"reachable": False, "error": str(exc)}
     except Exception as exc:
         return {"reachable": False, "error": str(exc)}
 

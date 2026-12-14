@@ -112,6 +112,10 @@ class RuntimeModeTest(unittest.TestCase):
             self.assertIn("Read-Only Standby Mode", login_html)
             self.assertIn("Sign-in paused (Read-Only)", login_html)
 
+        # /demo still initializes and redirects cleanly in readonly mode
+        demo_resp = hs_client.get("/demo", follow_redirects=False)
+        self.assertEqual(demo_resp.status_code, 303)
+
         # /healthz and /readyz both remain 200 in readonly mode
         self.assertEqual(hs_client.get("/healthz").status_code, 200)
         self.assertEqual(hs_client.get("/readyz").status_code, 200)
