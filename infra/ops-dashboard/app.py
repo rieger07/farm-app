@@ -297,9 +297,13 @@ def dashboard(request: Request, msg: str = ""):
         for ev in reversed(state.get("events", [])[-15:])
     ) or "<li>No failover events recorded yet.</li>"
 
-    can_ro_failback = nas_mode == "readonly" and (
-        bool(vps_hs.get("ready")) or (bool(vps_hs.get("reachable")) and vps_hs.get("mode") == "drain")
+    vps_healthy_primary = bool(vps_hs.get("ready")) and vps_hs.get("mode") == "primary"
+    can_ro_failback = (
+        nas_mode == "readonly"
+        and (active != "VPS" or vps_hs.get("mode") == "drain")
+        and (bool(vps_hs.get("ready")) or (bool(vps_hs.get("reachable")) and vps_hs.get("mode") == "drain"))
     )
+    can_promote_nas = nas_mode != "primary" and not (active == "VPS" and vps_healthy_primary)
     vps_fp = vps_hs.get("db_fingerprint")
     nas_fp = nas_hs.get("db_fingerprint")
     if vps_fp and nas_fp:
@@ -378,8 +382,8 @@ ul{{padding-left:18px;font-size:13px;line-height:1.5}}
     </form>
     <form method="post" action="/actions/promote-nas">
       <input type="hidden" name="csrf" value="{csrf}">
-      <input class="confirm" name="confirm_text" placeholder="Type PROMOTE to unlock RW" required>
-      <button class="btn danger" type="submit">Promote NAS → Read-Write</button>
+      <input class="confirm" name="confirm_text" placeholder="Type PROMOTE to unlock RW" required {'disabled' if not can_promote_nas else ''}>
+      <button class="btn danger" type="submit" {'disabled' if not can_promote_nas else ''}>Promote NAS → Read-Write</button>
     </form>
     <form method="post" action="/actions/failback-rw">
       <input type="hidden" name="csrf" value="{csrf}">
@@ -471,6 +475,14 @@ def action_promote_nas(request: Request, csrf: str = Form(...), confirm_text: st
         return RedirectResponse("/login", status_code=303)
     if confirm_text.strip() != "PROMOTE":
         return RedirectResponse("/?msg=Type+PROMOTE+exactly+to+confirm+read-write+promotion.", status_code=303)
+    dns = _dns_summary()
+    vps_hs = _probe_json(
+        os.environ.get("VPS_DIRECT_READYZ_URL", "").strip(),
+        host_header=os.environ.get("VPS_DIRECT_HOST_HEADER", "").strip(),
+        insecure_tls=True,
+    )
+    if dns.get("active_primary") == "VPS" and vps_hs.get("ready") and vps_hs.get("mode") == "primary":
+        return RedirectResponse("/?msg=Blocked:+VPS+is+healthy+primary.+Drain+VPS+first+before+promoting+NAS.", status_code=303)
     res = _run_guarded_command("promote_nas_rw", ["sh", str(SCRIPTS_DIR / "promote-nas.sh")])
     return RedirectResponse(f"/?msg=Promote+finished+(ok={res['ok']})", status_code=303)
 
