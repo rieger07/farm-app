@@ -293,7 +293,7 @@ def dashboard(request: Request, msg: str = ""):
     ) or "<tr><td colspan='3'>Cloudflare DNS not configured.</td></tr>"
 
     events_html = "".join(
-        f"<li><code>{html.escape(str(ev.get('timestamp_utc','')))}</code> <b>{html.escape(str(ev.get('kind','')))}</b> — {html.escape(str(ev.get('detail','')))}</li>"
+        f"<li><time class=\"local-ts\" datetime=\"{html.escape(str(ev.get('timestamp_utc','')))}\" title=\"{html.escape(str(ev.get('timestamp_utc','')))}\"><code>{html.escape(str(ev.get('timestamp_utc','')))}</code></time> <b>{html.escape(str(ev.get('kind','')))}</b> — {html.escape(str(ev.get('detail','')))}</li>"
         for ev in reversed(state.get("events", [])[-15:])
     ) or "<li>No failover events recorded yet.</li>"
 
@@ -317,6 +317,13 @@ def dashboard(request: Request, msg: str = ""):
     last_out = html.escape(last_action.get("output", "")) if last_action else ""
     msg_html = f'<div class="notice">{html.escape(msg)}</div>' if msg else ""
 
+    now_utc = _utc_now()
+    snap_ts = str(snap.get("timestamp_utc") or "")
+    snap_ts_html = (
+        f'<time class="local-ts" datetime="{html.escape(snap_ts)}" title="{html.escape(snap_ts)}">{html.escape(snap_ts)}</time>'
+        if snap_ts
+        else "none"
+    )
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Farm Ops · Primary / Standby Console</title>
@@ -343,7 +350,7 @@ ul{{padding-left:18px;font-size:13px;line-height:1.5}}
 {msg_html}
 <div class="banner {banner_cls}">
   <div><h1>Active Primary: {html.escape(active)}</h1>
-  <small>NAS Mode: <b>{html.escape(nas_mode.upper())}</b> · Updated {_utc_now()}</small></div>
+  <small>NAS Mode: <b>{html.escape(nas_mode.upper())}</b> · Updated <time class="local-ts" datetime="{now_utc}" title="{now_utc}">{now_utc}</time> <span style="opacity:.75">(UTC: <code>{now_utc}</code>)</span></small></div>
   <a href="/" class="btn" style="width:auto;text-decoration:none;color:inherit">Refresh</a>
 </div>
 
@@ -361,7 +368,7 @@ ul{{padding-left:18px;font-size:13px;line-height:1.5}}
        <span class="pill {'amber' if nas_mode == 'readonly' else ('green' if nas_mode == 'primary' else 'red')}">{html.escape(nas_mode)}</span>
        {sync_badge}</p>
     <p style="font-size:13px">Schema: <b>v{html.escape(str(nas_hs.get('db_schema_version','-')))}</b> · Data hash: <code>{html.escape(str(nas_fp or '-'))}</code> · Replica lag: <b>{html.escape(str(nas_hs.get('replica_lag_seconds','-')))}s</b></p>
-    <p style="font-size:13px">Last snapshot: <b>{html.escape(str(snap.get('timestamp_utc','none')))}</b> ({html.escape(str(snap.get('integrity','-')))} · users={html.escape(str(snap.get('counts',{}).get('users','-')))} batches={html.escape(str(snap.get('counts',{}).get('batches','-')))} sales={html.escape(str(snap.get('counts',{}).get('sales','-')))})</p>
+    <p style="font-size:13px">Last snapshot: <b>{snap_ts_html}</b> ({html.escape(str(snap.get('integrity','-')))} · users={html.escape(str(snap.get('counts',{}).get('users','-')))} batches={html.escape(str(snap.get('counts',{}).get('batches','-')))} sales={html.escape(str(snap.get('counts',{}).get('sales','-')))})</p>
   </div>
 </div>
 
@@ -405,7 +412,20 @@ ul{{padding-left:18px;font-size:13px;line-height:1.5}}
 </div>
 
 {f'<div class="card"><h2>Last Action Output ({html.escape(str(last_action.get("action","")))} · rc={html.escape(str(last_action.get("returncode","")))})</h2><pre>{last_out}</pre></div>' if last_action else ''}
-</div></body></html>"""
+</div>
+<script>
+document.querySelectorAll('time.local-ts[datetime]').forEach(function(el) {{
+  var d = new Date(el.getAttribute('datetime'));
+  if (!isNaN(d.getTime())) {{
+    el.textContent = d.toLocaleString(undefined, {{
+      year: 'numeric', month: 'short', day: 'numeric',
+      hour: 'numeric', minute: '2-digit', second: '2-digit',
+      timeZoneName: 'short'
+    }});
+  }}
+}});
+</script>
+</body></html>"""
 
 
 def _check_post_auth(request: Request, csrf: str) -> bool:
