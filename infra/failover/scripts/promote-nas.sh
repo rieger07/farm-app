@@ -26,8 +26,10 @@ echo "[promote-nas] 3. Switching NAS runtime mode to primary (Read-Write)..."
 mkdir -p "$DB_DIR"
 printf 'primary\n' > "$MODE_FILE"
 
-echo "[promote-nas] 4. Ensuring SQLite WAL mode is active on promoted NAS DB..."
+echo "[promote-nas] 4. Ensuring SQLite WAL mode and appuser write permissions on promoted NAS DB..."
+chmod 666 "$DB_PATH"
 sqlite3 "$DB_PATH" "PRAGMA journal_mode=WAL; PRAGMA integrity_check;"
+chmod 666 "${DB_PATH}"* 2>/dev/null || true
 
 echo "[promote-nas] 5. Ensuring Cloudflare DNS points to NAS..."
 python3 "$CF_DNS_SCRIPT" switch nas

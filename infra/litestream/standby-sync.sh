@@ -56,6 +56,11 @@ sync_once() {
     return 1
   fi
 
+  # Switch restored standby copy from WAL to DELETE journal mode so non-root
+  # readers (?mode=ro + PRAGMA query_only=ON) never need to create -shm files.
+  sqlite3 "$tmp_db" 'PRAGMA journal_mode=DELETE;' >/dev/null
+  rm -f "${tmp_db}-wal" "${tmp_db}-shm"
+
   chmod 644 "$tmp_db"
   mv -f "$tmp_db" "$DB_PATH"
   rm -f "${DB_PATH}-wal" "${DB_PATH}-shm"
