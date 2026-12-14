@@ -7,13 +7,16 @@ import fcntl
 import hashlib
 import hmac
 import html
+import http.client
 import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import ssl
 import subprocess
 import sys
+from urllib.parse import urlsplit
 import urllib.request
 
 from fastapi import FastAPI, Form, Request
@@ -100,6 +103,28 @@ def _probe_json(url: str, *, host_header: str = "", insecure_tls: bool = False) 
     headers = {"Accept": "application/json", "User-Agent": "farm-ops/1.0"}
     if host_header:
         headers["Host"] = host_header
+    parts = urlsplit(url)
+    if parts.scheme == "https" and host_header:
+        ctx = ssl._create_unverified_context() if insecure_tls else ssl.create_default_context()
+        port = parts.port or 443
+        path = parts.path or "/"
+        if parts.query:
+            path = f"{path}?{parts.query}"
+        conn = http.client.HTTPSConnection(parts.hostname or "", port, timeout=4, context=ctx)
+        try:
+            sock = socket.create_connection((parts.hostname or "", port), timeout=4)
+            conn.sock = ctx.wrap_socket(sock, server_hostname=host_header)
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8")
+            data = json.loads(raw) if raw.strip().startswith("{") else {"raw": raw[:200]}
+            data["reachable"] = True
+            data["http_status"] = resp.status
+            return data
+        except Exception as exc:
+            return {"reachable": False, "error": str(exc)}
+        finally:
+            conn.close()
     ctx = ssl._create_unverified_context() if insecure_tls else None
     req = urllib.request.Request(url, headers=headers)
     try:

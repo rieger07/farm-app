@@ -8,11 +8,14 @@ to read-write, and never auto-fails back if NAS has been manually promoted to pr
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import http.client
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import time
+from urllib.parse import urlsplit
 import urllib.request
 
 from cf_dns import detect_public_ip, switch_dns_target
@@ -102,6 +105,25 @@ def _http_ready(url: str, *, host_header: str = "", insecure_tls: bool = False) 
     headers = {"Accept": "application/json", "User-Agent": "farm-watchdog/1.0"}
     if host_header:
         headers["Host"] = host_header
+    parts = urlsplit(url)
+    if parts.scheme == "https" and host_header:
+        ctx = ssl._create_unverified_context() if insecure_tls else ssl.create_default_context()
+        port = parts.port or 443
+        path = parts.path or "/"
+        if parts.query:
+            path = f"{path}?{parts.query}"
+        conn = http.client.HTTPSConnection(parts.hostname or "", port, timeout=6, context=ctx)
+        try:
+            sock = socket.create_connection((parts.hostname or "", port), timeout=6)
+            conn.sock = ctx.wrap_socket(sock, server_hostname=host_header)
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            resp.read()
+            return resp.status == 200
+        except Exception:
+            return False
+        finally:
+            conn.close()
     ctx = ssl._create_unverified_context() if insecure_tls else None
     req = urllib.request.Request(url, headers=headers)
     try:
