@@ -124,6 +124,15 @@ services:
       - NTFY_URL=${NTFY_URL:-}
       - NTFY_TOPIC=${NTFY_TOPIC:-}
       - NTFY_TOKEN=${NTFY_TOKEN:-}
+      - NAS_LAN_HOST=${NAS_LAN_HOST:-192.168.50.216}
+      - OPS_URL_FARM=${OPS_URL_FARM:-https://farm.ironcladsystems.dev}
+      - OPS_URL_LEDGER=${OPS_URL_LEDGER:-https://ledger.ironcladsystems.dev}
+      - OPS_URL_SITE=${OPS_URL_SITE:-https://ironcladsystems.dev}
+      - OPS_URL_KUMA=${OPS_URL_KUMA:-}
+      - OPS_URL_BESZEL=${OPS_URL_BESZEL:-}
+      - OPS_URL_DOZZLE=${OPS_URL_DOZZLE:-}
+      - OPS_URL_NPM=${OPS_URL_NPM:-}
+      - OPS_EXTRA_LINKS=${OPS_EXTRA_LINKS:-}
     restart: unless-stopped
 
   uptime-kuma:

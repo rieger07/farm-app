@@ -147,6 +147,30 @@ def _probe_json(url: str, *, host_header: str = "", insecure_tls: bool = False) 
         return {"reachable": False, "error": str(exc)}
 
 
+def _quick_links() -> list[tuple[str, str, str]]:
+    """Return (group, label, url) links for the Admin Services command center."""
+    nas_lan = os.environ.get("NAS_LAN_HOST", "").strip() or "192.168.50.216"
+    candidates = [
+        ("Apps", "Homestead Planner", os.environ.get("OPS_URL_FARM", "").strip() or "https://farm.ironcladsystems.dev"),
+        ("Apps", "Iron Ledger", os.environ.get("OPS_URL_LEDGER", "").strip() or "https://ledger.ironcladsystems.dev"),
+        ("Apps", "Marketing Site", os.environ.get("OPS_URL_SITE", "").strip() or "https://ironcladsystems.dev"),
+        ("Observability", "Uptime Kuma", os.environ.get("OPS_URL_KUMA", "").strip() or f"http://{nas_lan}:12005"),
+        ("Observability", "Beszel Metrics", os.environ.get("OPS_URL_BESZEL", "").strip() or f"http://{nas_lan}:12006"),
+        ("Observability", "Dozzle Logs", os.environ.get("OPS_URL_DOZZLE", "").strip() or f"http://{nas_lan}:12007"),
+        ("Infra", "Nginx Proxy Manager", os.environ.get("OPS_URL_NPM", "").strip()),
+        ("Infra", "Cloudflare DNS", os.environ.get("OPS_URL_CLOUDFLARE", "").strip() or "https://dash.cloudflare.com"),
+        ("Infra", "Healthchecks.io", os.environ.get("OPS_URL_HEALTHCHECKS", "").strip() or "https://healthchecks.io"),
+        ("Infra", "GitHub Releases", os.environ.get("OPS_URL_GITHUB", "").strip() or "https://github.com/rieger07/farm-app/releases"),
+    ]
+    extra = os.environ.get("OPS_EXTRA_LINKS", "").strip()
+    for item in extra.split(","):
+        if "|" in item:
+            lbl, url = item.split("|", 1)
+            if lbl.strip() and url.strip():
+                candidates.append(("Custom", lbl.strip(), url.strip()))
+    return [(g, lbl, url) for g, lbl, url in candidates if url]
+
+
 def _dns_summary() -> dict:
     zone_id = os.environ.get("CF_ZONE_ID", "").strip()
     token = os.environ.get("CF_API_TOKEN", "").strip()
@@ -324,6 +348,10 @@ def dashboard(request: Request, msg: str = ""):
         if snap_ts
         else "none"
     )
+    links_html = "".join(
+        f'<a class="qlink" href="{html.escape(url)}" target="_blank" rel="noopener"><small>{html.escape(grp)}</small><b>{html.escape(lbl)} ↗</b></a>'
+        for grp, lbl, url in _quick_links()
+    )
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Farm Ops · Primary / Standby Console</title>
@@ -345,6 +373,10 @@ table{{width:100%;border-collapse:collapse;font-size:13px}}td,th{{text-align:lef
 input.confirm{{width:100%;padding:7px;margin-bottom:6px;border:1px solid #ccc;border-radius:6px;box-sizing:border-box;font-size:13px}}
 pre{{background:#181c1a;color:#e7efe9;padding:12px;border-radius:8px;overflow:auto;font-size:12px;max-height:240px}}
 .notice{{background:#e8f0fe;border:1px solid #b6cef8;padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:13px}}
+.qlinks{{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:8px}}
+.qlink{{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1px solid #dfd9cb;border-radius:8px;background:#faf8f3;color:#1d241f;text-decoration:none;font-size:13px}}
+.qlink:hover{{border-color:#2d5a43;background:#eef5f0}}
+.qlink small{{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:#667067}}
 ul{{padding-left:18px;font-size:13px;line-height:1.5}}
 </style></head><body><div class="wrap">
 {msg_html}
@@ -398,6 +430,11 @@ ul{{padding-left:18px;font-size:13px;line-height:1.5}}
       <button class="btn primary" type="submit" {'disabled' if nas_mode != 'primary' else ''}>Sync &amp; Failback → VPS (from RW)</button>
     </form>
   </div>
+</div>
+
+<div class="card" style="margin-bottom:16px">
+  <h2>Admin Services &amp; Quick Links</h2>
+  <div class="qlinks">{links_html}</div>
 </div>
 
 <div class="grid">
