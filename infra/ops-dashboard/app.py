@@ -297,7 +297,9 @@ def dashboard(request: Request, msg: str = ""):
         for ev in reversed(state.get("events", [])[-15:])
     ) or "<li>No failover events recorded yet.</li>"
 
-    can_ro_failback = nas_mode == "readonly" and bool(vps_hs.get("ready"))
+    can_ro_failback = nas_mode == "readonly" and (
+        bool(vps_hs.get("ready")) or (bool(vps_hs.get("reachable")) and vps_hs.get("mode") == "drain")
+    )
     vps_fp = vps_hs.get("db_fingerprint")
     nas_fp = nas_hs.get("db_fingerprint")
     if vps_fp and nas_fp:
@@ -436,8 +438,30 @@ def action_failback_ro(request: Request, csrf: str = Form(...)):
     vps_ip = os.environ.get("VPS_PUBLIC_IP", "").strip()
     if not vps_ip:
         return RedirectResponse("/?msg=VPS_PUBLIC_IP+is+not+configured.", status_code=303)
+    vps_ssh = os.environ.get("VPS_SSH_TARGET", "").strip()
+    if vps_ssh:
+        vps_port = os.environ.get("VPS_SSH_PORT", "22").strip() or "22"
+        vps_key = os.environ.get("VPS_SSH_KEY", "/etc/failover/vps_id_ed25519").strip()
+        res = _run_guarded_command(
+            "vps_promote_before_ro_failback",
+            [
+                "ssh",
+                "-p",
+                vps_port,
+                "-i",
+                vps_key,
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-o",
+                "ConnectTimeout=10",
+                vps_ssh,
+                "promote",
+            ],
+        )
+        if not res["ok"]:
+            return RedirectResponse("/?msg=Failed+to+promote+VPS+from+drain+mode.+Check+Last+Action+Output.", status_code=303)
     switch_dns_target(vps_ip, proxied=True)
-    _append_event("manual_failback_ro", f"Switched Cloudflare DNS back to VPS ({vps_ip}).")
+    _append_event("manual_failback_ro", f"Promoted VPS (if drained) and switched Cloudflare DNS back to VPS ({vps_ip}).")
     return RedirectResponse("/?msg=Switched+DNS+back+to+VPS", status_code=303)
 
 
