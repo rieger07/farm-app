@@ -209,12 +209,23 @@ input{{border:1px solid #c5c0b2}}button{{background:#2d5a43;color:#fff;border:0;
 
 
 @app.post("/login")
-def login_submit(token: str = Form(...)):
+def login_submit(request: Request, token: str = Form(...)):
     expected = _admin_token()
     if not expected or hmac.compare_digest(token.strip(), expected):
         resp = RedirectResponse("/", status_code=303)
         if expected:
-            resp.set_cookie(SESSION_COOKIE, _sign_session(expected), httponly=True, samesite="lax", max_age=7 * 86400)
+            is_https = (
+                request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+                or request.url.scheme == "https"
+            )
+            resp.set_cookie(
+                SESSION_COOKIE,
+                _sign_session(expected),
+                httponly=True,
+                secure=is_https,
+                samesite="lax",
+                max_age=7 * 86400,
+            )
         return resp
     return RedirectResponse("/login?err=Invalid+token", status_code=303)
 

@@ -30,7 +30,7 @@ sync_once() {
     return 0
   fi
 
-  sig="$(find "$REPLICA_DIR" -type f -printf '%T@ %s %p\n' 2>/dev/null | sort | sha256sum | awk '{print $1}')"
+  sig="$(find "$REPLICA_DIR" -type f -exec stat -c '%Y %s %n' {} + 2>/dev/null | sort | sha256sum | awk '{print $1}')"
   if [ -z "$sig" ] || [ "$sig" = "$last_sig" ]; then
     return 0
   fi
