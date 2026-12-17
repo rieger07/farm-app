@@ -80,7 +80,7 @@ RECEIPT_OCR_SYSTEM_PROMPT = (
     "5. Sales Tax (NJ Farm Exemption): Most qualifying farm receipts have $0 tax — use exact line-item totals. "
     "If sales tax IS present (e.g. non-exempt items, mixed receipts, or missed exemption), return the tax amount "
     "in 'tax_charged' and apply tax only to taxed line items (often marked 'T' on paper receipts) or pro-rate it "
-    "across taxable splits so the sum of splits[].amount equals receipt_total.\n"
+    "across taxable splits so the sum of splits[].amount + delivery_fee equals receipt_total.\n"
     "6. Set 'schedule_f_category' to 'capital_equipment' for single durable equipment/machinery items costing "
     "$2,500 or more (e.g. mowers, tractors, trailers). Otherwise use 'supplies' (<$2,500 supplies/tools/bedding), "
     "'livestock' (chicks/poults/livestock), 'processing' (butcher/custom hire), 'market' (booth/selling fees), "
@@ -91,7 +91,11 @@ RECEIPT_OCR_SYSTEM_PROMPT = (
     "For actual item returns, refunds, or store credits (either a standalone return receipt or partial refunds shown on an order screenshot alongside purchased items), "
     "emit a split line with a negative 'amount' and prefix 'notes' with 'Refund: '. "
     "For returned feed bags, emit negative 'bags' and negative 'total_weight_lb' (or null for a price-adjustment credit where no physical bags were returned). "
-    "For standalone return receipts, 'receipt_total' should be negative; on mixed purchase + return receipts, the sum of splits[].amount must reconcile with the net 'receipt_total'."
+    "For standalone return receipts, 'receipt_total' should be negative; on mixed purchase + return receipts, the sum of splits[].amount + delivery_fee must reconcile with the net 'receipt_total'.\n"
+    "9. Delivery & Shipping Fees: Combine all delivery-related charges (shipping, delivery fee, freight, fuel surcharge, handling, "
+    "and delivery driver tip), net of any shipping promos or free-shipping discounts, into the top-level 'delivery_fee' field (0 if none). "
+    "Do NOT create a separate split line for delivery/shipping fees and do NOT fold delivery_fee into splits[].amount — keep splits[].amount "
+    "as item subtotals (plus applicable tax) so sum(splits[].amount) + delivery_fee equals receipt_total."
 )
 
 RECEIPT_RESPONSE_SCHEMA = {
@@ -105,6 +109,7 @@ RECEIPT_RESPONSE_SCHEMA = {
         "vendor": {"type": "STRING"},
         "receipt_total": {"type": "NUMBER"},
         "tax_charged": {"type": "NUMBER"},
+        "delivery_fee": {"type": "NUMBER"},
         "mixed_use_warning": {"type": "BOOLEAN"},
         "splits": {
             "type": "ARRAY",
@@ -139,6 +144,7 @@ RECEIPT_RESPONSE_SCHEMA = {
         "vendor",
         "receipt_total",
         "tax_charged",
+        "delivery_fee",
         "mixed_use_warning",
         "splits",
     ],
@@ -260,6 +266,7 @@ def normalize_parsed_receipt(raw: dict[str, Any]) -> dict[str, Any]:
     vendor = str(raw.get("vendor") or "").strip()[:120]
     receipt_total = round(_safe_signed_float(raw.get("receipt_total")) or 0.0, 2)
     tax_charged = round(_safe_nonneg_float(raw.get("tax_charged")) or 0.0, 2)
+    delivery_fee = round(_safe_signed_float(raw.get("delivery_fee")) or 0.0, 2)
     mixed_warn = bool(raw.get("mixed_use_warning"))
 
     clean_splits: list[dict[str, Any]] = []
@@ -336,13 +343,17 @@ def normalize_parsed_receipt(raw: dict[str, Any]) -> dict[str, Any]:
             )
 
     if not clean_splits and receipt_total != 0:
+        fallback_amt = round(receipt_total - delivery_fee, 2)
+        if fallback_amt == 0.0:
+            fallback_amt = receipt_total
+            delivery_fee = 0.0
         fallback_notes = (
-            f"Refund: {vendor}" if vendor else "Refund"
-        ) if receipt_total < 0 else (vendor or "Scanned receipt")
+            f"Refund: {vendor}" if fallback_amt < 0 else (vendor or "Scanned receipt")
+        )
         clean_splits.append(
             {
                 "split_type": "general_farm_expense",
-                "amount": receipt_total,
+                "amount": fallback_amt,
                 "notes": fallback_notes,
                 "schedule_f_category": "supplies",
                 "feed_type": None,
@@ -356,6 +367,7 @@ def normalize_parsed_receipt(raw: dict[str, Any]) -> dict[str, Any]:
         "vendor": vendor,
         "receipt_total": receipt_total,
         "tax_charged": tax_charged,
+        "delivery_fee": delivery_fee,
         "mixed_use_warning": mixed_warn,
         "splits": clean_splits,
     }

@@ -9,6 +9,7 @@
   </div>
   <div class="row">
     <a href="/financials/bulk-receipts" class="btn">Bulk upload / import</a>
+    <a href="/financials/delivery-backfill" class="btn">Backfill delivery fees</a>
     <button type="button" class="btn primary" onclick="openReceiptModal()">+ Log receipt</button>
     <a href="/backup.json" class="btn">Export JSON backup</a>
   </div>
@@ -160,6 +161,7 @@
             <small>
               {{ e.source_label }} · {{ e.allocation_label }}
               {% if e.is_split %} · Split ({{ e.split_count }}){% endif %}
+              {% if e.delivery_fee %} · incl. {{ e.delivery_fee|money }} delivery{% endif %}
             </small>
           </div>
           <div class="hist-right">
@@ -390,17 +392,23 @@
         Receipt Total ($ optional check)
         <input type="number" id="rcpt-target-total" step="0.01" placeholder="e.g. 255.68 or -45.00" oninput="updateAllocBar()">
       </label>
+      <label>
+        Delivery / Shipping Fee ($)
+        <input type="number" name="delivery_fee" id="rcpt-delivery-fee" step="0.01" placeholder="0.00 (prorated across lines)" oninput="updateAllocBar()">
+      </label>
+      <label>
+        Vendor / Store
+        <input name="vendor" id="rcpt-vendor" placeholder="Tractor Supply, Runnings..." required>
+      </label>
+      {% if recent_vendors %}
       <div class="full">
-        <label>
-          Vendor / Store
-          <input name="vendor" id="rcpt-vendor" placeholder="Tractor Supply, Runnings..." required>
-        </label>
         <div class="vendor-chips">
           {% for v in recent_vendors[:6] %}
           <button type="button" class="vendor-chip" data-vendor="{{ v }}" onclick="pickVendor(this)">{{ v }}</button>
           {% endfor %}
         </div>
       </div>
+      {% endif %}
       <div class="full">
         <label for="rcpt-file">
           {% if gdrive_connected %}Receipt Photo / PDF (→ Google Drive){% else %}Receipt Photo / PDF (connect Drive in Settings){% endif %}
@@ -1446,15 +1454,25 @@ function updateAllocBar() {
   document.querySelectorAll('#rcpt-lines .split-line').forEach(c => {
     sum += effectiveLineAmount(c);
   });
+  const dfEl = document.getElementById('rcpt-delivery-fee');
+  const dfRaw = dfEl ? dfEl.value.trim() : '';
+  const deliveryFee = (dfRaw !== '' && !Number.isNaN(Number(dfRaw))) ? Number(dfRaw) : 0;
+  const grandTotal = +(sum + deliveryFee).toFixed(2);
+  const feeNote = deliveryFee !== 0 ? (' + Delivery <b>' + fmtSignedMoney(deliveryFee) + '</b> = <b>' + fmtSignedMoney(grandTotal) + '</b>') : '';
+
   const targetEl = document.getElementById('rcpt-target-total');
   const targetRaw = targetEl ? targetEl.value.trim() : '';
   const hasTarget = targetRaw !== '' && !Number.isNaN(Number(targetRaw));
   if (!hasTarget) {
-    bar.innerHTML = '<span>Allocated net total: <b>' + fmtSignedMoney(sum) + '</b></span><small class="inline muted">Single Drive photo attaches to all splits</small>';
+    if (deliveryFee !== 0) {
+      bar.innerHTML = '<span>Items <b>' + fmtSignedMoney(sum) + '</b>' + feeNote + '</span><small class="inline muted">Delivery prorated across lines</small>';
+    } else {
+      bar.innerHTML = '<span>Allocated net total: <b>' + fmtSignedMoney(sum) + '</b></span><small class="inline muted">Single Drive photo attaches to all splits</small>';
+    }
     return;
   }
   const target = Number(targetRaw);
-  const diff = +(target - sum).toFixed(2);
+  const diff = +(target - grandTotal).toFixed(2);
   let badge = '';
   if (Math.abs(diff) < 0.01) {
     badge = '<span class="pill green">Balanced ✓</span>';
@@ -1463,7 +1481,10 @@ function updateAllocBar() {
   } else {
     badge = '<span class="pill red">Diff: ' + fmtSignedMoney(diff) + '</span>';
   }
-  bar.innerHTML = '<span>Lines: <b>' + fmtSignedMoney(sum) + '</b> / ' + fmtSignedMoney(target) + '</span>' + badge;
+  const leftLabel = deliveryFee !== 0
+    ? ('Items <b>' + fmtSignedMoney(sum) + '</b>' + feeNote + ' / ' + fmtSignedMoney(target))
+    : ('Lines: <b>' + fmtSignedMoney(sum) + '</b> / ' + fmtSignedMoney(target));
+  bar.innerHTML = '<span>' + leftLabel + '</span>' + badge;
 }
 
 function setOcrStatus(text, opts) {
@@ -1614,6 +1635,11 @@ function applyParsedReceipt(data) {
   if (data.receipt_total !== undefined && data.receipt_total !== null && (Number(data.receipt_total) !== 0 || (Array.isArray(data.splits) && data.splits.length > 1))) {
     const tEl = document.getElementById('rcpt-target-total');
     if (tEl) tEl.value = Number(data.receipt_total).toFixed(2);
+  }
+  const dfEl = document.getElementById('rcpt-delivery-fee');
+  if (dfEl) {
+    const dfVal = Number(data.delivery_fee || 0);
+    dfEl.value = dfVal !== 0 ? dfVal.toFixed(2) : '';
   }
   const taxEl = document.getElementById('rcpt-tax-note');
   if (taxEl) {
@@ -1773,6 +1799,8 @@ function openReceiptModal(mode, batchId, species, herdId) {
   document.getElementById('rcpt-vendor').value = '';
   document.getElementById('rcpt-url').value = '';
   document.getElementById('rcpt-target-total').value = '';
+  const dfEl = document.getElementById('rcpt-delivery-fee');
+  if (dfEl) dfEl.value = '';
   const showAllCb = document.getElementById('rcpt-show-all-batches');
   if (showAllCb) showAllCb.checked = false;
 
@@ -1827,6 +1855,11 @@ async function openEditReceiptModal(btn) {
     document.getElementById('rcpt-url').value = '';
     const tot = Number(data.total_amount || 0);
     document.getElementById('rcpt-target-total').value = tot !== 0 ? tot.toFixed(2) : '';
+    const dfEl = document.getElementById('rcpt-delivery-fee');
+    if (dfEl) {
+      const dfVal = Number(data.delivery_fee || 0);
+      dfEl.value = dfVal !== 0 ? dfVal.toFixed(2) : '';
+    }
 
     const showAllCb = document.getElementById('rcpt-show-all-batches');
     if (showAllCb) {

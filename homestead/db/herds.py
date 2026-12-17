@@ -653,6 +653,7 @@ def add_herd_feed_log(
     receipt_url: str = "",
     drive_file_id: str = "",
     receipt_group_id: str = "",
+    delivery_fee: float = 0.0,
 ) -> int:
     clean_date = (feed_date or local_today_iso()).strip()[:10]
     fcat = normalize_herd_feed_category(feed_category)
@@ -670,10 +671,10 @@ def add_herd_feed_log(
             """
             INSERT INTO herd_feed_logs (
                 user_id, herd_id, feed_date, feed_category, quantity, unit,
-                weight_lbs, cost_total, vendor, notes, receipt_url,
+                weight_lbs, cost_total, delivery_fee, vendor, notes, receipt_url,
                 drive_file_id, receipt_group_id, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(user_id),
@@ -684,6 +685,7 @@ def add_herd_feed_log(
                 funit,
                 round(float(weight_lbs or 0.0), 1),
                 round(float(cost_total or 0.0), 2),
+                round(float(delivery_fee or 0.0), 2),
                 str(vendor or "").strip(),
                 str(notes or "").strip(),
                 str(receipt_url or "").strip(),

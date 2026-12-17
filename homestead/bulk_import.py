@@ -42,6 +42,7 @@ RECEIPT_CSV_HEADERS = [
     "unit",
     "weight_lbs",
     "amount",
+    "delivery_fee",
     "notes",
     "receipt_url",
 ]
@@ -223,10 +224,10 @@ def generate_receipt_csv_template() -> str:
     w = csv.writer(buf)
     w.writerow(RECEIPT_CSV_HEADERS)
     sample_rows = [
-        ["2025-09-14", "Tractor Supply", "general", "Supplies & Equipment", "", "", "", "", "", "64.95", "Heat lamp bulbs & shavings", ""],
-        ["2025-10-03", "Local Feed Mill", "batch_feed", "", "Spring Broilers", "grower", "4", "bags", "200", "92.00", "Bulk grower pellets", ""],
-        ["2025-11-10", "Country Co-op", "layer_feed", "", "all", "layer", "2", "bags", "100", "46.00", "Layer mash", ""],
-        ["2026-01-12", "Valley Hay Farm", "herd_feed", "", "Alpaca Herd", "hay", "10", "bales", "500", "85.00", "First cutting square bales", ""],
+        ["2025-09-14", "Tractor Supply", "general", "Supplies & Equipment", "", "", "", "", "", "64.95", "0.00", "Heat lamp bulbs & shavings", ""],
+        ["2025-10-03", "Local Feed Mill", "batch_feed", "", "Spring Broilers", "grower", "4", "bags", "200", "92.00", "15.00", "Bulk grower pellets", ""],
+        ["2025-11-10", "Country Co-op", "layer_feed", "", "all", "layer", "2", "bags", "100", "46.00", "0.00", "Layer mash", ""],
+        ["2026-01-12", "Valley Hay Farm", "herd_feed", "", "Alpaca Herd", "hay", "10", "bales", "500", "85.00", "25.00", "First cutting square bales", ""],
     ]
     for row in sample_rows:
         w.writerow([_csv_escape(x) for x in row])
@@ -334,6 +335,12 @@ def parse_receipt_csv(
         if amt == 0.0 and "Invalid amount" not in errs:
             errs.append("Amount must be non-zero")
 
+        try:
+            dfee = round(_parse_float(row.get("delivery_fee"), 0.0), 2)
+        except ValueError:
+            dfee = 0.0
+            errs.append("Invalid delivery fee")
+
         kind = _normalize_receipt_kind(row.get("kind", "general"))
         if kind not in ("general", "batch_feed", "layer_feed", "herd_feed"):
             errs.append(f"Unsupported kind '{row.get('kind', '')}'")
@@ -410,6 +417,8 @@ def parse_receipt_csv(
             "category": cat,
             "alloc_label": alloc_label,
             "amount": amt,
+            "delivery_fee": dfee,
+            "landed_amount": round(amt + dfee, 2),
             "notes": row.get("notes", ""),
             "receipt_url": r_url,
             "line": line_payload,
@@ -420,7 +429,7 @@ def parse_receipt_csv(
         idx = len(parsed_rows)
         parsed_rows.append(item)
         if item["is_valid"]:
-            valid_candidates.append({"date": item["date"], "vendor": vendor, "total": amt})
+            valid_candidates.append({"date": item["date"], "vendor": vendor, "total": round(amt + dfee, 2)})
             candidate_map.append(idx)
 
     dup_sub_indices = find_duplicate_receipt_indices(existing_user_id, valid_candidates)

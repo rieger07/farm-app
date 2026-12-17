@@ -27,6 +27,7 @@ def compute_farm_insights(
     schedules: list[dict] | None = None,
     bag_weight: int = DEFAULT_BAG_WEIGHT,
     tax_books: dict | None = None,
+    include_delivery: bool = True,
 ) -> dict:
     """Compute Phase 1–3 Financial & Operational Insights for Financials -> Insights."""
     uid = int(user_id)
@@ -35,7 +36,11 @@ def compute_farm_insights(
 
     all_feed = collect_all_feed_records(uid, safe_bw)
     feed_data = compute_feed_insights(
-        uid, year=year, all_feed=all_feed, bag_weight=safe_bw
+        uid,
+        year=year,
+        all_feed=all_feed,
+        bag_weight=safe_bw,
+        include_delivery=include_delivery,
     )
     enterprises, untagged_general_spend = compute_enterprise_breakdown(
         uid, merchant_id=merchant_id, year=year, all_feed_records=all_feed

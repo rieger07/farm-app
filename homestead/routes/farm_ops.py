@@ -126,6 +126,7 @@ def persist_new_receipt_lines(
     for line in expanded_lines:
         kind = line["kind"]
         notes = str(line.get("notes") or "").strip()
+        line_delivery_fee = round(float(line.get("delivery_fee") or 0.0), 2)
         if kind == "batch_feed":
             add_batch_feed_log(
                 line["batch_id"],
@@ -139,6 +140,7 @@ def persist_new_receipt_lines(
                 drive_file_id=drive_id,
                 vendor=clean_vendor,
                 receipt_group_id=group_id,
+                delivery_fee=line_delivery_fee,
             )
         elif kind == "layer_feed":
             add_layer_feed_log(
@@ -154,6 +156,7 @@ def persist_new_receipt_lines(
                 species_tags=line.get("species_tags") or "all",
                 vendor=clean_vendor,
                 receipt_group_id=group_id,
+                delivery_fee=line_delivery_fee,
             )
         elif kind == "herd_feed":
             add_herd_feed_log(
@@ -170,6 +173,7 @@ def persist_new_receipt_lines(
                 receipt_url=r_url,
                 drive_file_id=drive_id,
                 receipt_group_id=group_id,
+                delivery_fee=line_delivery_fee,
             )
         else:
             add_farm_expense(
@@ -183,6 +187,7 @@ def persist_new_receipt_lines(
                 receipt_url=r_url,
                 drive_file_id=drive_id,
                 receipt_group_id=group_id,
+                delivery_fee=line_delivery_fee,
             )
     saved_count = len(expanded_lines)
     total_amt = round(sum(float(item["amount"]) for item in expanded_lines), 2)
@@ -242,6 +247,7 @@ def financials_page(
     sub: str = "",
     year: str = "",
     include_planned: str = "",
+    delivery: str = "",
     new: int = 0,
     preset: str = "",
     batch_id: str = "",
@@ -258,6 +264,7 @@ def financials_page(
         active_tab = "taxes"
     active_insight_sub = sub if sub in ("feed", "batches", "herds", "cashflow") else "feed"
     include_planned_flag = False if str(include_planned).strip() == "0" else True
+    include_delivery_flag = False if str(delivery).strip() == "0" else True
 
     all_user_schedules = _schedules_for_user(user["id"], include_archived=True)
     all_schedules = [s for s in all_user_schedules if s["batch"].get("active", 1)]
@@ -329,6 +336,7 @@ def financials_page(
         schedules=all_user_schedules,
         bag_weight=bag_wt,
         tax_books=tax_books,
+        include_delivery=include_delivery_flag,
     )
     return _render(
         request,
@@ -337,6 +345,7 @@ def financials_page(
         "financials",
         active_tab=active_tab,
         active_insight_sub=active_insight_sub,
+        include_delivery=include_delivery_flag,
         selected_year_str=selected_year_str,
         tax_books=tax_books,
         all_batches=(
@@ -470,6 +479,7 @@ async def expense_receipt_submit(
     receipt_url: str = Form(""),
     receipt_file: UploadFile | None = File(None),
     lines_json: str = Form("[]"),
+    delivery_fee: str = Form("0"),
     edit_mode: str = Form(""),
     orig_group_id: str = Form(""),
     orig_source_key: str = Form(""),
@@ -485,6 +495,11 @@ async def expense_receipt_submit(
     except (ValueError, TypeError):
         return _tax_redirect(yr, "Error: Invalid receipt line data.")
 
+    try:
+        parsed_delivery_fee = round(float(str(delivery_fee or "0").strip() or "0"), 2)
+    except (ValueError, TypeError):
+        return _tax_redirect(yr, "Error: Invalid delivery fee.")
+
     owned_batch_ids = {int(b["id"]) for b in list_batches(user_id=user["id"])}
     owned_herd_ids = {int(h["id"]) for h in list_herds(user["id"], include_inactive=True)}
     try:
@@ -492,6 +507,7 @@ async def expense_receipt_submit(
             raw_lines,
             owned_batch_ids=owned_batch_ids,
             owned_herd_ids=owned_herd_ids,
+            delivery_fee=parsed_delivery_fee,
         )
     except BatchOwnershipError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -713,6 +729,7 @@ def financials_expenses_csv(year: str = "", user: dict = Depends(current_user)):
             "Vendor",
             "Allocation / Batch",
             "Amount ($)",
+            "Delivery Fee ($)",
             "Notes",
             "Receipt URL",
         ]
@@ -727,6 +744,7 @@ def financials_expenses_csv(year: str = "", user: dict = Depends(current_user)):
                 _csv_safe(entry["vendor"]),
                 _csv_safe(entry["allocation_label"]),
                 f"{entry['amount']:.2f}",
+                f"{float(entry.get('delivery_fee') or 0.0):.2f}",
                 _csv_safe(entry["notes"]),
                 _csv_safe(entry["receipt_url"]),
             ]

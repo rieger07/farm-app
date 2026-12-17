@@ -1,10 +1,35 @@
 <div id="ins-sub-feed"{{ ' hidden' if active_insight_sub != 'feed' }}>
+  {% if insights.feed_kpis.entry_count > 0 %}
+  <div class="toolbar mb-sm">
+    <div class="seg-group" role="tablist" aria-label="Feed pricing basis">
+      <a href="/financials?tab=insights&amp;sub=feed&amp;year={{ selected_year_str }}&amp;delivery=1" class="seg-btn{{ ' on' if include_delivery }}">Delivered (All-In)</a>
+      <a href="/financials?tab=insights&amp;sub=feed&amp;year={{ selected_year_str }}&amp;delivery=0" class="seg-btn{{ ' on' if not include_delivery }}">Base Shelf Price</a>
+    </div>
+    <span class="muted">
+      {% if insights.feed_kpis.total_delivery_spend > 0 %}
+        {% if include_delivery %}
+        Including <b>${{ '%.2f'|format(insights.feed_kpis.total_delivery_spend) }}</b> in delivery fees across {{ insights.feed_kpis.delivery_entry_count }} feed log{{ '' if insights.feed_kpis.delivery_entry_count == 1 else 's' }}.
+        {% else %}
+        Excluding <b>${{ '%.2f'|format(insights.feed_kpis.total_delivery_spend) }}</b> in delivery fees to compare shelf prices only (planning presets still use delivered cost).
+        {% endif %}
+      {% else %}
+        Compare delivered all-in cost vs. base shelf price once delivery fees are logged on receipts.
+      {% endif %}
+    </span>
+  </div>
+  {% endif %}
+
   <!-- Headline Feed KPIs -->
   <div class="cards four mb-md">
     <div class="card kpi">
       <div class="lbl">Feed &amp; Hay Spend</div>
       <div class="val">${{ '%.2f'|format(insights.feed_kpis.total_feed_spend) }}</div>
-      <div class="muted">{{ '%.0f'|format(insights.feed_kpis.total_feed_lbs) }} lb across {{ insights.feed_kpis.entry_count }} log{{ '' if insights.feed_kpis.entry_count == 1 else 's' }}</div>
+      <div class="muted">
+        {{ '%.0f'|format(insights.feed_kpis.total_feed_lbs) }} lb across {{ insights.feed_kpis.entry_count }} log{{ '' if insights.feed_kpis.entry_count == 1 else 's' }}
+        {% if insights.feed_kpis.total_delivery_spend > 0 %}
+        · {{ 'incl.' if include_delivery else 'excl.' }} ${{ '%.2f'|format(insights.feed_kpis.total_delivery_spend) }} delivery
+        {% endif %}
+      </div>
     </div>
     <div class="card kpi">
       <div class="lbl">Weighted Feed $/lb</div>
@@ -474,7 +499,12 @@
                 </td>
                 <td class="text-right">{{ v.count }}</td>
                 <td class="text-right">{{ '%.0f'|format(v.total_lbs) }}</td>
-                <td class="text-right">${{ '%.2f'|format(v.total_spend) }}</td>
+                <td class="text-right">
+                  ${{ '%.2f'|format(v.total_spend) }}
+                  {% if v.delivery_spend > 0 %}
+                  <div class="muted">{{ 'incl.' if include_delivery else '+' }} ${{ '%.2f'|format(v.delivery_spend) }} delivery</div>
+                  {% endif %}
+                </td>
                 <td class="text-right"><strong>${{ '%.3f'|format(v.avg_per_lb) }}</strong></td>
                 <td class="text-right">
                   {% if v.avg_per_bale is not none %}${{ '%.2f'|format(v.avg_per_bale) }}/bale
@@ -509,7 +539,7 @@
           <div class="m-card-grid">
             {% for v in grp.vendors %}
             <div class="m-card-kv">
-              <small>{{ v.vendor }}{% if v.is_cheapest %} · Cheapest{% elif grp.vendor_count >= 2 %} (+{{ '%.1f'|format(v.diff_pct_vs_best) }}%){% endif %}</small>
+              <small>{{ v.vendor }}{% if v.is_cheapest %} · Cheapest{% elif grp.vendor_count >= 2 %} (+{{ '%.1f'|format(v.diff_pct_vs_best) }}%){% endif %}{% if v.delivery_spend > 0 %} · {{ 'incl.' if include_delivery else '+' }} ${{ '%.2f'|format(v.delivery_spend) }} deliv.{% endif %}</small>
               <b>${{ '%.3f'|format(v.avg_per_lb) }}/lb{% if v.avg_per_bale is not none %} · ${{ '%.2f'|format(v.avg_per_bale) }}/bale{% elif v.avg_bag_equiv is not none %} · ${{ '%.2f'|format(v.avg_bag_equiv) }}/bag{% endif %}</b>
             </div>
             {% endfor %}
@@ -545,7 +575,12 @@
             <td class="muted">{{ v.feed_types or '—' }}</td>
             <td class="text-right">{{ v.count }}</td>
             <td class="text-right">{{ '%.0f'|format(v.total_lbs) }}</td>
-            <td class="text-right">${{ '%.2f'|format(v.total_spend) }}</td>
+            <td class="text-right">
+              ${{ '%.2f'|format(v.total_spend) }}
+              {% if v.delivery_spend > 0 %}
+              <div class="muted">{{ 'incl.' if include_delivery else '+' }} ${{ '%.2f'|format(v.delivery_spend) }} delivery</div>
+              {% endif %}
+            </td>
             <td class="text-right">{% if v.grain_avg_per_lb is not none %}<strong>${{ '%.3f'|format(v.grain_avg_per_lb) }}</strong>{% else %}—{% endif %}</td>
             <td class="text-right">{% if v.avg_bag_equiv is not none %}${{ '%.2f'|format(v.avg_bag_equiv) }}{% else %}—{% endif %}</td>
             <td class="text-right">{% if v.avg_per_lb is not none %}${{ '%.3f'|format(v.avg_per_lb) }}{% else %}—{% endif %}</td>
@@ -565,7 +600,12 @@
             {% if v.cheapest_grain %} <span class="pill green">Cheapest Grain $/lb</span>{% endif %}
             <div class="muted">{{ v.feed_types or '—' }} · {{ v.count }} log{{ '' if v.count == 1 else 's' }}</div>
           </div>
-          <strong>${{ '%.2f'|format(v.total_spend) }}</strong>
+          <div class="text-right">
+            <strong>${{ '%.2f'|format(v.total_spend) }}</strong>
+            {% if v.delivery_spend > 0 %}
+            <div class="muted">{{ 'incl.' if include_delivery else '+' }} ${{ '%.2f'|format(v.delivery_spend) }} deliv.</div>
+            {% endif %}
+          </div>
         </div>
         <div class="m-card-grid">
           <div class="m-card-kv"><small>Grain $/lb ({{ insights.bag_weight }}-lb eq)</small><b>{% if v.grain_avg_per_lb is not none %}${{ '%.3f'|format(v.grain_avg_per_lb) }}{% else %}—{% endif %}{% if v.avg_bag_equiv is not none %} · ${{ '%.2f'|format(v.avg_bag_equiv) }}{% endif %}</b></div>

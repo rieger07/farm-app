@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}Delivery Fee Backfill · Homestead Planner{% endblock %}
+{% block content %}
+<div class="eyebrow">FARM FINANCES &amp; SCHEDULE F</div>
+<div class="pagehead">
+  <div>
+    <h1>Delivery Fee Backfill</h1>
+    <p class="sub">Prorate standalone past delivery/shipping expense lines into their sibling receipt items.</p>
+  </div>
+  <div class="row">
+    <a href="/financials?tab=taxes&amp;year=all" class="btn">← Back to Tax Books</a>
+    <a href="/financials?tab=insights&amp;sub=feed&amp;year=all" class="btn">Feed Insights</a>
+  </div>
+</div>
+
+{% if msg %}<div class="notice{{ ' err' if msg.startswith('Error:') else '' }}">{{ msg }}</div>{% endif %}
+
+<div class="cards three mb-md">
+  <div class="card kpi">
+    <div class="lbl">Receipts Matched</div>
+    <div class="val">{{ candidates|length }}</div>
+    <div class="muted">{{ split_count }} split receipt{{ '' if split_count == 1 else 's' }} · {{ same_day_count }} same-day match{{ '' if same_day_count == 1 else 'es' }}</div>
+  </div>
+  <div class="card kpi">
+    <div class="lbl">Delivery Fees to Prorate</div>
+    <div class="val">${{ '%.2f'|format(total_fee) }}</div>
+    <div class="muted">Rolled into sibling item landed costs</div>
+  </div>
+  <div class="card kpi">
+    <div class="lbl">Schedule F Total Change</div>
+    <div class="val">$0.00</div>
+    <div class="muted">Exact cent reconciliation across lines</div>
+  </div>
+</div>
+
+{% if candidates %}
+<div class="card">
+  <form method="post" action="/financials/delivery-backfill">
+    <div class="flex-between mb-sm">
+      <div>
+        <h2 class="mb-0">Preview Proposed Consolidations</h2>
+        <small class="muted">Split receipt matches are checked by default. Review same-date/vendor matches before applying.</small>
+      </div>
+      <div class="row">
+        <button type="button" class="btn sm" onclick="toggleBackfillAll(true)">Select all</button>
+        <button type="button" class="btn sm" onclick="toggleBackfillAll(false)">Clear all</button>
+        <button type="submit" class="btn primary">Apply Selected Backfill</button>
+      </div>
+    </div>
+
+    <div class="resp-table">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Apply</th>
+              <th>Date</th>
+              <th>Vendor</th>
+              <th>Match</th>
+              <th>Delivery Line(s) Absorbed</th>
+              <th>Target Receipt Lines (Before → After)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for c in candidates %}
+            <tr>
+              <td>
+                <input type="checkbox" class="bf-cb" name="selected_keys" value="{{ c.candidate_key }}"
+                       {{ 'checked' if c.match_type == 'split_group' else '' }}>
+              </td>
+              <td>{{ c.date }}</td>
+              <td><strong>{{ c.vendor or '—' }}</strong></td>
+              <td>
+                {% if c.match_type == 'split_group' %}
+                <span class="pill green">{{ c.match_label }}</span>
+                {% else %}
+                <span class="pill amber">{{ c.match_label }}</span>
+                {% endif %}
+              </td>
+              <td>
+                {% for f in c.fee_lines %}
+                <div><strong>${{ '%.2f'|format(f.amount) }}</strong> · {{ f.notes }} <span class="muted">({{ f.category }})</span></div>
+                {% endfor %}
+              </td>
+              <td>
+                {% for t in c.targets %}
+                <div>
+                  {{ t.label }}: ${{ '%.2f'|format(t.amount) }} → <strong>${{ '%.2f'|format(t.new_amount) }}</strong>
+                  <span class="muted">(+${{ '%.2f'|format(t.added_fee) }} delivery)</span>
+                </div>
+                {% endfor %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="resp-cards">
+      {% for c in candidates %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <label class="row">
+            <input type="checkbox" class="bf-cb-m" data-key="{{ c.candidate_key }}"
+                   {{ 'checked' if c.match_type == 'split_group' else '' }}
+                   onchange="syncMobileCb(this)">
+            <strong>{{ c.date }} · {{ c.vendor or '—' }}</strong>
+          </label>
+          <span class="pill {{ 'green' if c.match_type == 'split_group' else 'amber' }}">{{ c.match_label }}</span>
+        </div>
+        <div class="mt-sm">
+          <small class="muted">Absorbing:</small>
+          {% for f in c.fee_lines %}
+          <div><strong>${{ '%.2f'|format(f.amount) }}</strong> · {{ f.notes }}</div>
+          {% endfor %}
+        </div>
+        <div class="mt-sm">
+          <small class="muted">Prorating onto:</small>
+          {% for t in c.targets %}
+          <div>{{ t.label }}: ${{ '%.2f'|format(t.amount) }} → <strong>${{ '%.2f'|format(t.new_amount) }}</strong> (+${{ '%.2f'|format(t.added_fee) }})</div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="row mt-md">
+      <button type="submit" class="btn primary">Apply Selected Backfill</button>
+      <a href="/financials?tab=taxes&amp;year=all" class="btn">Cancel</a>
+    </div>
+  </form>
+</div>
+{% else %}
+<div class="card">
+  <div class="empty">
+    No standalone delivery/shipping expense lines were found with matching sibling receipt lines.
+    If a past receipt had delivery folded into the item amount or omitted, edit it directly from <a href="/financials?tab=taxes&amp;year=all">Tax Books</a>.
+  </div>
+</div>
+{% endif %}
+
+<script>
+function toggleBackfillAll(checked) {
+  document.querySelectorAll('.bf-cb, .bf-cb-m').forEach(cb => { cb.checked = checked; });
+}
+function syncMobileCb(mCb) {
+  const key = mCb.dataset.key;
+  document.querySelectorAll('.bf-cb').forEach(cb => {
+    if (cb.value === key) cb.checked = mCb.checked;
+  });
+}
+</script>
+{% endblock %}

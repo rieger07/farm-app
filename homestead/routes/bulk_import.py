@@ -25,6 +25,10 @@ from homestead.db.expenses import (
 )
 from homestead.db.herds import get_lineage_picker_options, list_herds
 from homestead.db.workspaces import can_access_homestead_page
+from homestead.delivery_backfill import (
+    apply_delivery_fee_backfill,
+    find_delivery_fee_backfill_candidates,
+)
 from homestead.receipt_allocation import (
     BatchOwnershipError,
     build_receipt_batch_options,
@@ -127,6 +131,7 @@ async def api_receipt_save(
     receipt_url: str = Form(""),
     receipt_file: UploadFile | None = File(None),
     lines_json: str = Form("[]"),
+    delivery_fee: str = Form("0"),
     user: dict = Depends(current_user),
 ):
     _require_financials(user)
@@ -137,6 +142,11 @@ async def api_receipt_save(
     except (ValueError, TypeError):
         return JSONResponse({"error": "Invalid receipt line data."}, status_code=400)
 
+    try:
+        parsed_delivery_fee = round(float(str(delivery_fee or "0").strip() or "0"), 2)
+    except (ValueError, TypeError):
+        return JSONResponse({"error": "Invalid delivery fee."}, status_code=400)
+
     owned_batch_ids = {int(b["id"]) for b in list_batches(user_id=user["id"])}
     owned_herd_ids = {int(h["id"]) for h in list_herds(user["id"], include_inactive=True)}
     try:
@@ -144,6 +154,7 @@ async def api_receipt_save(
             raw_lines,
             owned_batch_ids=owned_batch_ids,
             owned_herd_ids=owned_herd_ids,
+            delivery_fee=parsed_delivery_fee,
         )
     except BatchOwnershipError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -265,10 +276,15 @@ def bulk_receipts_csv_commit(
         if not rdate or not vendor or not isinstance(line, dict):
             continue
         try:
+            dfee = round(float(item.get("delivery_fee") or 0.0), 2)
+        except (TypeError, ValueError):
+            dfee = 0.0
+        try:
             expanded = expand_receipt_lines(
                 [line],
                 owned_batch_ids=owned_batch_ids,
                 owned_herd_ids=owned_herd_ids,
+                delivery_fee=dfee,
             )
         except (BatchOwnershipError, ValueError):
             continue
@@ -286,6 +302,59 @@ def bulk_receipts_csv_commit(
     msg = f"Imported {imported} receipt entr{'y' if imported == 1 else 'ies'} (${total_amt:,.2f})."
     return RedirectResponse(
         "/financials?tab=taxes&year=all&msg=" + quote_plus(msg),
+        status_code=303,
+    )
+
+
+@router.get("/financials/delivery-backfill")
+def delivery_backfill_page(
+    request: Request,
+    msg: str = "",
+    user: dict = Depends(current_user),
+):
+    _require_financials(user)
+    candidates = find_delivery_fee_backfill_candidates(user["id"])
+    split_count = sum(1 for c in candidates if c["match_type"] == "split_group")
+    same_day_count = sum(1 for c in candidates if c["match_type"] == "same_day_vendor")
+    total_fee = round(sum(float(c["total_fee"]) for c in candidates), 2)
+    return _render(
+        request,
+        "delivery_backfill.html",
+        user,
+        "financials",
+        candidates=candidates,
+        split_count=split_count,
+        same_day_count=same_day_count,
+        total_fee=total_fee,
+        msg=msg,
+    )
+
+
+@router.post("/financials/delivery-backfill")
+def delivery_backfill_apply(
+    selected_keys: list[str] = Form(default=[]),
+    user: dict = Depends(current_user),
+):
+    _require_financials(user)
+    if not selected_keys:
+        return RedirectResponse(
+            "/financials/delivery-backfill?msg="
+            + quote_plus("Error: Select at least one receipt to consolidate."),
+            status_code=303,
+        )
+    count, total_fee = apply_delivery_fee_backfill(user["id"], selected_keys)
+    if count == 0:
+        return RedirectResponse(
+            "/financials/delivery-backfill?msg="
+            + quote_plus("No matching delivery fee lines were left to consolidate."),
+            status_code=303,
+        )
+    msg = (
+        f"Consolidated delivery fees on {count} receipt{'s' if count != 1 else ''} "
+        f"(${total_fee:,.2f} prorated into item landed costs)."
+    )
+    return RedirectResponse(
+        "/financials?tab=insights&sub=feed&year=all&msg=" + quote_plus(msg),
         status_code=303,
     )
 

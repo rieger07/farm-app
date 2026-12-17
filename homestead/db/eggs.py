@@ -697,6 +697,7 @@ def add_layer_feed_log(
     species_tags: str | list[str] | None = "all",
     vendor: str = "",
     receipt_group_id: str = "",
+    delivery_fee: float = 0.0,
 ) -> int:
     clean_date = (feed_date or local_today_iso()).strip()[:10]
     ftype = feed_type if feed_type in ("layer", "scratch", "supplement") else "layer"
@@ -707,8 +708,9 @@ def add_layer_feed_log(
             """
             INSERT INTO layer_feed_logs (
                 user_id, feed_date, feed_type, species_tags, bags, feed_lbs, cost_total,
-                notes, receipt_url, drive_file_id, vendor, receipt_group_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                delivery_fee, notes, receipt_url, drive_file_id, vendor,
+                receipt_group_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(user_id),
@@ -718,6 +720,7 @@ def add_layer_feed_log(
                 round(float(bags or 0.0), 2),
                 round(float(feed_lbs or 0.0), 2),
                 round(float(cost_total or 0.0), 2),
+                round(float(delivery_fee or 0.0), 2),
                 str(notes or "").strip(),
                 str(receipt_url or "").strip(),
                 str(drive_file_id or "").strip(),

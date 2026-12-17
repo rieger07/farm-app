@@ -114,11 +114,52 @@ def _parse_owned_herd_id(raw_hid: Any, owned_herd_ids: set[int]) -> int:
     return hid
 
 
+def apply_delivery_fee_to_lines(
+    expanded_lines: list[dict[str, Any]],
+    delivery_fee: float = 0.0,
+) -> list[dict[str, Any]]:
+    """Prorate a receipt-level delivery fee across expanded lines by dollar subtotal.
+
+    Updates each line's ``amount`` to landed cost (subtotal + prorated fee) and records
+    the prorated share in ``delivery_fee`` with exact cent reconciliation.
+    """
+    try:
+        raw_fee = float(delivery_fee or 0.0)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid delivery fee.") from exc
+    if not math.isfinite(raw_fee):
+        raise ValueError("Invalid delivery fee.")
+    fee = round(raw_fee, 2)
+
+    for line in expanded_lines:
+        line["delivery_fee"] = 0.0
+
+    if fee == 0.0 or not expanded_lines:
+        return expanded_lines
+
+    if fee > 0:
+        eligible = [idx for idx, ln in enumerate(expanded_lines) if float(ln["amount"]) > 0]
+    else:
+        eligible = [idx for idx, ln in enumerate(expanded_lines) if float(ln["amount"]) < 0]
+    if not eligible:
+        eligible = [idx for idx, ln in enumerate(expanded_lines) if float(ln["amount"]) != 0]
+    if not eligible:
+        return expanded_lines
+
+    weights = [abs(float(expanded_lines[idx]["amount"])) for idx in eligible]
+    fee_shares = allocate_signed_total(fee, weights, decimals=2)
+    for idx, f_sh in zip(eligible, fee_shares):
+        expanded_lines[idx]["delivery_fee"] = f_sh
+        expanded_lines[idx]["amount"] = round(float(expanded_lines[idx]["amount"]) + f_sh, 2)
+    return expanded_lines
+
+
 def expand_receipt_lines(
     raw_lines: list[dict],
     *,
     owned_batch_ids: set[int],
     owned_herd_ids: set[int] | None = None,
+    delivery_fee: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Validate and expand raw modal lines (including multi-batch & multi-herd allocations) into DB rows."""
     if not isinstance(raw_lines, list):
@@ -335,4 +376,4 @@ def expand_receipt_lines(
 
     if not expanded:
         raise ValueError("Add at least one line item with a non-zero amount.")
-    return expanded
+    return apply_delivery_fee_to_lines(expanded, delivery_fee=delivery_fee)

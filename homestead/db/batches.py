@@ -321,6 +321,7 @@ def add_batch_feed_log(
     drive_file_id: str = "",
     vendor: str = "",
     receipt_group_id: str = "",
+    delivery_fee: float = 0.0,
 ) -> int:
     ft = "starter" if str(feed_type).strip().lower() == "starter" else "grower"
     with get_db_connection() as conn:
@@ -328,9 +329,10 @@ def add_batch_feed_log(
             """
             INSERT INTO batch_feed_logs (
                 batch_id, feed_date, feed_type, bags, feed_lbs, cost_total,
-                notes, receipt_url, drive_file_id, vendor, receipt_group_id, created_at
+                delivery_fee, notes, receipt_url, drive_file_id, vendor,
+                receipt_group_id, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(batch_id),
@@ -339,6 +341,7 @@ def add_batch_feed_log(
                 round(float(bags), 2),
                 round(float(feed_lbs), 2),
                 round(float(cost_total), 2),
+                round(float(delivery_fee or 0.0), 2),
                 str(notes or "").strip(),
                 str(receipt_url or "").strip(),
                 str(drive_file_id or "").strip(),

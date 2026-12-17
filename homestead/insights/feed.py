@@ -55,7 +55,8 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
         b_rows = conn.execute(
             """
             SELECT fl.id, fl.batch_id, fl.feed_date, fl.feed_type, fl.bags,
-                   fl.feed_lbs, fl.cost_total, fl.vendor, b.name AS batch_name,
+                   fl.feed_lbs, fl.cost_total, COALESCE(fl.delivery_fee, 0.0) AS delivery_fee,
+                   fl.vendor, b.name AS batch_name,
                    b.species AS batch_species
             FROM batch_feed_logs fl
             JOIN batches b ON b.id = fl.batch_id
@@ -66,7 +67,8 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
 
         l_rows = conn.execute(
             """
-            SELECT id, feed_date, feed_type, species_tags, bags, feed_lbs, cost_total, vendor
+            SELECT id, feed_date, feed_type, species_tags, bags, feed_lbs, cost_total,
+                   COALESCE(delivery_fee, 0.0) AS delivery_fee, vendor
             FROM layer_feed_logs
             WHERE user_id = ? AND cost_total > 0
             """,
@@ -76,7 +78,8 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
         h_rows = conn.execute(
             """
             SELECT fl.id, fl.herd_id, fl.feed_date, fl.feed_category, fl.quantity,
-                   fl.unit, fl.weight_lbs, fl.cost_total, fl.vendor,
+                   fl.unit, fl.weight_lbs, fl.cost_total,
+                   COALESCE(fl.delivery_fee, 0.0) AS delivery_fee, fl.vendor,
                    h.name AS herd_name, h.species AS herd_species
             FROM herd_feed_logs fl
             JOIN herds h ON h.id = fl.herd_id
@@ -88,6 +91,7 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
         fe_rows = conn.execute(
             """
             SELECT fe.id, fe.batch_id, fe.expense_date, fe.vendor, fe.amount,
+                   COALESCE(fe.delivery_fee, 0.0) AS delivery_fee,
                    b.name AS batch_name, b.species AS batch_species
             FROM farm_expenses fe
             LEFT JOIN batches b ON b.id = fe.batch_id
@@ -98,6 +102,8 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
 
     for r in b_rows:
         cost = round(float(r["cost_total"] or 0.0), 2)
+        dfee = round(float(r["delivery_fee"] or 0.0), 2)
+        base_cost = round(max(0.0, cost - dfee), 2)
         bags = float(r["bags"] or 0.0)
         lbs = float(r["feed_lbs"] or 0.0)
         if lbs <= 0 and bags > 0:
@@ -120,6 +126,8 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
                 "bags": round(bags, 2),
                 "bales": 0.0,
                 "cost_total": cost,
+                "delivery_fee": dfee,
+                "base_cost_total": base_cost,
                 "cost_per_lb": round(cost_per_lb, 4) if cost_per_lb is not None else None,
                 "bag_equiv_price": (
                     round(cost_per_lb * safe_bw, 2)
@@ -133,6 +141,8 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
 
     for r in l_rows:
         cost = round(float(r["cost_total"] or 0.0), 2)
+        dfee = round(float(r["delivery_fee"] or 0.0), 2)
+        base_cost = round(max(0.0, cost - dfee), 2)
         bags = float(r["bags"] or 0.0)
         lbs = float(r["feed_lbs"] or 0.0)
         if lbs <= 0 and bags > 0:
@@ -156,6 +166,8 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
                 "bags": round(bags, 2),
                 "bales": 0.0,
                 "cost_total": cost,
+                "delivery_fee": dfee,
+                "base_cost_total": base_cost,
                 "cost_per_lb": round(cost_per_lb, 4) if cost_per_lb is not None else None,
                 "bag_equiv_price": (
                     round(cost_per_lb * safe_bw, 2)
@@ -169,6 +181,8 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
 
     for r in h_rows:
         cost = round(float(r["cost_total"] or 0.0), 2)
+        dfee = round(float(r["delivery_fee"] or 0.0), 2)
+        base_cost = round(max(0.0, cost - dfee), 2)
         qty = float(r["quantity"] or 0.0)
         unit = str(r["unit"] or "bags").strip().lower()
         fg = _classify_herd_feed(r["feed_category"])
@@ -197,6 +211,8 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
                 "bags": round(bags, 2),
                 "bales": round(bales, 2),
                 "cost_total": cost,
+                "delivery_fee": dfee,
+                "base_cost_total": base_cost,
                 "cost_per_lb": round(cost_per_lb, 4) if cost_per_lb is not None else None,
                 "bag_equiv_price": (
                     round(cost_per_lb * safe_bw, 2)
@@ -212,6 +228,9 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
         bid = r["batch_id"]
         sp_disp = format_species_display(r["batch_species"] or "") if bid else ""
         subtype = f"{sp_disp} · Feed Receipt" if sp_disp else "General Feed Receipt"
+        cost = round(float(r["amount"] or 0.0), 2)
+        dfee = round(float(r["delivery_fee"] or 0.0), 2)
+        base_cost = round(max(0.0, cost - dfee), 2)
         records.append(
             {
                 "source": "batch_expense" if bid else "general_expense",
@@ -226,7 +245,9 @@ def collect_all_feed_records(user_id: int, bag_weight: int) -> list[dict]:
                 "weight_lbs": 0.0,
                 "bags": 0.0,
                 "bales": 0.0,
-                "cost_total": round(float(r["amount"] or 0.0), 2),
+                "cost_total": cost,
+                "delivery_fee": dfee,
+                "base_cost_total": base_cost,
                 "cost_per_lb": None,
                 "bag_equiv_price": None,
                 "cost_per_bale": None,
@@ -623,6 +644,7 @@ def _build_vendor_type_matrix(
                 "vendor": r["vendor"],
                 "count": 0,
                 "total_spend": 0.0,
+                "delivery_spend": 0.0,
                 "total_lbs": 0.0,
                 "bale_spend": 0.0,
                 "bales": 0.0,
@@ -631,6 +653,7 @@ def _build_vendor_type_matrix(
         )
         vb["count"] += 1
         vb["total_spend"] += r["cost_total"]
+        vb["delivery_spend"] += float(r.get("delivery_fee") or 0.0)
         vb["total_lbs"] += r["weight_lbs"]
         if r["bales"] > 0:
             vb["bale_spend"] += r["cost_total"]
@@ -652,6 +675,7 @@ def _build_vendor_type_matrix(
                     "count": vb["count"],
                     "total_lbs": round(vb["total_lbs"], 1),
                     "total_spend": round(vb["total_spend"], 2),
+                    "delivery_spend": round(vb["delivery_spend"], 2),
                     "avg_per_lb": avg_lb,
                     "avg_bag_equiv": round(avg_lb * safe_bw, 2) if (avg_lb is not None and not is_hay) else None,
                     "avg_per_bale": avg_bale,
@@ -765,18 +789,55 @@ def compute_preset_calibrations(
     return calibrations
 
 
+def _apply_delivery_view(records: list[dict], *, include_delivery: bool, bag_weight: int) -> list[dict]:
+    """Return records priced either at delivered (landed) cost or base shelf price."""
+    if include_delivery:
+        return records
+    safe_bw = max(1, int(bag_weight or DEFAULT_BAG_WEIGHT))
+    adjusted: list[dict] = []
+    for r in records:
+        cost = round(float(r.get("base_cost_total", r["cost_total"]) or 0.0), 2)
+        lbs = float(r["weight_lbs"] or 0.0)
+        bags = float(r["bags"] or 0.0)
+        bales = float(r["bales"] or 0.0)
+        cpl = (cost / lbs) if lbs > 0 else None
+        cpb = (cost / bales) if bales > 0 else None
+        is_hay = r["feed_group"] == "Hay"
+        bag_eq = (
+            round(cpl * safe_bw, 2)
+            if (cpl is not None and not is_hay)
+            else (round(cost / bags, 2) if bags > 0 else None)
+        )
+        adjusted.append(
+            {
+                **r,
+                "cost_total": cost,
+                "cost_per_lb": round(cpl, 4) if cpl is not None else None,
+                "bag_equiv_price": bag_eq,
+                "cost_per_bale": round(cpb, 2) if cpb is not None else None,
+            }
+        )
+    return adjusted
+
+
 def compute_feed_insights(
     user_id: int,
     *,
     year: int | None,
     all_feed: list[dict],
     bag_weight: int,
+    include_delivery: bool = True,
 ) -> dict:
     """Compute Feed KPIs, monthly overall & per-type trends, vendor matrices, outliers, and presets."""
     safe_bw = max(1, int(bag_weight or DEFAULT_BAG_WEIGHT))
-    yr_feed = [r for r in all_feed if year is None or year_of(r["date"]) == year]
+    view_all_feed = _apply_delivery_view(
+        all_feed, include_delivery=include_delivery, bag_weight=safe_bw
+    )
+    yr_feed = [r for r in view_all_feed if year is None or year_of(r["date"]) == year]
 
     total_feed_spend = round(sum(r["cost_total"] for r in yr_feed), 2)
+    total_delivery_spend = round(sum(float(r.get("delivery_fee") or 0.0) for r in yr_feed), 2)
+    delivery_entry_count = sum(1 for r in yr_feed if float(r.get("delivery_fee") or 0.0) > 0)
     total_feed_lbs = round(sum(r["weight_lbs"] for r in yr_feed), 1)
     weighted_recs = [r for r in yr_feed if r["weight_lbs"] > 0]
     w_spend = sum(r["cost_total"] for r in weighted_recs)
@@ -798,10 +859,10 @@ def compute_feed_insights(
     feed_chart = build_feed_chart(feed_monthly_series)
 
     feed_by_species_type, feed_compare_chart_species = _build_type_breakdown(
-        yr_feed, all_feed, field="feed_subtype", selected_year=year, bag_weight=safe_bw
+        yr_feed, view_all_feed, field="feed_subtype", selected_year=year, bag_weight=safe_bw
     )
     feed_by_type, feed_compare_chart_broad = _build_type_breakdown(
-        yr_feed, all_feed, field="feed_group", selected_year=year, bag_weight=safe_bw
+        yr_feed, view_all_feed, field="feed_group", selected_year=year, bag_weight=safe_bw
     )
 
     vendor_matrix_species, total_savings_species = _build_vendor_type_matrix(
@@ -823,6 +884,7 @@ def compute_feed_insights(
                 "is_named": bool(r["vendor"]),
                 "count": 0,
                 "total_spend": 0.0,
+                "delivery_spend": 0.0,
                 "total_lbs": 0.0,
                 "w_spend": 0.0,
                 "w_lbs": 0.0,
@@ -836,6 +898,7 @@ def compute_feed_insights(
         fg = r["feed_group"]
         vb["count"] += 1
         vb["total_spend"] += r["cost_total"]
+        vb["delivery_spend"] += float(r.get("delivery_fee") or 0.0)
         vb["total_lbs"] += r["weight_lbs"]
         if r["weight_lbs"] > 0:
             vb["w_spend"] += r["cost_total"]
@@ -861,6 +924,7 @@ def compute_feed_insights(
                 "is_named": vb["is_named"],
                 "count": vb["count"],
                 "total_spend": round(vb["total_spend"], 2),
+                "delivery_spend": round(vb["delivery_spend"], 2),
                 "total_lbs": round(vb["total_lbs"], 1),
                 "avg_per_lb": avg_lb,
                 "grain_avg_per_lb": grain_lb,
@@ -922,8 +986,11 @@ def compute_feed_insights(
     preset_calibrations = compute_preset_calibrations(user_id, all_feed, safe_bw)
 
     return {
+        "include_delivery": bool(include_delivery),
         "feed_kpis": {
             "total_feed_spend": total_feed_spend,
+            "total_delivery_spend": total_delivery_spend,
+            "delivery_entry_count": delivery_entry_count,
             "total_feed_lbs": total_feed_lbs,
             "avg_cost_per_lb": avg_cost_per_lb,
             "avg_bag_equiv": avg_bag_equiv,

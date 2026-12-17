@@ -78,7 +78,7 @@
       <a href="/financials/bulk-receipts/template.csv" class="btn sm">Download CSV Template</a>
     </div>
     <p class="muted mb-md">
-      Columns: <code>date, vendor, kind, category, batch_or_herd, feed_type, quantity, unit, weight_lbs, amount, notes, receipt_url</code>.
+      Columns: <code>date, vendor, kind, category, batch_or_herd, feed_type, quantity, unit, weight_lbs, amount, delivery_fee, notes, receipt_url</code>.
       Supported <code>kind</code> values: <code>general</code>, <code>batch_feed</code>, <code>layer_feed</code>, <code>herd_feed</code>.
     </p>
     <form method="post" action="/financials/bulk-receipts/csv-preview" enctype="multipart/form-data" class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
@@ -124,7 +124,12 @@
             <td>{{ r.date }}</td>
             <td>{{ r.vendor }}</td>
             <td>{{ r.alloc_label }}</td>
-            <td class="num">${{ '%.2f'|format(r.amount) }}</td>
+            <td class="num">
+              ${{ '%.2f'|format(r.landed_amount if r.landed_amount is defined else r.amount) }}
+              {% if r.delivery_fee %}
+              <div class="muted">incl. ${{ '%.2f'|format(r.delivery_fee) }} deliv.</div>
+              {% endif %}
+            </td>
             <td class="muted">{{ r.notes or '—' }}</td>
             <td>
               {% if not r.is_valid %}
@@ -263,6 +268,7 @@ async function addFilesToQueue(fileList) {
       isDuplicate: false,
       date: BULK_TODAY,
       vendor: '',
+      deliveryFee: '',
       receiptUrl: '',
       lines: [{ kind: 'general', category: 'Supplies & Equipment', amount: '', notes: '' }],
     };
@@ -596,6 +602,12 @@ function renderQueue() {
     vIn.oninput = () => { item.vendor = vIn.value; };
     metaGrid.appendChild(makeField('Vendor / Store', vIn));
 
+    const dfIn = document.createElement('input');
+    dfIn.type = 'number'; dfIn.step = '0.01'; dfIn.placeholder = '0.00 (prorated)';
+    dfIn.value = item.deliveryFee || '';
+    dfIn.oninput = () => { item.deliveryFee = dfIn.value; };
+    metaGrid.appendChild(makeField('Delivery / Shipping Fee ($)', dfIn));
+
     card.appendChild(metaGrid);
 
     item.lines.forEach((ln, li) => {
@@ -647,6 +659,8 @@ function itemLinePayload(item) {
 function applyOcrToQueueItem(item, data) {
   if (data.date) item.date = data.date;
   if (data.vendor) item.vendor = data.vendor;
+  const dfVal = Number(data.delivery_fee || 0);
+  item.deliveryFee = dfVal !== 0 ? dfVal.toFixed(2) : '';
   const splits = Array.isArray(data.splits) ? data.splits : [];
   if (!splits.length) {
     const tot = Number(data.receipt_total || 0);
@@ -739,8 +753,9 @@ async function scanAllQueued() {
 
 async function checkQueueDuplicates() {
   const candidates = bulkQueue.map(item => {
-    const tot = item.lines.reduce((s, ln) => s + (parseFloat(ln.amount || '0') || 0), 0);
-    return { date: item.date || '', vendor: item.vendor || '', total: tot };
+    const sub = item.lines.reduce((s, ln) => s + (parseFloat(ln.amount || '0') || 0), 0);
+    const fee = parseFloat(item.deliveryFee || '0') || 0;
+    return { date: item.date || '', vendor: item.vendor || '', total: +(sub + fee).toFixed(2) };
   });
   try {
     const resp = await fetch('/api/receipts/check-duplicates', {
@@ -777,6 +792,7 @@ async function saveSingleItem(item) {
     const fd = new FormData();
     fd.append('receipt_date', item.date || BULK_TODAY);
     fd.append('vendor', item.vendor || '');
+    fd.append('delivery_fee', item.deliveryFee || '0');
     fd.append('lines_json', JSON.stringify(itemLinePayload(item)));
     fd.append('receipt_file', item.file, item.origName);
     const resp = await fetch('/api/receipts/save', { method: 'POST', body: fd });

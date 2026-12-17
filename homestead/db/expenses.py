@@ -186,6 +186,7 @@ def add_farm_expense(
     receipt_url: str = "",
     drive_file_id: str = "",
     receipt_group_id: str = "",
+    delivery_fee: float = 0.0,
 ) -> int:
     cat = str(category or "Other").strip() or "Other"
     with get_db_connection() as conn:
@@ -193,9 +194,10 @@ def add_farm_expense(
             """
             INSERT INTO farm_expenses (
                 user_id, batch_id, expense_date, vendor, category, amount,
-                notes, receipt_url, drive_file_id, receipt_group_id, created_at
+                delivery_fee, notes, receipt_url, drive_file_id,
+                receipt_group_id, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(user_id),
@@ -204,6 +206,7 @@ def add_farm_expense(
                 str(vendor or "").strip(),
                 cat,
                 round(float(amount), 2),
+                round(float(delivery_fee or 0.0), 2),
                 str(notes or "").strip(),
                 str(receipt_url or "").strip(),
                 str(drive_file_id or "").strip(),
@@ -339,6 +342,8 @@ def get_receipt_for_edit(
     meta_vendors: list[str] = []
     meta_urls: list[str] = []
     meta_drives: list[str] = []
+    total_delivery_fee = 0.0
+    total_landed = 0.0
 
     def _collect_meta(d_val, v_val, u_val, df_val) -> None:
         if d_val:
@@ -350,20 +355,32 @@ def get_receipt_for_edit(
         if df_val:
             meta_drives.append(str(df_val).strip())
 
+    def _split_base_and_fee(raw_amt, raw_fee) -> tuple[float, float]:
+        nonlocal total_delivery_fee, total_landed
+        landed = round(float(raw_amt or 0.0), 2)
+        fee = round(float(raw_fee or 0.0), 2)
+        total_landed = round(total_landed + landed, 2)
+        total_delivery_fee = round(total_delivery_fee + fee, 2)
+        base = round(landed - fee, 2)
+        return base, fee
+
     def _append_gen(r) -> None:
         _collect_meta(r["expense_date"], r["vendor"], r["receipt_url"], r["drive_file_id"])
+        base, fee = _split_base_and_fee(r["amount"], r["delivery_fee"])
         lines.append(
             {
                 "kind": "general",
                 "category": str(r["category"] or "Other"),
                 "batch_id": int(r["batch_id"]) if r["batch_id"] is not None else "",
-                "amount": round(float(r["amount"] or 0.0), 2),
+                "amount": base,
+                "delivery_fee": fee,
                 "notes": str(r["notes"] or ""),
             }
         )
 
     def _append_batch_feed(r) -> None:
         _collect_meta(r["feed_date"], r["vendor"], r["receipt_url"], r["drive_file_id"])
+        base, fee = _split_base_and_fee(r["cost_total"], r["delivery_fee"])
         lines.append(
             {
                 "kind": "batch_feed",
@@ -371,13 +388,15 @@ def get_receipt_for_edit(
                 "feed_type": str(r["feed_type"] or "grower"),
                 "bags": round(float(r["bags"] or 0.0), 2),
                 "feed_lbs": round(float(r["feed_lbs"] or 0.0), 1),
-                "amount": round(float(r["cost_total"] or 0.0), 2),
+                "amount": base,
+                "delivery_fee": fee,
                 "notes": str(r["notes"] or ""),
             }
         )
 
     def _append_layer_feed(r) -> None:
         _collect_meta(r["feed_date"], r["vendor"], r["receipt_url"], r["drive_file_id"])
+        base, fee = _split_base_and_fee(r["cost_total"], r["delivery_fee"])
         tags = [t for t in normalize_feed_species_tags(r["species_tags"]).split(",") if t]
         lines.append(
             {
@@ -386,13 +405,15 @@ def get_receipt_for_edit(
                 "species_tags": tags or ["all"],
                 "bags": round(float(r["bags"] or 0.0), 2),
                 "feed_lbs": round(float(r["feed_lbs"] or 0.0), 1),
-                "amount": round(float(r["cost_total"] or 0.0), 2),
+                "amount": base,
+                "delivery_fee": fee,
                 "notes": str(r["notes"] or ""),
             }
         )
 
     def _append_herd_feed(r) -> None:
         _collect_meta(r["feed_date"], r["vendor"], r["receipt_url"], r["drive_file_id"])
+        base, fee = _split_base_and_fee(r["cost_total"], r["delivery_fee"])
         lines.append(
             {
                 "kind": "herd_feed",
@@ -401,7 +422,8 @@ def get_receipt_for_edit(
                 "unit": str(r["unit"] or "bags"),
                 "quantity": round(float(r["quantity"] or 0.0), 2),
                 "weight_lbs": round(float(r["weight_lbs"] or 0.0), 1),
-                "amount": round(float(r["cost_total"] or 0.0), 2),
+                "amount": base,
+                "delivery_fee": fee,
                 "notes": str(r["notes"] or ""),
             }
         )
@@ -411,7 +433,9 @@ def get_receipt_for_edit(
             edit_mode = "group"
             for r in conn.execute(
                 """
-                SELECT id, batch_id, expense_date, vendor, category, amount, notes, receipt_url, drive_file_id
+                SELECT id, batch_id, expense_date, vendor, category, amount,
+                       COALESCE(delivery_fee, 0.0) AS delivery_fee,
+                       notes, receipt_url, drive_file_id
                 FROM farm_expenses
                 WHERE user_id = ? AND receipt_group_id = ?
                 ORDER BY id ASC
@@ -422,7 +446,8 @@ def get_receipt_for_edit(
             for r in conn.execute(
                 """
                 SELECT fl.id, fl.batch_id, fl.feed_date, fl.feed_type, fl.bags, fl.feed_lbs,
-                       fl.cost_total, fl.notes, fl.receipt_url, fl.drive_file_id, fl.vendor
+                       fl.cost_total, COALESCE(fl.delivery_fee, 0.0) AS delivery_fee,
+                       fl.notes, fl.receipt_url, fl.drive_file_id, fl.vendor
                 FROM batch_feed_logs fl
                 JOIN batches b ON b.id = fl.batch_id
                 WHERE b.user_id = ? AND fl.receipt_group_id = ?
@@ -434,7 +459,8 @@ def get_receipt_for_edit(
             for r in conn.execute(
                 """
                 SELECT id, feed_date, feed_type, species_tags, bags, feed_lbs,
-                       cost_total, notes, receipt_url, drive_file_id, vendor
+                       cost_total, COALESCE(delivery_fee, 0.0) AS delivery_fee,
+                       notes, receipt_url, drive_file_id, vendor
                 FROM layer_feed_logs
                 WHERE user_id = ? AND receipt_group_id = ?
                 ORDER BY id ASC
@@ -445,7 +471,8 @@ def get_receipt_for_edit(
             for r in conn.execute(
                 """
                 SELECT id, herd_id, feed_date, feed_category, unit, quantity, weight_lbs,
-                       cost_total, notes, receipt_url, drive_file_id, vendor
+                       cost_total, COALESCE(delivery_fee, 0.0) AS delivery_fee,
+                       notes, receipt_url, drive_file_id, vendor
                 FROM herd_feed_logs
                 WHERE user_id = ? AND receipt_group_id = ?
                 ORDER BY id ASC
@@ -459,7 +486,9 @@ def get_receipt_for_edit(
             if key == "general":
                 r = conn.execute(
                     """
-                    SELECT id, batch_id, expense_date, vendor, category, amount, notes, receipt_url, drive_file_id
+                    SELECT id, batch_id, expense_date, vendor, category, amount,
+                           COALESCE(delivery_fee, 0.0) AS delivery_fee,
+                           notes, receipt_url, drive_file_id
                     FROM farm_expenses
                     WHERE id = ? AND user_id = ?
                     """,
@@ -471,7 +500,8 @@ def get_receipt_for_edit(
                 r = conn.execute(
                     """
                     SELECT fl.id, fl.batch_id, fl.feed_date, fl.feed_type, fl.bags, fl.feed_lbs,
-                           fl.cost_total, fl.notes, fl.receipt_url, fl.drive_file_id, fl.vendor
+                           fl.cost_total, COALESCE(fl.delivery_fee, 0.0) AS delivery_fee,
+                           fl.notes, fl.receipt_url, fl.drive_file_id, fl.vendor
                     FROM batch_feed_logs fl
                     JOIN batches b ON b.id = fl.batch_id
                     WHERE fl.id = ? AND b.user_id = ?
@@ -484,7 +514,8 @@ def get_receipt_for_edit(
                 r = conn.execute(
                     """
                     SELECT id, feed_date, feed_type, species_tags, bags, feed_lbs,
-                           cost_total, notes, receipt_url, drive_file_id, vendor
+                           cost_total, COALESCE(delivery_fee, 0.0) AS delivery_fee,
+                           notes, receipt_url, drive_file_id, vendor
                     FROM layer_feed_logs
                     WHERE id = ? AND user_id = ?
                     """,
@@ -496,7 +527,8 @@ def get_receipt_for_edit(
                 r = conn.execute(
                     """
                     SELECT id, herd_id, feed_date, feed_category, unit, quantity, weight_lbs,
-                           cost_total, notes, receipt_url, drive_file_id, vendor
+                           cost_total, COALESCE(delivery_fee, 0.0) AS delivery_fee,
+                           notes, receipt_url, drive_file_id, vendor
                     FROM herd_feed_logs
                     WHERE id = ? AND user_id = ?
                     """,
@@ -519,7 +551,8 @@ def get_receipt_for_edit(
         "vendor": meta_vendors[0] if meta_vendors else "",
         "receipt_url": meta_urls[0] if meta_urls else "",
         "drive_file_id": meta_drives[0] if meta_drives else "",
-        "total_amount": round(sum(float(item["amount"]) for item in lines), 2),
+        "delivery_fee": round(total_delivery_fee, 2),
+        "total_amount": round(total_landed, 2),
         "lines": lines,
     }
 
@@ -629,15 +662,17 @@ def replace_receipt_entries(
         for line in expanded_lines:
             kind = line["kind"]
             notes = str(line.get("notes") or "").strip()
+            line_delivery_fee = round(float(line.get("delivery_fee") or 0.0), 2)
             if kind == "batch_feed":
                 ft = "starter" if str(line.get("feed_type") or "").strip().lower() == "starter" else "grower"
                 conn.execute(
                     """
                     INSERT INTO batch_feed_logs (
                         batch_id, feed_date, feed_type, bags, feed_lbs, cost_total,
-                        notes, receipt_url, drive_file_id, vendor, receipt_group_id, created_at
+                        delivery_fee, notes, receipt_url, drive_file_id, vendor,
+                        receipt_group_id, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         int(line["batch_id"]),
@@ -646,6 +681,7 @@ def replace_receipt_entries(
                         round(float(line.get("bags") or 0.0), 2),
                         round(float(line.get("feed_lbs") or 0.0), 2),
                         round(float(line["amount"]), 2),
+                        line_delivery_fee,
                         notes,
                         clean_url,
                         clean_drive,
@@ -662,9 +698,10 @@ def replace_receipt_entries(
                     """
                     INSERT INTO layer_feed_logs (
                         user_id, feed_date, feed_type, species_tags, bags, feed_lbs, cost_total,
-                        notes, receipt_url, drive_file_id, vendor, receipt_group_id, created_at
+                        delivery_fee, notes, receipt_url, drive_file_id, vendor,
+                        receipt_group_id, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         uid,
@@ -674,6 +711,7 @@ def replace_receipt_entries(
                         round(float(line.get("bags") or 0.0), 2),
                         round(float(line.get("feed_lbs") or 0.0), 2),
                         round(float(line["amount"]), 2),
+                        line_delivery_fee,
                         notes,
                         clean_url,
                         clean_drive,
@@ -689,10 +727,10 @@ def replace_receipt_entries(
                     """
                     INSERT INTO herd_feed_logs (
                         user_id, herd_id, feed_date, feed_category, quantity, unit,
-                        weight_lbs, cost_total, vendor, notes, receipt_url,
+                        weight_lbs, cost_total, delivery_fee, vendor, notes, receipt_url,
                         drive_file_id, receipt_group_id, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         uid,
@@ -703,6 +741,7 @@ def replace_receipt_entries(
                         funit,
                         round(float(line.get("weight_lbs") or 0.0), 1),
                         round(float(line["amount"]), 2),
+                        line_delivery_fee,
                         clean_vendor,
                         notes,
                         clean_url,
@@ -718,9 +757,10 @@ def replace_receipt_entries(
                     """
                     INSERT INTO farm_expenses (
                         user_id, batch_id, expense_date, vendor, category, amount,
-                        notes, receipt_url, drive_file_id, receipt_group_id, created_at
+                        delivery_fee, notes, receipt_url, drive_file_id,
+                        receipt_group_id, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         uid,
@@ -729,6 +769,7 @@ def replace_receipt_entries(
                         clean_vendor,
                         cat,
                         round(float(line["amount"]), 2),
+                        line_delivery_fee,
                         notes,
                         clean_url,
                         clean_drive,
