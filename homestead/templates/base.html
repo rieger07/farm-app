@@ -48,7 +48,14 @@
   <main class="main">
     <header class="topbar">
       <span>{{ user.merchant_name or 'Homestead Planner' }}</span>
-      <span class="pill green">{{ active_count }} active batch{{ '' if active_count == 1 else 'es' }}</span>
+      <div class="topbar-actions">
+        <span class="pill green topbar-desktop-only">{{ active_count }} active batch{{ '' if active_count == 1 else 'es' }}</span>
+        {% if demo_mode %}
+        <form method="post" action="/demo/exit" class="topbar-signout"><button type="submit" class="btn sm danger">Exit demo</button></form>
+        {% else %}
+        <form method="post" action="/logout" class="topbar-signout"><button type="submit" class="btn sm">Sign out</button></form>
+        {% endif %}
+      </div>
     </header>
     {% if demo_mode %}
     <div class="demo-banner" role="region" aria-label="Live demo controls">
@@ -118,6 +125,29 @@
   <a href="{{ path }}" class="{{ 'on' if key == active }}">{{ label }}</a>
   {% endfor %}
 </nav>
+<script>
+(function() {
+  function syncScrollCue(el) {
+    if (!el) return;
+    el.classList.toggle('has-scroll-right', el.scrollWidth > el.clientWidth + el.scrollLeft + 2);
+  }
+  function initScrollNavs() {
+    var activeBottom = document.querySelector('.bottomnav a.on');
+    if (activeBottom && activeBottom.scrollIntoView) activeBottom.scrollIntoView({ inline: 'center', block: 'nearest' });
+    var activeSub = document.querySelector('.subnav-pill.on');
+    if (activeSub && activeSub.scrollIntoView) activeSub.scrollIntoView({ inline: 'center', block: 'nearest' });
+    document.querySelectorAll('.bottomnav, .subnav-bar, .chips').forEach(function(el) {
+      syncScrollCue(el);
+      el.addEventListener('scroll', function() { syncScrollCue(el); }, { passive: true });
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initScrollNavs);
+  else initScrollNavs();
+  window.addEventListener('resize', function() {
+    document.querySelectorAll('.bottomnav, .subnav-bar, .chips').forEach(syncScrollCue);
+  });
+})();
+</script>
 {% endblock %}
 <script>
 function hsSyncLineagePickers(prefix, animalsByHerd, selectedDamId, selectedSireId) {

@@ -12,12 +12,12 @@
   <div class="card"><small>Customers</small><div class="big">{{ insights.total_customers }}</div><small>{{ insights.repeat_customers }} repeat buyer{{ '' if insights.repeat_customers == 1 else 's' }}</small></div>
   <div class="card"><small>{{ insights.assigned_label }}</small><div class="big">{{ insights.total_birds }}</div><small>{{ '%.1f'|format(insights.total_lbs) }} {{ insights.weight_basis_label }}</small></div>
   <div class="card"><small>Actual vs. calc</small><div class="big">${{ '{:,.2f}'.format(insights.total_actual) }}</div><small>Calc ${{ '{:,.2f}'.format(insights.total_calculated) }}</small></div>
-  <div class="card"><small>Tips / overpay</small><div class="big" style="color:{{ 'var(--green)' if insights.total_tips >= 0 else 'var(--redink)' }}">{{ '+' if insights.total_tips > 0 else '' }}${{ '{:,.2f}'.format(insights.total_tips) }}</div><small>Actual minus calculated</small></div>
+  <div class="card"><small>Tips / overpay</small><div class="big" style="color:{{ 'var(--green)' if insights.total_tips >= 0 else 'var(--redink)' }}">{{ '-' if insights.total_tips < 0 else ('+' if insights.total_tips > 0 else '') }}${{ '{:,.2f}'.format(insights.total_tips|abs) }}</div><small>Actual minus calculated</small></div>
 </div>
 
 <div class="card" style="margin-bottom:16px">
   <form method="get" action="/customers" class="row" style="gap:8px;align-items:center">
-    <input name="q" type="search" value="{{ q }}" placeholder="Search by name, phone, email, or notes..." style="flex:1">
+    <input name="q" type="search" value="{{ q }}" placeholder="Search name, phone, email..." class="search-input" style="flex:1">
     <button class="btn sm primary">Search</button>
     {% if q %}<a href="/customers" class="btn sm">Clear</a>{% endif %}
   </form>
@@ -29,6 +29,7 @@
       <b>Customer directory</b>
       <small>{{ customers|length }} customer{{ '' if customers|length == 1 else 's' }}</small>
     </div>
+    <div class="resp-table">
     <table>
       <thead><tr><th>Customer</th><th>Livestock</th><th class="num">Paid / Calc</th><th class="num">Tip</th></tr></thead>
       <tbody>
@@ -66,6 +67,39 @@
       {% endfor %}
       </tbody>
     </table>
+    </div>
+    <div class="resp-cards" style="padding:8px 14px">
+      {% for c in customers %}
+        <div class="m-card" style="cursor:pointer{% if sel_customer and sel_customer.id == c.id %};background:#f3f1e7;margin:0 -14px;padding:12px 14px{% endif %}" onclick="location.href='/customers?selected={{ c.id }}{% if q %}&q={{ q|urlencode }}{% endif %}'">
+          <div class="m-card-head">
+            <div>
+              <b>{{ c.name }}</b>
+              <small>{{ c.phone or c.email or c.preferred_contact|upper }}</small>
+            </div>
+            {% if c.tip_diff > 0.005 %}
+              <span class="pill green">+${{ '%.2f'|format(c.tip_diff) }}</span>
+            {% elif c.tip_diff < -0.005 %}
+              <span class="pill amber">-${{ '%.2f'|format(-c.tip_diff) }}</span>
+            {% else %}
+              <span class="pill gray">$0</span>
+            {% endif %}
+          </div>
+          <div class="m-card-grid">
+            <div class="m-card-kv"><small>Paid</small><b>${{ '{:,.2f}'.format(c.actual_total) }}</b></div>
+            <div class="m-card-kv"><small>Calc</small><b>${{ '{:,.2f}'.format(c.calculated_total) }}</b></div>
+          </div>
+          {% if c.species_pills %}
+          <div class="row" style="gap:4px">
+            {% for pill in c.species_pills %}
+              <span class="pill" style="background:#f3f1e7">{{ pill }}</span>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      {% else %}
+        <div class="empty">No customers yet. Tap <b>+ Add customer</b> to add your first buyer.</div>
+      {% endfor %}
+    </div>
   </div>
 
   <div class="card">
@@ -107,7 +141,7 @@
       <div class="batch-stats" style="margin-bottom:12px">
         <div><small>Total weight</small><b>{{ '%.1f'|format(sel_customer.total_lbs or 0) }} lb</b><small>Avg {{ '%.1f'|format(sel_customer.avg_lbs or 0) }} lb</small></div>
         <div><small>Paid vs. calc</small><b>${{ '{:,.2f}'.format(sel_customer.actual_total or 0) }}</b><small>Calc ${{ '{:,.2f}'.format(sel_customer.calculated_total or 0) }}</small></div>
-        <div><small>Tips / balance</small><b>{{ '+' if (sel_customer.tip_diff or 0) > 0 else '' }}${{ '%.2f'|format(sel_customer.tip_diff or 0) }}</b><small>Due ${{ '%.2f'|format(sel_customer.balance_due or 0) }}</small></div>
+        <div><small>Tips / balance</small><b>{{ '-' if (sel_customer.tip_diff or 0) < 0 else ('+' if (sel_customer.tip_diff or 0) > 0 else '') }}${{ '%.2f'|format((sel_customer.tip_diff or 0)|abs) }}</b><small>Due ${{ '%.2f'|format(sel_customer.balance_due or 0) }}</small></div>
       </div>
 
       {% if sel_customer.species_pills %}

@@ -137,8 +137,8 @@ function selectRadarEggSpecies(btn) {
       {% if timeline.today_pct is not none %}<span><i class="tl-dot" style="background:var(--redink)"></i>Today</span>{% endif %}
     </div>
   </div>
-  <div class="tl-months">
-    {% for m in timeline.months %}<span style="left:{{ m.pct }}%{% if m.pct > 92 %};transform:translateX(-90%){% elif m.pct < 6 %};transform:translateX(0){% endif %}">{{ m.label }}</span>{% endfor %}
+  <div class="tl-months" id="tl-months">
+    {% for m in timeline.months %}<span style="left:{{ m.pct }}%">{{ m.label }}</span>{% endfor %}
   </div>
   <div class="tl-rows">
     {% if timeline.today_pct is not none %}<div class="tl-today" style="--today-pct:{{ timeline.today_pct / 100 }}"></div>{% endif %}
@@ -154,6 +154,43 @@ function selectRadarEggSpecies(btn) {
     {% endfor %}
   </div>
 </div>
+<script>
+(function() {
+  const GAP = 10;
+  function layoutTimelineMonths() {
+    const bar = document.getElementById('tl-months');
+    if (!bar) return;
+    const spans = Array.from(bar.querySelectorAll('span'));
+    if (!spans.length) return;
+    spans.forEach(s => {
+      s.hidden = false;
+      s.style.transform = 'translateX(-50%)';
+    });
+    const cRect = bar.getBoundingClientRect();
+    if (cRect.width <= 0) return;
+    let lastRight = -Infinity;
+    spans.forEach(s => {
+      let r = s.getBoundingClientRect();
+      if (r.left < cRect.left) {
+        const shift = cRect.left - r.left;
+        s.style.transform = 'translateX(calc(-50% + ' + shift.toFixed(1) + 'px))';
+        r = s.getBoundingClientRect();
+      } else if (r.right > cRect.right) {
+        const shift = r.right - cRect.right;
+        s.style.transform = 'translateX(calc(-50% - ' + shift.toFixed(1) + 'px))';
+        r = s.getBoundingClientRect();
+      }
+      if (r.left < lastRight + GAP || r.right > cRect.right + 0.5) {
+        s.hidden = true;
+      } else {
+        lastRight = r.right;
+      }
+    });
+  }
+  layoutTimelineMonths();
+  window.addEventListener('resize', layoutTimelineMonths);
+})();
+</script>
 {% endif %}
 
 {% if milestones %}
@@ -195,7 +232,7 @@ function selectRadarEggSpecies(btn) {
     <div class="batch-stats">
       <div><small>On farm</small><b>{{ s.on_farm_head }} / {{ s.initial_quantity }}</b></div>
       <div><small>Harvested</small><b>{{ s.harvested_head }} head{% if s.actual_dressed_lbs %} · {{ '%.1f'|format(s.actual_dressed_lbs) }} lb{% endif %}{% if s.live_sold_head %} · {{ s.live_sold_head }} live{% endif %}</b></div>
-      <div><small>Est. Profit</small><b>${{ '%.0f'|format(s.estimated_profit) }}</b></div>
+      <div><small>Est. Profit</small><b>{{ '-' if s.estimated_profit < 0 else '' }}${{ '{:,.0f}'.format(s.estimated_profit|abs) }}</b></div>
     </div>
     <div class="batch-actions">
       <button type="button" class="btn sm" onclick='openQuickLog("loss", {{ b.id }}, {{ b.name|tojson }})'>− Loss</button>
@@ -228,7 +265,7 @@ function selectRadarEggSpecies(btn) {
     <div class="batch-stats">
       <div><small>Planned head</small><b>{{ s.initial_quantity }}</b></div>
       <div><small>Est. Feed</small><b>{{ s.total_bags }} bags</b></div>
-      <div><small>Est. Profit</small><b>${{ '%.0f'|format(s.estimated_profit) }}</b></div>
+      <div><small>Est. Profit</small><b>{{ '-' if s.estimated_profit < 0 else '' }}${{ '{:,.0f}'.format(s.estimated_profit|abs) }}</b></div>
     </div>
     <div class="batch-actions">
       <form method="post" action="/batches/{{ b.id }}/start-now" style="display:inline">

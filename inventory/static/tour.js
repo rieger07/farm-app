@@ -166,6 +166,7 @@
   }
 
   if (isLeader && !localStorage.getItem(doneKey) && window.location.pathname === "/inventory") {
+    if (window.matchMedia("(max-width: 860px)").matches) return;
     renderStep(0);
   }
 })();

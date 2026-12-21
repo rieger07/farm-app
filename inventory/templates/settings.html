@@ -21,7 +21,7 @@
   {% else %}
     <p class="err">Set <code>ZETTLE_CLIENT_ID</code> and <code>ZETTLE_CLIENT_SECRET</code> on the server, then restart.</p>
   {% endif %}
-  <small style="margin-top:12px">Redirect URL to register in the Zettle developer portal: <code>{{ redirect_uri }}</code></small>
+  <small style="margin-top:12px">Redirect URL to register in the Zettle developer portal: <code class="break-all">{{ redirect_uri }}</code></small>
 </div>
 
 <div class="card" id="payment-handles" style="margin-bottom:20px">
@@ -280,6 +280,20 @@
   {% else %}
   <small class="muted">No marketplaces added yet.</small>
   {% endif %}
+</div>
+
+<div class="card" id="account-session" style="margin-top:20px">
+  <div class="flex-between">
+    <div>
+      <h2 class="mb-0">Account &amp; Session</h2>
+      <small class="muted">Signed in as <b>{{ ctx.user.display_name }}</b> · {{ ctx.role }}</small>
+    </div>
+    {% if demo_mode %}
+    <form method="post" action="/demo/exit" class="inline-form"><button type="submit" class="btn sm danger">Exit demo</button></form>
+    {% else %}
+    <form method="post" action="/logout" class="inline-form"><button type="submit" class="btn sm danger">Sign out</button></form>
+    {% endif %}
+  </div>
 </div>
 
 <dialog id="dlg-rename-ws">
