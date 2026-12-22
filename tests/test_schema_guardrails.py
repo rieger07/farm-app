@@ -208,6 +208,20 @@ class SchemaGuardrailsTest(unittest.TestCase):
             self.assertIn("paypal_handle", m_cols)
             self.assertIn("cogs_enabled", m_cols)
             self.assertIn("timezone", m_cols)
+            self.assertTrue(
+                {
+                    "shop_slug",
+                    "shop_enabled",
+                    "shop_porch_enabled",
+                    "shop_market_hold_enabled",
+                    "shop_pickup_instructions",
+                    "shop_market_label",
+                    "shop_access_mode",
+                    "shop_access_pin",
+                    "shop_max_open_holds",
+                    "shop_hold_expiry_hours",
+                }.issubset(m_cols)
+            )
 
             md_cols = {r["name"] for r in c2.execute("PRAGMA table_info(market_days)").fetchall()}
             self.assertIn("status", md_cols)
@@ -265,14 +279,32 @@ class SchemaGuardrailsTest(unittest.TestCase):
                 {"fiber_shearings", "fiber_mill_lots", "fiber_mill_lot_inputs", "fiber_lot_outputs"}.issubset(tables)
             )
             self.assertTrue({"farm_notes", "farm_note_comments"}.issubset(tables))
+            self.assertIn("animal_health_events", tables)
             self.assertTrue(
                 {"consumables", "consumable_ledger", "sku_cost_profiles", "sku_recipe_items"}.issubset(tables)
             )
             si_cols = {r["name"] for r in c2.execute("PRAGMA table_info(sale_items)").fetchall()}
             self.assertIn("unit_cost_mills", si_cols)
+            sku_cols = {r["name"] for r in c2.execute("PRAGMA table_info(skus)").fetchall()}
+            self.assertIn("listed_on_shop", sku_cols)
+            self.assertTrue({"shop_orders", "shop_order_items"}.issubset(tables))
+            so_cols = {r["name"] for r in c2.execute("PRAGMA table_info(shop_orders)").fetchall()}
+            self.assertTrue({"client_ip", "expires_at", "cancel_reason"}.issubset(so_cols))
 
             ha_cols = {r["name"] for r in c2.execute("PRAGMA table_info(herd_animals)").fetchall()}
-            self.assertTrue({"fiber_grade", "fleece_factors"}.issubset(ha_cols))
+            self.assertTrue(
+                {
+                    "fiber_grade",
+                    "fleece_factors",
+                    "dam_animal_id",
+                    "sire_animal_id",
+                    "dam_external_name",
+                    "sire_external_name",
+                    "source_batch_id",
+                    "animal_purpose",
+                    "retained_date",
+                }.issubset(ha_cols)
+            )
 
             fs_cols = {r["name"] for r in c2.execute("PRAGMA table_info(fiber_shearings)").fetchall()}
             self.assertTrue({"fiber_grade", "fleece_factors"}.issubset(fs_cols))

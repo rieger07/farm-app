@@ -23,6 +23,7 @@ from homestead.db.customers import (
     update_batch_picking_settings,
     update_harvest_assignment,
 )
+from homestead.db.health import get_batch_withdrawal_status
 from homestead.db.shares import (
     claim_share_atomically,
     create_harvest_with_shares,
@@ -68,6 +69,7 @@ def batch_harvest_tally_page(
         stage_info=stage_info,
         batch_stage="harvest",
         customers=list_customers(user["id"]),
+        withdrawal_status=get_batch_withdrawal_status(user["id"], batch_id),
         pick_url=pick_url,
     )
 
@@ -79,6 +81,15 @@ async def api_batch_harvest_add(
     b = _get_owned_batch(batch_id, user)
     payload = await request.json()
     hdate = str(payload.get("harvest_date") or local_today_iso()).strip()
+    st = get_batch_withdrawal_status(user["id"], batch_id, on_date=hdate)
+    if st["has_active_hold"] and not bool(payload.get("override_withdrawal")):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Medication withdrawal hold active until {st['clear_date']} "
+                f"({st['summary_titles']}). Check override only if vet-cleared or non-consumption."
+            ),
+        )
     dressed_lbs = float(payload.get("dressed_lbs") or 0)
     notes = str(payload.get("notes") or "").strip()
     proc_cost = float(payload.get("processing_cost_total") or 0.0)

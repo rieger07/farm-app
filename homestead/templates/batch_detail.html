@@ -33,6 +33,9 @@
     {% elif is_graduated %}
     <a href="/eggs" class="pill green" style="text-decoration:none">Graduated to Layers ↗</a>
     {% endif %}
+    {% if (user.role or 'owner') in ('owner', 'manager') and not s.is_planned and s.on_farm_head > 0 %}
+    <button type="button" class="btn" onclick="openPromoteAnimalsModal()">Keep as Named Animal ({{ s.on_farm_head }} avail)</button>
+    {% endif %}
     {% if (user.role or 'owner') in ('owner', 'manager') %}
     <button type="button" class="btn" onclick='openEditBatchModal({{ b|tojson }})'>Edit batch</button>
     <button type="button" class="btn" onclick='openDuplicateBatchModal({{ b|tojson }})'>Duplicate</button>
@@ -45,10 +48,36 @@
   </div>
 </div>
 {% if msg %}<div class="notice">{{ msg }}</div>{% endif %}
+{% if withdrawal_status and withdrawal_status.has_active_hold %}
+<div class="notice err">
+  <b>Medication withdrawal hold active until {{ withdrawal_status.clear_date }}</b>
+  ({{ withdrawal_status.days_remaining }}d remaining) — {{ withdrawal_status.summary_titles }}.
+  Do not harvest for consumption until cleared.
+</div>
+{% endif %}
 {% if b.historic_incomplete %}
 <div class="notice warn">Marked as incomplete historic record — logged feed and receipts count toward Feed $/lb and Schedule F Tax Books, while missing harvest/sales data is excluded from yield, survival, FCR, and pricing averages.</div>
 {% endif %}
 {% include "_batch_stage_bar.html" %}
+{% if retained_animals %}
+<div class="card mb-md">
+  <div class="flex-between mb-sm">
+    <b>Retained as Named Animals ({{ retained_animals|length }})</b>
+  </div>
+  <div class="row" style="flex-wrap:wrap;gap:8px">
+    {% for ra in retained_animals %}
+    <span class="pill gray" style="display:inline-flex;align-items:center;gap:6px">
+      <a href="/herds?herd_id={{ ra.herd_id }}&amp;tab=pedigree&amp;focus_animal={{ ra.id }}" style="text-decoration:none;color:inherit"><b>{{ ra.name }}</b> · {{ ra.animal_purpose_label or ra.herd_name }}{% if ra.animal_purpose_label %} · {{ ra.herd_name }}{% endif %}{% if ra.retained_date %} · {{ ra.retained_date }}{% endif %}</a>
+      {% if (user.role or 'owner') in ('owner', 'manager') %}
+      <form method="post" action="/batches/{{ b.id }}/retained-animals/{{ ra.id }}/undo" style="display:inline;margin:0" data-confirm="Undo retaining {{ ra.name }}? This restores 1 head to {{ b.name }}." onsubmit="return confirm(this.dataset.confirm)">
+        <button type="submit" class="link" style="padding:0;font-size:11px;color:var(--redink)">Undo</button>
+      </form>
+      {% endif %}
+    </span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
 
 <div class="cards four">
   <div class="card">
@@ -62,6 +91,7 @@
     <small>
       {{ '%.1f'|format(s.actual_dressed_lbs) }} lb {{ 'hanging' if (b.sale_unit == 'shares') else 'dressed' }} · vs. {{ '%.1f'|format(s.expected_meat_lbs) }} lb plan
       {% if s.live_sold_head > 0 %}<br>{{ s.live_sold_head }} sold live{% endif %}
+      {% if s.retained_head > 0 %}<br>{{ s.retained_head }} retained in herd{% endif %}
       {% if s.harvested_head > 0 %}<br>Avg {{ '%.1f'|format(s.actual_avg_yield_per_head) }} vs. {{ '%.1f'|format(s.expected_yield_per_head) }} lb/hd{% endif %}
     </small>
   </div>
@@ -164,7 +194,7 @@
 
   <div class="card">
     <h2>Losses &amp; Mortality</h2>
-    <p class="sub" style="margin-bottom:12px">Surviving: <b>{{ s.surviving_quantity }} / {{ s.initial_quantity }} head</b> ({{ s.initial_quantity - s.surviving_quantity }} total losses){% if s.live_sold_head %} · {{ s.live_sold_head }} sold live{% endif %}</p>
+    <p class="sub" style="margin-bottom:12px">Surviving: <b>{{ s.surviving_quantity }} / {{ s.initial_quantity }} head</b> ({{ s.initial_quantity - s.surviving_quantity }} total losses){% if s.live_sold_head %} · {{ s.live_sold_head }} sold live{% endif %}{% if s.retained_head %} · {{ s.retained_head }} retained{% endif %}</p>
     <form method="post" action="/batches/log-loss" class="fgrid" style="margin-bottom:14px">
       <input type="hidden" name="batch_id" value="{{ b.id }}">
       <input type="hidden" name="next_url" value="/batches/{{ b.id }}">
@@ -299,6 +329,12 @@
         <label class="full">Notes<input name="notes" placeholder="Butcher invoice or bulk harvest note"></label>
         <label>{% if gdrive_connected %}Receipt (camera / PDF → Drive){% else %}Receipt photo / PDF{% endif %}<input type="file" name="receipt_file" accept="image/*,.pdf" capture="environment"></label>
         <label>Or receipt URL<input type="url" name="receipt_url" placeholder="https://..."></label>
+        {% if withdrawal_status and withdrawal_status.has_active_hold %}
+        <label class="full text-red" style="flex-direction:row;align-items:center;gap:8px;font-weight:600">
+          <input type="checkbox" name="override_withdrawal" value="1" style="width:auto">
+          Override withdrawal hold until {{ withdrawal_status.clear_date }} (vet-cleared / non-consumption)
+        </label>
+        {% endif %}
         <div class="full"><button class="btn primary sm">+ Log processing invoice</button></div>
       </form>
       {% set proc_rows = harvests|selectattr('processing_cost_total', 'gt', 0)|list %}
@@ -324,6 +360,281 @@
   </div>
 </details>
 
+<details class="card mt-md"{{ ' open' if health_events }}>
+  <summary style="cursor:pointer;font-weight:600;font-size:14px">
+    Health, Vaccination &amp; Medication Log{% if health_events %} ({{ health_events|length }}){% endif %}
+    {% if withdrawal_status and withdrawal_status.has_active_hold %}
+    <span class="pill red" style="margin-left:6px">Withdrawal Hold until {{ withdrawal_status.clear_date }}</span>
+    {% endif %}
+  </summary>
+  <div class="mt-md">
+    {% if (user.role or 'owner') in ('owner', 'manager') %}
+    <form method="post" action="/health-events/add" class="fgrid mb-md">
+      <input type="hidden" name="target_scope" value="batch">
+      <input type="hidden" name="batch_id" value="{{ b.id }}">
+      <input type="hidden" name="next_url" value="/batches/{{ b.id }}">
+      <label>Date<input type="date" name="event_date" value="{{ today_iso }}" required></label>
+      <label>Type
+        <select name="event_type">
+          {% for key, label, _pill in health_event_types %}
+          <option value="{{ key }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Treatment / Event<input name="title" placeholder="e.g. Penicillin, Ivermectin, Marek's" required></label>
+      <label>Dosage<input name="dosage" placeholder="e.g. 2 mL IM, 1 tbsp/gal"></label>
+      <label>Meat withdrawal (days)<input type="number" name="meat_withdrawal_days" min="0" value="0"></label>
+      <label>Egg / milk withdrawal (days)<input type="number" name="egg_milk_withdrawal_days" min="0" value="0"></label>
+      <label>Follow-up / Due date<input type="date" name="due_date"></label>
+      <label>Vet / Administered by<input name="vet_or_administered_by" placeholder="Optional"></label>
+      <label>Cost ($)<input type="number" name="cost" step="0.01" min="0" value="0"></label>
+      <label>Notes<input name="notes" placeholder="Lot #, reaction, follow-up instructions..."></label>
+      <div class="full"><button class="btn primary sm">+ Log health event</button></div>
+    </form>
+    {% endif %}
+    <div class="table-scroll">
+    <table>
+      <thead><tr><th>Date</th><th>Event</th><th>Clear / Hold</th><th>Due Date</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody>
+      {% for ev in health_events %}
+        <tr>
+          <td>{{ ev.event_date }}</td>
+          <td>
+            <span class="pill {{ ev.event_type_pill }}">{{ ev.event_type_label }}</span>
+            <b>{{ ev.title }}</b>{% if ev.dosage %} <small class="inline muted">· {{ ev.dosage }}</small>{% endif %}
+            {% if ev.vet_or_administered_by %}<small class="muted">By: {{ ev.vet_or_administered_by }}</small>{% endif %}
+            {% if ev.notes %}<small class="muted">{{ ev.notes }}</small>{% endif %}
+          </td>
+          <td>
+            {% if ev.meat_clear_date %}
+              <span class="pill {{ 'red' if ev.meat_hold_active else 'green' }}">Meat {{ 'hold → ' if ev.meat_hold_active else 'cleared ' }}{{ ev.meat_clear_date }}</span>
+            {% endif %}
+            {% if ev.egg_milk_clear_date %}
+              <span class="pill {{ 'red' if ev.egg_milk_hold_active else 'green' }}">Egg/Milk {{ 'hold → ' if ev.egg_milk_hold_active else 'cleared ' }}{{ ev.egg_milk_clear_date }}</span>
+            {% endif %}
+            {% if not ev.meat_clear_date and not ev.egg_milk_clear_date %}—{% endif %}
+          </td>
+          <td>
+            {% if ev.due_date %}
+              {% if ev.completed %}
+                <span class="pill green">Done · {{ ev.due_date }}</span>
+              {% elif ev.due_days_away is not none and ev.due_days_away < 0 %}
+                <span class="pill red">Overdue · {{ ev.due_date }}</span>
+              {% elif ev.due_days_away is not none and ev.due_days_away <= 7 %}
+                <span class="pill amber">Due {{ ev.due_date }}</span>
+              {% else %}
+                <span class="pill blue">Due {{ ev.due_date }}</span>
+              {% endif %}
+            {% elif ev.completed %}
+              <span class="pill green">Done</span>
+            {% else %}
+              —
+            {% endif %}
+          </td>
+          <td class="num">{% if ev.cost %}{{ ev.cost|money }}{% else %}—{% endif %}</td>
+          <td class="num">
+            {% if (user.role or 'owner') in ('owner', 'manager') %}
+            <div class="row" style="justify-content:flex-end;gap:6px;flex-wrap:wrap">
+              <form method="post" action="/health-events/{{ ev.id }}/complete" class="inline-form">
+                <input type="hidden" name="completed" value="{{ '0' if ev.completed else '1' }}">
+                <input type="hidden" name="next_url" value="/batches/{{ b.id }}">
+                <button class="link">{{ 'Reopen' if ev.completed else '✓ Done' }}</button>
+              </form>
+              <form method="post" action="/health-events/{{ ev.id }}/delete" class="inline-form">
+                <input type="hidden" name="next_url" value="/batches/{{ b.id }}">
+                <button class="link">Remove</button>
+              </form>
+            </div>
+            {% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="6" class="empty">No health, vaccination, or medication events logged yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  </div>
+</details>
+
+{% if (user.role or 'owner') in ('owner', 'manager') and not s.is_planned and s.on_farm_head > 0 %}
+<dialog id="dlg-promote-animals" class="card">
+  <h2 class="mb-sm">Keep as Named Animal</h2>
+  <p class="sub mb-md">Move up to {{ s.on_farm_head }} on-farm head from <b>{{ b.name }}</b> into a perennial herd roster.</p>
+  <form method="post" action="/batches/{{ b.id }}/promote-animals" class="fgrid" id="pa-form">
+    {% if batch_lineage and (batch_lineage.dam_name or batch_lineage.sire_name) %}
+    <div class="notice full">
+      Parents auto-linked:
+      {% if batch_lineage.dam_name %}Dam <b>{{ batch_lineage.dam_name }}</b>{% endif %}
+      {% if batch_lineage.dam_name and batch_lineage.sire_name %} · {% endif %}
+      {% if batch_lineage.sire_name %}Sire <b>{{ batch_lineage.sire_name }}</b>{% endif %}
+    </div>
+    {% endif %}
+    <label>Destination Herd
+      <select name="target_herd_id" id="pa-herd" onchange="syncPromoteHerdUi()">
+        {% for h in herds_for_promotion %}
+        <option value="{{ h.id }}" {{ 'selected' if default_promote_herd_id and h.id == default_promote_herd_id }}>{{ h.name }} ({{ h.species_label }} · {{ h.herd_type }})</option>
+        {% endfor %}
+        <option value="__new__" {{ 'selected' if not default_promote_herd_id }}>+ Create new herd…</option>
+      </select>
+    </label>
+    <label>Retained Date
+      <input type="date" name="retained_date" value="{{ today_iso }}" required>
+    </label>
+    <div id="pa-new-herd-wrap" class="full fgrid" {{ 'hidden' if default_promote_herd_id }}>
+      <label>New Herd Name
+        <input type="text" name="new_herd_name" id="pa-new-herd-name" placeholder="e.g. Homestead Companion Pigs">
+      </label>
+      <label>Herd Type
+        <select name="new_herd_type" id="pa-new-herd-type">
+          <option value="breeding" {{ 'selected' if default_promote_species != 'alpaca' }}>Breeding</option>
+          <option value="fiber" {{ 'selected' if default_promote_species == 'alpaca' }}>Fiber</option>
+          <option value="companion">Companion</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+    </div>
+    <div class="full">
+      <div class="flex-between mb-sm">
+        <b>Animals to Retain</b>
+        <button type="button" class="btn sm" id="pa-add-row-btn" onclick="addPromoteAnimalRow()">+ Add another animal</button>
+      </div>
+      <div id="pa-rows" class="stack"></div>
+    </div>
+    <div class="row full" style="justify-content:flex-end;margin-top:6px">
+      <button type="button" class="btn" onclick="document.getElementById('dlg-promote-animals').close()">Cancel</button>
+      <button type="submit" class="btn primary">Retain in Herd</button>
+    </div>
+  </form>
+</dialog>
+<script id="pa-purposes-data" type="application/json">{{ animal_purposes|tojson }}</script>
+<script id="pa-purpose-labels-data" type="application/json">{{ animal_purpose_labels|tojson }}</script>
+<script>
+const PA_MAX_HEAD = {{ s.on_farm_head }};
+const PA_PURPOSES = JSON.parse(document.getElementById('pa-purposes-data').textContent || '[]');
+const PA_PURPOSE_LABELS = JSON.parse(document.getElementById('pa-purpose-labels-data').textContent || '{}');
+const PA_DEFAULT_PURPOSE = {{ ('fiber' if default_promote_species == 'alpaca' else 'breeding')|tojson }};
+
+function syncPromoteHerdUi() {
+  const herdSel = document.getElementById('pa-herd');
+  const wrap = document.getElementById('pa-new-herd-wrap');
+  const nameIn = document.getElementById('pa-new-herd-name');
+  if (!herdSel || !wrap || !nameIn) return;
+  const isNew = herdSel.value === '__new__' || herdSel.value === '';
+  wrap.hidden = !isNew;
+  nameIn.required = isNew;
+  nameIn.disabled = !isNew;
+}
+
+function updatePromoteAddButton() {
+  const rowsWrap = document.getElementById('pa-rows');
+  const addBtn = document.getElementById('pa-add-row-btn');
+  if (!rowsWrap || !addBtn) return;
+  const count = rowsWrap.querySelectorAll('.pa-row').length;
+  addBtn.disabled = count >= PA_MAX_HEAD;
+  rowsWrap.querySelectorAll('.pa-remove-btn').forEach(btn => {
+    btn.hidden = count <= 1;
+  });
+}
+
+function addPromoteAnimalRow() {
+  const rowsWrap = document.getElementById('pa-rows');
+  if (!rowsWrap) return;
+  const count = rowsWrap.querySelectorAll('.pa-row').length;
+  if (count >= PA_MAX_HEAD) return;
+
+  const row = document.createElement('div');
+  row.className = 'pa-row fgrid';
+  row.style.cssText = 'border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--surface-soft)';
+
+  const nameLbl = document.createElement('label');
+  nameLbl.textContent = 'Name';
+  const nameIn = document.createElement('input');
+  nameIn.name = 'animal_names';
+  nameIn.placeholder = 'e.g. Daisy';
+  nameIn.required = count === 0;
+  nameLbl.appendChild(nameIn);
+
+  const purposeLbl = document.createElement('label');
+  purposeLbl.textContent = 'Purpose';
+  const purposeSel = document.createElement('select');
+  purposeSel.name = 'animal_purposes';
+  const emptyOpt = document.createElement('option');
+  emptyOpt.value = '';
+  emptyOpt.textContent = '— Unspecified —';
+  purposeSel.appendChild(emptyOpt);
+  PA_PURPOSES.forEach(p => {
+    const opt = document.createElement('option');
+    opt.value = p;
+    opt.textContent = PA_PURPOSE_LABELS[p] || p;
+    if (p === PA_DEFAULT_PURPOSE) opt.selected = true;
+    purposeSel.appendChild(opt);
+  });
+  purposeLbl.appendChild(purposeSel);
+
+  const sexLbl = document.createElement('label');
+  sexLbl.textContent = 'Sex / Role';
+  const sexIn = document.createElement('input');
+  sexIn.name = 'animal_sex_roles';
+  sexIn.placeholder = 'e.g. Gilt, Boar, Ewe, Pet';
+  sexLbl.appendChild(sexIn);
+
+  const colorLbl = document.createElement('label');
+  colorLbl.textContent = 'Color / Markings';
+  const colorIn = document.createElement('input');
+  colorIn.name = 'animal_colors';
+  colorIn.placeholder = 'e.g. Ginger & Black';
+  colorLbl.appendChild(colorIn);
+
+  const notesLbl = document.createElement('label');
+  notesLbl.className = 'full';
+  notesLbl.textContent = 'Notes';
+  const notesIn = document.createElement('input');
+  notesIn.name = 'animal_notes';
+  notesIn.placeholder = 'Optional temperament, ear tag, or retention notes...';
+  notesLbl.appendChild(notesIn);
+
+  const removeWrap = document.createElement('div');
+  removeWrap.className = 'full row';
+  removeWrap.style.justifyContent = 'flex-end';
+  const rmBtn = document.createElement('button');
+  rmBtn.type = 'button';
+  rmBtn.className = 'btn sm danger pa-remove-btn';
+  rmBtn.textContent = 'Remove';
+  rmBtn.onclick = function() { removePromoteAnimalRow(rmBtn); };
+  removeWrap.appendChild(rmBtn);
+
+  row.append(nameLbl, purposeLbl, sexLbl, colorLbl, notesLbl, removeWrap);
+  rowsWrap.appendChild(row);
+  updatePromoteAddButton();
+}
+
+function removePromoteAnimalRow(btn) {
+  const row = btn.closest('.pa-row');
+  const rowsWrap = document.getElementById('pa-rows');
+  if (!row || !rowsWrap) return;
+  if (rowsWrap.querySelectorAll('.pa-row').length <= 1) return;
+  row.remove();
+  const firstReq = rowsWrap.querySelector('input[name="animal_names"]');
+  if (firstReq) firstReq.required = true;
+  updatePromoteAddButton();
+}
+
+function openPromoteAnimalsModal() {
+  const dlg = document.getElementById('dlg-promote-animals');
+  const rowsWrap = document.getElementById('pa-rows');
+  if (!dlg || !rowsWrap) return;
+  if (rowsWrap.querySelectorAll('.pa-row').length === 0) {
+    addPromoteAnimalRow();
+  }
+  syncPromoteHerdUi();
+  updatePromoteAddButton();
+  dlg.showModal();
+}
+
+syncPromoteHerdUi();
+</script>
+{% endif %}
 {% include "_batch_modal.html" %}
 <script>
 function syncManualSaleUi() {

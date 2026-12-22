@@ -13,6 +13,16 @@
 </div>
 {% if msg %}<div class="notice">{{ msg }}</div>{% endif %}
 
+{% if health_radar and health_radar.active_withdrawals %}
+<div class="notice err">
+  <b>Active Withdrawal Hold{{ '' if health_radar.active_withdrawals|length == 1 else 's' }}:</b>
+  {% for w in health_radar.active_withdrawals %}
+    <a href="{{ w.target_url }}"><b>{{ w.target_label or w.title }}</b></a>
+    — {{ w.hold_kind }} hold ({{ w.title }}) until <b>{{ w.effective_clear_date }}</b> ({{ w.days_remaining }}d left){% if not loop.last %}; {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
+
 <div class="kpi-strip-3">
   <div class="card"><small>Active batches</small><div class="big">{{ active_schedules|length }}</div><small>Running{% if planned_schedules %} · +{{ planned_schedules|length }} planned{% endif %}</small></div>
   <div class="card"><small>On-farm head</small><div class="big">{{ total_head + (egg_dash.total_active_layers if egg_dash else 0) }}</div><small>{{ total_head }} batch{% if egg_dash and egg_dash.total_active_layers %} · {{ egg_dash.total_active_layers }} layers{% endif %}</small></div>
@@ -63,6 +73,13 @@
     {{ egg_dash.active_hens }} active {{ egg_dash.active_meta.bird_label }} · {{ egg_dash.loose_eggs }} loose eggs on hand · 7d avg {{ egg_dash.avg_7d_eggs }}/day
     {% if egg_dash.today_last_logged_by %} · Last logged today by <b>{{ egg_dash.today_last_logged_by }}</b>{% endif %}
   </small>
+
+  {% if layer_withdrawal and layer_withdrawal.has_active_hold %}
+  <div class="notice err mt-sm mb-sm">
+    <b>Egg withdrawal hold until {{ layer_withdrawal.clear_date }}</b> ({{ layer_withdrawal.days_remaining }}d left): {{ layer_withdrawal.summary_titles }}.
+    <a href="/eggs?species={{ egg_dash.active_species }}">View eggs →</a>
+  </div>
+  {% endif %}
 
   <form method="post" action="/eggs/log" class="radar-egg-stepper">
     <input type="hidden" name="next_url" value="/">
@@ -149,6 +166,32 @@ function selectRadarEggSpecies(btn) {
         {% if r.incub_w > 0 %}<div class="tl-seg tl-incub" style="left:{{ r.incub_left }}%;width:{{ r.incub_w }}%"></div>{% endif %}
         {% if r.start_w > 0 %}<div class="tl-seg tl-starter" style="left:{{ r.start_left }}%;width:{{ r.start_w }}%"></div>{% endif %}
         {% if r.grow_w > 0 %}<div class="tl-seg tl-grower" style="left:{{ r.grow_left }}%;width:{{ r.grow_w }}%"></div>{% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if health_radar and health_radar.upcoming_due %}
+<div class="card">
+  <h2>Breeding Due Dates &amp; Health Reminders</h2>
+  <div class="ms-list">
+    {% for ev in health_radar.upcoming_due %}
+    <div class="ms-row">
+      <div>
+        <a href="{{ ev.target_url }}"><b>{{ ev.title }}</b></a>
+        <small>{{ ev.target_label }} · {{ ev.event_type_label }} · Due {{ ev.due_date }}{% if ev.sire_name %} · Sire: {{ ev.sire_name }}{% endif %}{% if ev.dosage %} · {{ ev.dosage }}{% endif %}</small>
+      </div>
+      <div class="row">
+        <span class="pill {{ 'red' if ev.due_days_away is not none and ev.due_days_away < 0 else ('amber' if ev.due_days_away is not none and ev.due_days_away <= 3 else 'green') }}">{{ ev.badge }}</span>
+        {% if (user.role or 'owner') in ('owner', 'manager') %}
+        <form method="post" action="/health-events/{{ ev.id }}/complete">
+          <input type="hidden" name="completed" value="1">
+          <input type="hidden" name="next_url" value="/">
+          <button class="btn sm" title="Mark done">✓ Done</button>
+        </form>
+        {% endif %}
       </div>
     </div>
     {% endfor %}

@@ -23,10 +23,19 @@ from homestead.db.fiber import (
     delete_fiber_lot_output,
     delete_fiber_mill_lot,
     delete_fiber_shearing,
+    list_fiber_shearings,
     save_fiber_mill_lot,
     sync_fiber_output_to_ledger,
 )
+from homestead.db.health import (
+    DEFAULT_GESTATION_DAYS,
+    HEALTH_EVENT_TYPES,
+    get_herd_withdrawal_status,
+    list_health_events,
+)
 from homestead.db.herds import (
+    ANIMAL_PURPOSES,
+    ANIMAL_PURPOSE_LABELS,
     HERD_FEED_CATEGORIES,
     HERD_FEED_UNITS,
     HERD_SPECIES,
@@ -43,6 +52,12 @@ from homestead.db.herds import (
     save_herd_animal,
     toggle_herd_animal_active,
     update_batch_lineage,
+)
+from homestead.insights.pedigree import (
+    build_pedigree_tree,
+    check_common_ancestors,
+    compute_genetics_scorecard,
+    list_animal_offspring,
 )
 from homestead.scheduling import get_batch_status_badge
 from homestead.web import _render, _resolve_receipt_attachment, _schedules_for_user, current_user
@@ -80,15 +95,19 @@ def herds_page(
     request: Request,
     herd_id: str = "",
     tab: str = "overview",
+    focus_animal: str = "",
+    pair_dam: str = "",
+    pair_sire: str = "",
     msg: str = "",
     user: dict = Depends(current_user),
 ):
     uid = user["id"]
     herds = list_herds(uid, include_inactive=True)
+    herds_by_id = {int(h["id"]): h for h in herds}
     selected_herd = None
     if herd_id.strip().isdigit():
         wanted = int(herd_id.strip())
-        selected_herd = next((h for h in herds if int(h["id"]) == wanted), None)
+        selected_herd = herds_by_id.get(wanted)
     if selected_herd is None and herds:
         selected_herd = next((h for h in herds if h["active"]), herds[0])
 
@@ -100,10 +119,19 @@ def herds_page(
         )
     )
     is_alpaca_herd = bool(selected_herd and selected_herd.get("species") == "alpaca")
-    clean_tab = tab if (is_fiber_herd and tab in ("overview", "shearing", "mill")) else "overview"
+    allowed_tabs = (
+        ("overview", "pedigree", "health", "shearing", "mill")
+        if is_fiber_herd
+        else ("overview", "pedigree", "health")
+    )
+    clean_tab = tab if tab in allowed_tabs else "overview"
 
+    all_user_animals = list_herd_animals(uid, include_inactive=True)
+    for a in all_user_animals:
+        ah = herds_by_id.get(int(a["herd_id"])) if a.get("herd_id") else None
+        a["herd_name"] = str(ah.get("name") or "") if ah else ""
     animals = (
-        list_herd_animals(uid, herd_id=int(selected_herd["id"]), include_inactive=True)
+        [a for a in all_user_animals if int(a["herd_id"]) == int(selected_herd["id"])]
         if selected_herd
         else []
     )
@@ -123,11 +151,49 @@ def herds_page(
     )
     can_manage = (user.get("role") or "owner") in ("owner", "manager")
 
+    health_events = (
+        list_health_events(uid, herd_id=int(selected_herd["id"]))
+        if selected_herd
+        else []
+    )
+    herd_withdrawal = (
+        get_herd_withdrawal_status(uid, int(selected_herd["id"]))
+        if selected_herd
+        else {
+            "has_active_hold": False,
+            "clear_date": "",
+            "days_remaining": 0,
+            "summary_titles": "",
+            "active_events": [],
+        }
+    )
+    default_herd_gestation = (
+        DEFAULT_GESTATION_DAYS.get(str(selected_herd.get("species") or "").lower(), 0)
+        if selected_herd
+        else 0
+    )
+
+    all_schedules = _schedules_for_user(uid, include_archived=True) if selected_herd else []
+
     linked_batches: list[dict] = []
     linkable_batches: list[dict] = []
     animal_litters: dict[int, list[dict]] = {}
     dam_options: list[dict] = []
     sire_options: list[dict] = []
+    all_dam_options: list[dict] = []
+    all_sire_options: list[dict] = []
+    other_herd_animals: list[dict] = []
+
+    focused_animal: dict | None = None
+    pedigree_tree: dict | None = None
+    focused_offspring: dict = {"named_offspring": [], "batches": []}
+    pair_dam_id: int | None = None
+    pair_sire_id: int | None = None
+    pairing_check: dict | None = None
+    genetics_report: dict = {"bloodlines": [], "pairings": []}
+    herd_bloodlines: list[dict] = []
+    herd_pairings: list[dict] = []
+
     if selected_herd:
         sh_id = int(selected_herd["id"])
         sh_sp = str(selected_herd.get("species") or "").lower()
@@ -139,7 +205,31 @@ def herds_page(
         dam_options.sort(key=lambda a: (0 if a["role_kind"] == "dam" else 1, 0 if a["active"] else 1, a["name"].lower()))
         sire_options.sort(key=lambda a: (0 if a["role_kind"] == "sire" else 1, 0 if a["active"] else 1, a["name"].lower()))
 
-        for s in _schedules_for_user(uid, include_archived=True):
+        for a in all_user_animals:
+            a_view = {**a, "role_kind": classify_animal_role(a.get("sex_role"))}
+            all_dam_options.append(a_view)
+            all_sire_options.append(a_view)
+            if int(a["herd_id"]) != sh_id:
+                other_herd_animals.append(a)
+        all_dam_options.sort(
+            key=lambda a: (
+                0 if a["role_kind"] == "dam" else 1,
+                0 if int(a["herd_id"]) == sh_id else 1,
+                0 if a["active"] else 1,
+                a["name"].lower(),
+            )
+        )
+        all_sire_options.sort(
+            key=lambda a: (
+                0 if a["role_kind"] == "sire" else 1,
+                0 if int(a["herd_id"]) == sh_id else 1,
+                0 if a["active"] else 1,
+                a["name"].lower(),
+            )
+        )
+        other_herd_animals.sort(key=lambda a: (a.get("herd_name", "").lower(), 0 if a["active"] else 1, a["name"].lower()))
+
+        for s in all_schedules:
             b = s["batch"]
             bid = int(b["id"])
             if b.get("source_herd_id") == sh_id:
@@ -207,6 +297,49 @@ def herds_page(
             key=lambda x: 0 if (x["sp_match"] and not x["current_herd_id"]) else (1 if x["sp_match"] else 2)
         )
 
+        if clean_tab == "pedigree":
+            if focus_animal.strip().isdigit():
+                wanted_aid = int(focus_animal.strip())
+                focused_animal = next((a for a in all_user_animals if int(a["id"]) == wanted_aid), None)
+            if focused_animal is None and animals:
+                focused_animal = animals[0]
+            if focused_animal is not None:
+                faid = int(focused_animal["id"])
+                pedigree_tree = build_pedigree_tree(
+                    all_user_animals, faid, herds_by_id=herds_by_id, max_depth=3
+                )
+                focused_offspring = list_animal_offspring(
+                    all_user_animals, all_schedules, faid, herds_by_id=herds_by_id
+                )
+
+            pair_dam_id = int(pair_dam.strip()) if pair_dam.strip().isdigit() else None
+            pair_sire_id = int(pair_sire.strip()) if pair_sire.strip().isdigit() else None
+            if pair_dam_id is None and pair_sire_id is None:
+                default_dam = next(
+                    (a for a in dam_options if a["active"] and a["role_kind"] == "dam"), None
+                )
+                default_sire = next(
+                    (a for a in sire_options if a["active"] and a["role_kind"] == "sire"), None
+                )
+                if default_dam and default_sire and int(default_dam["id"]) != int(default_sire["id"]):
+                    pair_dam_id = int(default_dam["id"])
+                    pair_sire_id = int(default_sire["id"])
+            if pair_dam_id is not None and pair_sire_id is not None:
+                pairing_check = check_common_ancestors(all_user_animals, pair_dam_id, pair_sire_id)
+
+            all_shearings = list_fiber_shearings(uid)
+            genetics_report = compute_genetics_scorecard(
+                all_user_animals, herds, all_schedules, all_shearings
+            )
+            herd_bloodlines = [
+                r for r in genetics_report["bloodlines"]
+                if r.get("herd_id") is not None and int(r["herd_id"]) == sh_id
+            ]
+            herd_pairings = [
+                p for p in genetics_report["pairings"]
+                if sh_id in p["herd_ids"]
+            ]
+
     return _render(
         request,
         "herds.html",
@@ -218,13 +351,32 @@ def herds_page(
         is_alpaca_herd=is_alpaca_herd,
         active_tab=clean_tab,
         animals=animals,
+        other_herd_animals=other_herd_animals,
         dam_options=dam_options,
         sire_options=sire_options,
+        all_dam_options=all_dam_options,
+        all_sire_options=all_sire_options,
         linked_batches=linked_batches,
         linkable_batches=linkable_batches,
         animal_litters=animal_litters,
         feed_logs=feed_logs,
         fiber_dash=fiber_dash,
+        health_events=health_events,
+        herd_withdrawal=herd_withdrawal,
+        health_event_types=HEALTH_EVENT_TYPES,
+        default_gestation_days=DEFAULT_GESTATION_DAYS,
+        default_herd_gestation=default_herd_gestation,
+        focused_animal=focused_animal,
+        pedigree_tree=pedigree_tree,
+        focused_offspring=focused_offspring,
+        pair_dam_id=pair_dam_id,
+        pair_sire_id=pair_sire_id,
+        pairing_check=pairing_check,
+        genetics_report=genetics_report,
+        herd_bloodlines=herd_bloodlines,
+        herd_pairings=herd_pairings,
+        animal_purposes=ANIMAL_PURPOSES,
+        animal_purpose_labels=ANIMAL_PURPOSE_LABELS,
         bag_weight=get_bag_weight(user_id=uid),
         herd_species_options=HERD_SPECIES,
         herd_type_options=HERD_TYPES,
@@ -290,11 +442,16 @@ def herd_animal_save_submit(
     animal_id: str = Form(""),
     name: str = Form(...),
     sex_role: str = Form(""),
+    animal_purpose: str = Form(""),
     color: str = Form(""),
     fiber_grade: str = Form(""),
     fleece_factors: list[str] = Form([]),
     birth_year: str = Form(""),
     notes: str = Form(""),
+    dam_animal_id: str = Form(""),
+    sire_animal_id: str = Form(""),
+    dam_external_name: str = Form(""),
+    sire_external_name: str = Form(""),
     user: dict = Depends(current_user),
 ):
     _require_herd_manage(user)
@@ -302,6 +459,8 @@ def herd_animal_save_submit(
         raise HTTPException(status_code=404, detail="Herd not found.")
     aid = int(animal_id) if animal_id.strip().isdigit() else None
     byr = int(birth_year.strip()) if birth_year.strip().isdigit() else None
+    dam_id = int(dam_animal_id.strip()) if dam_animal_id.strip().isdigit() else None
+    sire_id = int(sire_animal_id.strip()) if sire_animal_id.strip().isdigit() else None
     try:
         save_herd_animal(
             user["id"],
@@ -314,6 +473,11 @@ def herd_animal_save_submit(
             birth_year=byr,
             notes=notes,
             animal_id=aid,
+            animal_purpose=animal_purpose,
+            dam_animal_id=dam_id,
+            sire_animal_id=sire_id,
+            dam_external_name=dam_external_name,
+            sire_external_name=sire_external_name,
         )
     except ValueError as exc:
         return _herd_redirect(herd_id, f"Error: {exc}")

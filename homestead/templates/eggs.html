@@ -30,6 +30,12 @@
 
 {% if msg %}<div class="notice">{{ msg }}</div>{% endif %}
 
+{% if layer_withdrawal and layer_withdrawal.has_active_hold %}
+<div class="notice err">
+  <b>Egg Withdrawal Hold Active:</b> Do not pack or sell {{ dash.active_meta.label|lower }} eggs until <b>{{ layer_withdrawal.clear_date }}</b> ({{ layer_withdrawal.days_remaining }}d left) — {{ layer_withdrawal.summary_titles }}.
+</div>
+{% endif %}
+
 <div class="cards four">
   <div class="card">
     <small>Active {{ dash.active_meta.bird_title }}</small>
@@ -309,6 +315,15 @@
         <span><b>Restock Iron Ledger:</b> {{ dash.linked_sku.label }} ({{ '%.0f'|format(dash.linked_sku.on_hand) }} on hand · ${{ '%.2f'|format(dash.linked_sku.price_cents / 100) }}/{{ dash.pack_unit }})</span>
       </label>
       {% endif %}
+      {% if layer_withdrawal and layer_withdrawal.has_active_hold %}
+      <div class="full notice err mb-0">
+        <b>Egg withdrawal hold active until {{ layer_withdrawal.clear_date }}</b> ({{ layer_withdrawal.summary_titles }}).
+        <label class="mt-sm" style="flex-direction:row;align-items:center;gap:8px;cursor:pointer">
+          <input type="checkbox" name="override_withdrawal" value="1" style="width:auto">
+          <span>Override egg withdrawal hold (non-retail / vet-cleared)</span>
+        </label>
+      </div>
+      {% endif %}
       <label class="full">Notes (optional)<input name="notes" placeholder="Washed &amp; cartoned for market"></label>
       <div class="full">
         <button class="btn primary wide">Pack {{ dash.pack_unit_plural|lower }}{% if dash.linked_sku %} &amp; Restock Iron Ledger{% endif %}</button>
@@ -515,6 +530,85 @@
     </div>
   </div>
 </div>
+
+<details class="card mt-md"{{ ' open' if layer_health_events }}>
+  <summary style="cursor:pointer;font-weight:700">Flock Health &amp; Egg Withdrawal Log{% if layer_health_events %} ({{ layer_health_events|length }}){% endif %}</summary>
+  <p class="sub mt-sm mb-md">Track medications, vaccinations, deworming, and egg withdrawal periods for your {{ dash.active_meta.label|lower }} flock.</p>
+
+  {% if (user.role or 'owner') in ('owner', 'manager') %}
+  <form method="post" action="/health-events/add" class="fgrid mb-md">
+    <input type="hidden" name="target_scope" value="layers">
+    <input type="hidden" name="layer_species" value="{{ dash.active_species }}">
+    <input type="hidden" name="next_url" value="/eggs?species={{ dash.active_species }}">
+    <label>Date<input type="date" name="event_date" value="{{ dash.today_iso }}" required></label>
+    <label>Type
+      <select name="event_type">
+        {% for key, label, _color in health_event_types %}
+        <option value="{{ key }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="full">Treatment / Event Title<input name="title" placeholder="e.g. Corid treatment, mite dusting, vet check" required></label>
+    <label>Dosage<input name="dosage" placeholder="e.g. 9.5 mL/gal water"></label>
+    <label>Egg Withdrawal (days)<input type="number" name="egg_milk_withdrawal_days" min="0" value="0"></label>
+    <label>Follow-up / Due Date<input type="date" name="due_date"></label>
+    <label>Vet / Administered By<input name="vet_or_administered_by" placeholder="Optional"></label>
+    <label class="full">Notes<input name="notes" placeholder="Reason, coop/pen, observations..."></label>
+    <div class="full"><button class="btn sm primary">+ Log health event</button></div>
+  </form>
+  {% endif %}
+
+  {% if layer_health_events %}
+  <div class="hist-list">
+    {% for ev in layer_health_events %}
+    <details class="hist-row">
+      <summary>
+        <div class="hist-left">
+          <b>{{ ev.event_date }} · {{ ev.title }}</b>
+          <small>{{ ev.event_type_label }}{% if ev.dosage %} · {{ ev.dosage }}{% endif %}{% if ev.due_date %} · Due {{ ev.due_date }}{% endif %}</small>
+        </div>
+        <div class="hist-right">
+          <span class="pill {{ ev.event_type_pill }}">{{ ev.event_type_label }}</span>
+          {% if ev.egg_milk_hold_active %}
+            <span class="pill red">Hold until {{ ev.egg_milk_clear_date }}</span>
+          {% elif ev.egg_milk_clear_date %}
+            <span class="pill gray">Cleared {{ ev.egg_milk_clear_date }}</span>
+          {% endif %}
+          {% if ev.due_date and ev.completed %}
+            <span class="pill green">Done</span>
+          {% endif %}
+          <span class="hist-chev" aria-hidden="true">▾</span>
+        </div>
+      </summary>
+      <div class="hist-body">
+        <span>
+          {% if ev.vet_or_administered_by %}By <b>{{ ev.vet_or_administered_by }}</b> · {% endif %}
+          {% if ev.egg_milk_withdrawal_days > 0 %}Egg withdrawal: <b>{{ ev.egg_milk_withdrawal_days }}d</b> (clears {{ ev.egg_milk_clear_date }}) · {% endif %}
+          {% if ev.notes %}{{ ev.notes }}{% endif %}
+        </span>
+        {% if (user.role or 'owner') in ('owner', 'manager') %}
+        <div class="row">
+          {% if ev.due_date %}
+          <form method="post" action="/health-events/{{ ev.id }}/complete">
+            <input type="hidden" name="completed" value="{{ '0' if ev.completed else '1' }}">
+            <input type="hidden" name="next_url" value="/eggs?species={{ dash.active_species }}">
+            <button class="btn sm">{{ 'Reopen' if ev.completed else '✓ Done' }}</button>
+          </form>
+          {% endif %}
+          <form method="post" action="/health-events/{{ ev.id }}/delete">
+            <input type="hidden" name="next_url" value="/eggs?species={{ dash.active_species }}">
+            <button class="link text-red">Remove</button>
+          </form>
+        </div>
+        {% endif %}
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+  {% else %}
+    <div class="empty">No flock health events logged yet for {{ dash.active_meta.label|lower }} layers.</div>
+  {% endif %}
+</details>
 
 <script>
 const HOME_LOOSE_QUICK = {{ dash.home_quick_add|tojson }};

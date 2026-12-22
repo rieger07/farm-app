@@ -22,6 +22,13 @@
   </div>
 </div>
 {% include "_batch_stage_bar.html" %}
+{% if withdrawal_status and withdrawal_status.has_active_hold %}
+<div class="notice err mb-md">
+  <b>Medication withdrawal hold active until {{ withdrawal_status.clear_date }}</b>
+  ({{ withdrawal_status.days_remaining }}d remaining) — {{ withdrawal_status.summary_titles }}.
+  Do not harvest for consumption until cleared.
+</div>
+{% endif %}
 
 {% if not tally.is_share_mode %}
   {% set sp_low = (b.species or '')|lower %}
@@ -39,7 +46,7 @@
     <div style="background:#faf9f3;border:1px solid var(--line);border-radius:10px;padding:10px 12px">
       <small>{{ 'Carcasses Harvested' if tally.is_share_mode else 'Harvested' }}</small>
       <div style="font:600 22px Georgia,serif" id="t-head">{{ tally.harvested_head }} / {{ tally.harvest_target_head }}</div>
-      <small id="t-rem">{{ tally.remaining_head }} remaining{% if tally.live_sold_head %} · {{ tally.live_sold_head }} sold live{% endif %}</small>
+      <small id="t-rem">{{ tally.remaining_head }} remaining{% if tally.live_sold_head %} · {{ tally.live_sold_head }} sold live{% endif %}{% if tally.retained_head %} · {{ tally.retained_head }} retained{% endif %}</small>
     </div>
     <div style="background:#faf9f3;border:1px solid var(--line);border-radius:10px;padding:10px 12px">
       <small>{{ 'Total Hanging Wt' if tally.is_share_mode else 'Total dressed' }}</small>
@@ -109,12 +116,18 @@
     <label class="full" style="flex-direction:row;align-items:center;gap:8px;font-size:13px">
       <input type="checkbox" id="c-nfs"> Keep whole carcass for Home Freezer (exclude from Est. value &amp; public picking)
     </label>
+    {% if withdrawal_status and withdrawal_status.has_active_hold %}
+    <label class="full text-red" style="flex-direction:row;align-items:center;gap:8px;font-size:13px;font-weight:600">
+      <input type="checkbox" id="ht-override-withdrawal" style="width:auto">
+      Override withdrawal hold (vet-cleared / non-consumption)
+    </label>
+    {% endif %}
     <div class="full row" style="justify-content:space-between;align-items:center;margin-top:4px">
       <button type="button" class="btn sm" id="undo-btn" onclick="undoLast()" {{ 'disabled' if not tally.entries }} style="color:var(--redink)">↩ Undo last carcass</button>
       <button type="submit" class="btn primary" id="add-carcass-btn" style="padding:11px 22px;font-size:15px">+ Log carcass</button>
     </div>
   </form>
-  <small id="t-err" style="color:var(--redink);margin-top:8px" hidden></small>
+  <small id="t-err" class="notice err mt-sm" hidden></small>
 </div>
 {% else %}
 <!-- Fast bird-by-bird scale entry -->
@@ -143,12 +156,18 @@
     <label class="full" style="flex-direction:row;align-items:center;gap:8px;font-size:13px">
       <input type="checkbox" id="w-nfs"> Not for sale (automatically added to Home Freezer meat; excluded from Est. value &amp; public picking)
     </label>
+    {% if withdrawal_status and withdrawal_status.has_active_hold %}
+    <label class="full text-red" style="flex-direction:row;align-items:center;gap:8px;font-size:13px;font-weight:600">
+      <input type="checkbox" id="ht-override-withdrawal" style="width:auto">
+      Override withdrawal hold (vet-cleared / non-consumption)
+    </label>
+    {% endif %}
     <div class="full row" style="justify-content:space-between;align-items:center;margin-top:4px">
       <button type="button" class="btn sm" id="undo-btn" onclick="undoLast()" {{ 'disabled' if not tally.entries }} style="color:var(--redink)">↩ Undo last {{ u.singular }}</button>
       <button type="submit" class="btn primary" id="add-bird-btn" style="padding:11px 22px;font-size:15px">+ Add {{ u.singular }}</button>
     </div>
   </form>
-  <small id="t-err" style="color:var(--redink);margin-top:8px" hidden></small>
+  <small id="t-err" class="notice err mt-sm" hidden></small>
 </div>
 {% endif %}
 
@@ -458,7 +477,8 @@ function renderTally(t) {
   const targetHd = (t.harvest_target_head !== undefined && t.harvest_target_head !== null) ? t.harvest_target_head : t.surviving_quantity;
   document.getElementById('t-head').textContent = `${t.harvested_head} / ${targetHd}`;
   const liveSuffix = t.live_sold_head > 0 ? ` · ${t.live_sold_head} sold live` : '';
-  document.getElementById('t-rem').textContent = `${t.remaining_head} remaining${liveSuffix}`;
+  const retainedSuffix = t.retained_head > 0 ? ` · ${t.retained_head} retained` : '';
+  document.getElementById('t-rem').textContent = `${t.remaining_head} remaining${liveSuffix}${retainedSuffix}`;
   document.getElementById('t-lbs').textContent = `${Number(t.total_lbs).toFixed(1)} lb`;
   const pendNote = t.is_share_mode && t.pending_weight_count ? ` · ${t.pending_weight_count} pending wt` : '';
   document.getElementById('t-avg').textContent = `Avg ${Number(t.avg_lbs).toFixed(2)} lb` + (t.entries.length ? ` (${Number(t.min_lbs).toFixed(1)}–${Number(t.max_lbs).toFixed(1)})` : '') + pendNote;
@@ -1061,9 +1081,13 @@ async function submitCarcass(ev) {
         notes: document.getElementById('c-notes').value.trim(),
         for_sale: !document.getElementById('c-nfs').checked,
         weight_basis: 'hanging',
+        override_withdrawal: Boolean(document.getElementById('ht-override-withdrawal')?.checked),
       }),
     });
-    if (!resp.ok) throw new Error('Failed to save carcass.');
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.detail || 'Failed to save carcass.');
+    }
     renderTally(await resp.json());
     document.getElementById('c-label').value = '';
     document.getElementById('c-hanging').value = '';
@@ -1108,9 +1132,13 @@ async function submitBird(ev) {
         dressed_lbs: Math.round(lbs * 100) / 100,
         notes: document.getElementById('w-notes').value.trim(),
         for_sale: !document.getElementById('w-nfs').checked,
+        override_withdrawal: Boolean(document.getElementById('ht-override-withdrawal')?.checked),
       }),
     });
-    if (!resp.ok) throw new Error('Failed to save harvest entry.');
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.detail || 'Failed to save harvest entry.');
+    }
     renderTally(await resp.json());
     document.getElementById('w-dec').value = '';
     document.getElementById('w-lb').value = '';
@@ -1139,7 +1167,8 @@ async function undoLast() {
 function copyHarvestList() {
   const targetHd = (TALLY.harvest_target_head !== undefined && TALLY.harvest_target_head !== null) ? TALLY.harvest_target_head : TALLY.surviving_quantity;
   const livePart = TALLY.live_sold_head > 0 ? ` (${TALLY.live_sold_head} sold live)` : '';
-  const header = `${TALLY.batch_name} — ${TALLY.harvested_head}/${targetHd} harvested${livePart} · ${Number(TALLY.total_lbs).toFixed(1)} lb total`;
+  const retainedPart = TALLY.retained_head > 0 ? ` (${TALLY.retained_head} retained)` : '';
+  const header = `${TALLY.batch_name} — ${TALLY.harvested_head}/${targetHd} harvested${livePart}${retainedPart} · ${Number(TALLY.total_lbs).toFixed(1)} lb total`;
   let rows = [];
   if (TALLY.is_share_mode) {
     rows = [...TALLY.entries].reverse().map(c => {

@@ -10,16 +10,44 @@ from homestead.db.batches import (
     list_batch_sales,
     list_batches,
 )
+from homestead.db.customers import list_customers
 from homestead.db.eggs import list_layer_feed_logs
 from homestead.db.expenses import list_farm_expenses, schedule_f_line_for
 from homestead.db.fiber import list_fiber_mill_lots, list_fiber_shearings
 from homestead.db.herds import list_herd_feed_logs
 from homestead.db.shares import effective_share_weight, list_batch_harvest_shares
 from shared.bridge import (
-    get_ledger_sales_summary_by_year,
+    list_ledger_completed_sales_for_tax,
     list_ledger_market_day_costs,
+    list_ledger_supply_purchases,
 )
 from shared.tz import local_date_str, local_today
+
+_MONTH_LABELS = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+
+
+def _date_str_10(raw: str | None) -> str:
+    s = str(raw or "").strip()
+    if len(s) > 10:
+        s = local_date_str(s)
+    return s[:10]
+
+
+def _month_of(date_str: str | None) -> int | None:
+    s = _date_str_10(date_str)
+    if len(s) >= 7 and s[4] == "-" and s[5:7].isdigit():
+        m = int(s[5:7])
+        if 1 <= m <= 12:
+            return m
+    return None
+
+
+def _norm_pm(raw: str | None) -> str:
+    s = str(raw or "").strip().lower()
+    return s if s else "untagged"
 
 
 def _year_of(date_str: str | None) -> int | None:
@@ -288,6 +316,64 @@ def build_unified_tax_books(
             )
         )
 
+    # 6. Iron Ledger consumable / packaging supply purchases
+    for sup in list_ledger_supply_purchases(merchant_id, tax_year=None):
+        qty_val = float(sup.get("purchase_qty") or 0.0)
+        unit_lbl = str(sup.get("purchase_unit") or "").strip()
+        sup_name = str(sup.get("consumable_name") or "Supply").strip()
+        sup_cat = str(sup.get("category") or "").strip()
+        qty_part = f" ({qty_val:g} {unit_lbl})".replace(" )", ")") if qty_val else ""
+        cat_part = f" · {sup_cat}" if sup_cat else ""
+        all_entries.append(
+            _make_entry(
+                entry_id=int(sup["id"]),
+                date_str=sup["date"],
+                source_key="ledger_supplies",
+                source_label="POS Supplies",
+                category="Supplies & Equipment",
+                vendor=sup.get("vendor") or "",
+                allocation_label=f"{sup_name}{qty_part}{cat_part}",
+                amount=float(sup.get("total_dollars") or 0.0),
+                delivery_fee=float(sup.get("shipping_dollars") or 0.0),
+                notes=sup.get("note") or "",
+                receipt_url="",
+                receipt_group_id="",
+                source_url="",
+                can_delete=False,
+                can_attach_receipt=False,
+            )
+        )
+
+    ledger_all = list_ledger_completed_sales_for_tax(merchant_id, tax_year=None)
+
+    # 7. Iron Ledger POS / card fee items (only when fee items exist)
+    if float(ledger_all.get("fee_items_dollars") or 0.0) > 0:
+        for fe in ledger_all.get("entries", []):
+            fee_amt = round(float(fe.get("fee_dollars") or 0.0), 2)
+            if fee_amt <= 0:
+                continue
+            pm_txt = _norm_pm(fe.get("payment_method"))
+            ch_txt = str(fe.get("channel") or "POS")
+            all_entries.append(
+                _make_entry(
+                    entry_id=int(fe["sale_id"]),
+                    date_str=fe["date"],
+                    source_key="ledger_fees",
+                    source_label="POS / Card Fees",
+                    category="Market / Selling Fees",
+                    vendor=ch_txt,
+                    allocation_label=str(fe.get("item_summary") or f"{ch_txt} fee"),
+                    amount=fee_amt,
+                    delivery_fee=0.0,
+                    notes=f"Payment: {pm_txt}" if pm_txt != "untagged" else "",
+                    receipt_url="",
+                    receipt_group_id="",
+                    source_url="",
+                    can_delete=False,
+                    can_attach_receipt=False,
+                )
+            )
+
     # Tag multi-line split receipts
     group_counts: dict[str, int] = {}
     for entry in all_entries:
@@ -301,7 +387,10 @@ def build_unified_tax_books(
             entry["split_count"] = group_counts[gid]
 
     all_sales = list_batch_sales(user_id=uid)
-    ledger_all = get_ledger_sales_summary_by_year(merchant_id, tax_year=None)
+    customers_by_id = {
+        int(c["id"]): str(c.get("name") or "").strip()
+        for c in list_customers(uid)
+    }
 
     years: set[int] = {local_today().year}
     for entry in all_entries:
@@ -333,6 +422,15 @@ def build_unified_tax_books(
         entries = list(all_entries)
     entries.sort(key=lambda e: (e["date"], int(e["entry_id"])), reverse=True)
 
+    # Stamp sequential receipt index IDs for attached receipts (1-based)
+    rec_seq = 0
+    for entry in entries:
+        if entry["receipt_url"]:
+            rec_seq += 1
+            entry["receipt_index_id"] = f"REC-{rec_seq:04d}"
+        else:
+            entry["receipt_index_id"] = ""
+
     # Schedule F category summary
     cat_buckets: dict[tuple[str, str, int], dict] = {}
     for entry in entries:
@@ -361,20 +459,63 @@ def build_unified_tax_books(
     )
 
     # Cash-basis gross farm income (Homestead + Iron Ledger)
+    income_entries: list[dict] = []
+    channels: dict[str, float] = {
+        "homestead_harvests": 0.0,
+        "homestead_shares": 0.0,
+        "homestead_batch_sales": 0.0,
+        "homestead_live_sales": 0.0,
+        "ledger_zettle": 0.0,
+        "ledger_quick_sale": 0.0,
+        "ledger_farm_stand": 0.0,
+    }
     homestead_income = 0.0
     for sa in all_sales:
-        if sa.get("allocation_type") not in ("Customer Sale", "Live Sale"):
+        alloc = sa.get("allocation_type")
+        if alloc not in ("Customer Sale", "Live Sale"):
             continue
         if tax_year is not None and _year_of(sa.get("entry_date")) != tax_year:
             continue
-        homestead_income += float(sa.get("revenue") or 0.0)
+        amt = round(float(sa.get("revenue") or 0.0), 2)
+        homestead_income += amt
+        b_name = batches_by_id.get(int(sa["batch_id"]), {}).get("name") or f"Batch #{sa['batch_id']}"
+        wt = float(sa.get("weight_lbs") or 0.0)
+        hc = int(sa.get("head_count") or 0)
+        note_txt = str(sa.get("notes") or "").strip()
+        cid = sa.get("customer_id")
+        cust_name = customers_by_id.get(int(cid), "") if cid else ""
+        if alloc == "Live Sale":
+            ch_lbl = "Live Animal Sale"
+            ch_key = "homestead_live_sales"
+            desc = f"{b_name} · {hc or 1} live head" + (f" ({note_txt})" if note_txt else "")
+        else:
+            ch_lbl = "Bulk Meat Sale"
+            ch_key = "homestead_batch_sales"
+            desc = f"{b_name} · {wt:.2f} lb bulk sale" + (f" ({note_txt})" if note_txt else "")
+        channels[ch_key] = round(channels[ch_key] + amt, 2)
+        income_entries.append(
+            {
+                "date": _date_str_10(sa.get("entry_date")),
+                "source_app": "Homestead Planner",
+                "channel": ch_lbl,
+                "description": desc,
+                "customer_name": cust_name,
+                "payment_method": _norm_pm(sa.get("payment_method")),
+                "gross_amount": amt,
+                "fee_amount": 0.0,
+                "net_amount": amt,
+            }
+        )
 
     for hv in all_harvests:
+        bid = int(hv["batch_id"])
+        b = batches_by_id.get(bid, {})
+        b_name = b.get("name") or f"Batch #{bid}"
+        sp = float(b.get("sale_price_per_lb") or 0.0)
         child_shares = shares_by_harvest.get(int(hv["id"]))
         if child_shares:
             carcass_lbs = float(hv.get("dressed_lbs") or 0.0)
-            b = batches_by_id.get(int(hv["batch_id"]), {})
-            sp = float(b.get("sale_price_per_lb") or 0.0)
+            carcass_lbl = str(hv.get("animal_label") or "").strip() or f"Carcass #{int(hv['id'])}"
             for sh in child_shares:
                 if not bool(sh.get("for_sale", 1)):
                     continue
@@ -386,10 +527,33 @@ def build_unified_tax_books(
                 if tax_year is not None and cash_yr != tax_year:
                     continue
                 actual_p = sh.get("actual_sale_price")
+                sw = effective_share_weight(sh, carcass_lbs)
                 if actual_p is not None:
-                    homestead_income += float(actual_p)
+                    amt = round(float(actual_p), 2)
                 else:
-                    homestead_income += round(effective_share_weight(sh, carcass_lbs) * sp, 2)
+                    amt = round(sw * sp, 2)
+                homestead_income += amt
+                channels["homestead_shares"] = round(channels["homestead_shares"] + amt, 2)
+                slot_raw = str(sh.get("share_slot") or "").strip().lower()
+                slot_lbl = "Half A" if slot_raw == "half_a" else ("Half B" if slot_raw == "half_b" else "Whole")
+                cid = sh.get("customer_id")
+                cust_name = customers_by_id.get(int(cid), "") if cid else ""
+                note_txt = str(sh.get("cut_sheet_notes") or "").strip()
+                desc = f"{b_name} · {carcass_lbl} {slot_lbl} ({sw:.1f} lb)" + (f" ({note_txt})" if note_txt else "")
+                cash_date = _date_str_10(sh.get("paid_at")) or _date_str_10(hv.get("harvest_date"))
+                income_entries.append(
+                    {
+                        "date": cash_date,
+                        "source_app": "Homestead Planner",
+                        "channel": "Carcass Share",
+                        "description": desc,
+                        "customer_name": cust_name,
+                        "payment_method": _norm_pm(sh.get("payment_method")),
+                        "gross_amount": amt,
+                        "fee_amount": 0.0,
+                        "net_amount": amt,
+                    }
+                )
             continue
         if not bool(hv.get("for_sale", 1)):
             continue
@@ -401,20 +565,146 @@ def build_unified_tax_books(
         cash_yr = _year_of(hv.get("paid_at")) or _year_of(hv.get("harvest_date"))
         if tax_year is not None and cash_yr != tax_year:
             continue
+        lbs = float(hv.get("dressed_lbs") or 0.0)
         if actual_p is not None:
-            homestead_income += float(actual_p)
+            amt = round(float(actual_p), 2)
         else:
-            b = batches_by_id.get(int(hv["batch_id"]), {})
-            sp = float(b.get("sale_price_per_lb") or 0.0)
-            homestead_income += round(float(hv.get("dressed_lbs") or 0.0) * sp, 2)
+            amt = round(lbs * sp, 2)
+        homestead_income += amt
+        channels["homestead_harvests"] = round(channels["homestead_harvests"] + amt, 2)
+        cid = hv.get("customer_id")
+        cust_name = customers_by_id.get(int(cid), "") if cid else ""
+        note_txt = str(hv.get("notes") or "").strip()
+        desc = f"{b_name} · {lbs:.2f} lb harvest" + (f" ({note_txt})" if note_txt else "")
+        cash_date = _date_str_10(hv.get("paid_at")) or _date_str_10(hv.get("harvest_date"))
+        income_entries.append(
+            {
+                "date": cash_date,
+                "source_app": "Homestead Planner",
+                "channel": "Whole Harvest",
+                "description": desc,
+                "customer_name": cust_name,
+                "payment_method": _norm_pm(hv.get("payment_method")),
+                "gross_amount": amt,
+                "fee_amount": 0.0,
+                "net_amount": amt,
+            }
+        )
 
     homestead_income = round(homestead_income, 2)
     ledger_filtered = (
         ledger_all
         if tax_year is None
-        else get_ledger_sales_summary_by_year(merchant_id, tax_year=tax_year)
+        else list_ledger_completed_sales_for_tax(merchant_id, tax_year=tax_year)
     )
-    ledger_income = round(float(ledger_filtered["total_dollars"] or 0.0), 2)
+    ledger_income = round(float(ledger_filtered["gross_product_dollars"] or 0.0), 2)
+    for le in ledger_filtered.get("entries", []):
+        ch_lbl = str(le.get("channel") or "Quick Sale")
+        gross_amt = round(float(le.get("gross_dollars") or 0.0), 2)
+        fee_amt = round(float(le.get("fee_dollars") or 0.0), 2)
+        net_amt = round(
+            float(le["net_dollars"]) if le.get("net_dollars") is not None else gross_amt,
+            2,
+        )
+        if ch_lbl == "Zettle POS":
+            channels["ledger_zettle"] = round(channels["ledger_zettle"] + gross_amt, 2)
+        elif ch_lbl == "Farm Stand":
+            channels["ledger_farm_stand"] = round(channels["ledger_farm_stand"] + gross_amt, 2)
+        else:
+            channels["ledger_quick_sale"] = round(channels["ledger_quick_sale"] + gross_amt, 2)
+        income_entries.append(
+            {
+                "date": _date_str_10(le.get("date")),
+                "source_app": "Iron Ledger",
+                "channel": ch_lbl,
+                "description": str(le.get("item_summary") or ch_lbl),
+                "customer_name": "",
+                "payment_method": _norm_pm(le.get("payment_method")),
+                "gross_amount": gross_amt,
+                "fee_amount": fee_amt,
+                "net_amount": net_amt,
+            }
+        )
+
+    income_entries.sort(key=lambda r: (r["date"], r["source_app"], r["channel"]), reverse=True)
+
+    # Payment method breakdown (sorted by total desc)
+    pm_totals: dict[str, float] = {}
+    for inc in income_entries:
+        pm_key = _norm_pm(inc.get("payment_method"))
+        pm_totals[pm_key] = round(pm_totals.get(pm_key, 0.0) + float(inc["gross_amount"]), 2)
+    by_payment_method = dict(
+        sorted(pm_totals.items(), key=lambda kv: (-kv[1], kv[0]))
+    )
+
+    # 12-month unified P&L breakdown
+    monthly_pnl: list[dict] = [
+        {
+            "month": m,
+            "label": _MONTH_LABELS[m - 1],
+            "homestead_income": 0.0,
+            "ledger_income": 0.0,
+            "gross_income": 0.0,
+            "feed": 0.0,
+            "processing": 0.0,
+            "supplies": 0.0,
+            "market_fees": 0.0,
+            "other_expenses": 0.0,
+            "total_expenses": 0.0,
+            "net_profit": 0.0,
+        }
+        for m in range(1, 13)
+    ]
+    for inc in income_entries:
+        m = _month_of(inc["date"])
+        if m is None:
+            continue
+        bucket = monthly_pnl[m - 1]
+        if inc["source_app"] == "Iron Ledger":
+            bucket["ledger_income"] += float(inc["gross_amount"])
+        else:
+            bucket["homestead_income"] += float(inc["gross_amount"])
+    for entry in entries:
+        m = _month_of(entry["date"])
+        if m is None:
+            continue
+        bucket = monthly_pnl[m - 1]
+        amt = float(entry["amount"])
+        cat = entry["category"]
+        if cat == "Feed":
+            bucket["feed"] += amt
+        elif cat == "Processing":
+            bucket["processing"] += amt
+        elif cat == "Supplies & Equipment":
+            bucket["supplies"] += amt
+        elif cat == "Market / Selling Fees":
+            bucket["market_fees"] += amt
+        else:
+            bucket["other_expenses"] += amt
+    for bucket in monthly_pnl:
+        bucket["homestead_income"] = round(bucket["homestead_income"], 2)
+        bucket["ledger_income"] = round(bucket["ledger_income"], 2)
+        bucket["gross_income"] = round(bucket["homestead_income"] + bucket["ledger_income"], 2)
+        bucket["feed"] = round(bucket["feed"], 2)
+        bucket["processing"] = round(bucket["processing"], 2)
+        bucket["supplies"] = round(bucket["supplies"], 2)
+        bucket["market_fees"] = round(bucket["market_fees"], 2)
+        bucket["other_expenses"] = round(bucket["other_expenses"], 2)
+        bucket["total_expenses"] = round(
+            bucket["feed"]
+            + bucket["processing"]
+            + bucket["supplies"]
+            + bucket["market_fees"]
+            + bucket["other_expenses"],
+            2,
+        )
+        bucket["net_profit"] = round(bucket["gross_income"] - bucket["total_expenses"], 2)
+
+    livestock_resale_cost_callout = round(
+        sum(float(e["amount"]) for e in entries if e["category"] == "Livestock / Chicks"),
+        2,
+    )
+
     gross_income = round(homestead_income + ledger_income, 2)
     total_expenses = round(sum(e["amount"] for e in entries), 2)
     estimated_net = round(gross_income - total_expenses, 2)
@@ -494,4 +784,11 @@ def build_unified_tax_books(
             "missing_receipt_count": receipt_eligible - with_receipt,
         },
         "freezer_notes": freezer_notes,
+        "income_entries": income_entries,
+        "pnl_summary": {
+            "channels": channels,
+            "by_payment_method": by_payment_method,
+            "livestock_resale_cost_callout": livestock_resale_cost_callout,
+            "monthly_pnl": monthly_pnl,
+        },
     }

@@ -22,6 +22,11 @@ from homestead.db.eggs import (
     save_layer_settings,
 )
 from homestead.db.expenses import get_google_drive_connection
+from homestead.db.health import (
+    HEALTH_EVENT_TYPES,
+    get_layer_withdrawal_status,
+    list_health_events,
+)
 from homestead.web import (
     _render,
     _resolve_receipt_attachment,
@@ -53,6 +58,13 @@ def eggs_page(
         active_tab=clean_tab,
         bag_weight=bag_weight,
         gdrive_connected=bool(get_google_drive_connection(user["id"])),
+        layer_withdrawal=get_layer_withdrawal_status(
+            user["id"], species=dash["active_species"]
+        ),
+        layer_health_events=list_health_events(
+            user["id"], layer_species=dash["active_species"]
+        ),
+        health_event_types=HEALTH_EVENT_TYPES,
         msg=msg,
     )
 
@@ -153,13 +165,25 @@ def eggs_pack_submit(
     pack_date: str = Form(""),
     dozens_packed: int = Form(1),
     sync_to_ledger: str = Form(""),
+    override_withdrawal: str = Form(""),
     notes: str = Form(""),
     user: dict = Depends(current_user),
 ):
     sp = normalize_egg_species(species)
+    eff_date = pack_date.strip() or local_today_iso()
+    st = get_layer_withdrawal_status(user["id"], species=sp, on_date=eff_date)
+    if st["has_active_hold"] and override_withdrawal != "1":
+        return RedirectResponse(
+            f"/eggs?species={sp}&tab=inventory&msg="
+            + quote_plus(
+                f"Error: Egg withdrawal hold active until {st['clear_date']} "
+                f"({st['summary_titles']}). Do not pack retail cartons until cleared."
+            ),
+            status_code=303,
+        )
     res = pack_egg_cartons(
         user["id"],
-        pack_date=pack_date or local_today_iso(),
+        pack_date=eff_date,
         dozens_packed=max(1, int(dozens_packed)),
         notes=notes,
         sync_to_ledger=bool(sync_to_ledger),

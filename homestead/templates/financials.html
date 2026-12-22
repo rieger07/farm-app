@@ -47,7 +47,10 @@
         </select>
       </label>
     </div>
-    <a href="/financials/expenses.csv?year={{ selected_year_str }}" class="btn sm">Export Schedule F CSV</a>
+    <div class="row">
+      <a href="/financials/expenses.csv?year={{ selected_year_str }}" class="btn sm">Export Schedule F CSV</a>
+      <a href="/financials/schedule-f-packet.zip?year={{ selected_year_str }}" class="btn sm primary">Download Schedule F Packet (.zip)</a>
+    </div>
   </div>
 
   <div class="cards four">
@@ -116,6 +119,91 @@
     {% endif %}
   </div>
 
+  {% set pnl = tax_books.pnl_summary or {} %}
+  {% set ch = pnl.channels or {} %}
+  {% set pay_methods = pnl.by_payment_method or {} %}
+  {% set resale_callout = pnl.livestock_resale_cost_callout or 0 %}
+  <div class="card mb-md">
+    <div class="flex-between mb-sm">
+      <div>
+        <h2 class="mb-0">Unified Farm P&amp;L — Income Channels &amp; Payment Methods</h2>
+        <small>Cash-basis gross revenue breakdown across Homestead Planner and Iron Ledger ({{ yr_lbl }}).</small>
+      </div>
+      <b>{{ tax_books.totals.gross_income|money }}</b>
+    </div>
+    <div class="cards two">
+      <div>
+        <div class="tax-cat-row"><span>Homestead Whole Harvests</span><b>{{ (ch.homestead_harvests or 0)|money }}</b></div>
+        <div class="tax-cat-row"><span>Carcass Shares</span><b>{{ (ch.homestead_shares or 0)|money }}</b></div>
+        <div class="tax-cat-row"><span>Bulk Meat Sales</span><b>{{ (ch.homestead_batch_sales or 0)|money }}</b></div>
+        <div class="tax-cat-row"><span>Live Animal Sales</span><b>{{ (ch.homestead_live_sales or 0)|money }}</b></div>
+      </div>
+      <div>
+        <div class="tax-cat-row"><span>Iron Ledger Zettle POS</span><b>{{ (ch.ledger_zettle or 0)|money }}</b></div>
+        <div class="tax-cat-row"><span>Quick Sale</span><b>{{ (ch.ledger_quick_sale or 0)|money }}</b></div>
+        <div class="tax-cat-row"><span>Farm Stand</span><b>{{ (ch.ledger_farm_stand or 0)|money }}</b></div>
+      </div>
+    </div>
+    {% if pay_methods %}
+    <div class="mt-sm">
+      <small class="muted">By payment method:</small>
+      <div class="row mt-sm">
+        {% for method, amount in pay_methods.items() %}
+        <span class="pill gray">{{ method|title }}: {{ amount|money }}</span>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+    {% if resale_callout > 0 %}
+    <div class="notice warn mt-sm mb-0">
+      <b>Schedule F Part I, Line 1b (Livestock / Chicks for Resale):</b>
+      {{ resale_callout|money }} recorded in livestock/chick purchase costs. Verify with your CPA whether animals bought for resale should be reported on Part I Line 1b rather than Part II expenses.
+    </div>
+    {% endif %}
+  </div>
+
+  {% if pnl.monthly_pnl %}
+  <details class="card mb-md">
+    <summary style="cursor:pointer;font-weight:600">12-Month Unified Farm P&amp;L ({{ yr_lbl }})</summary>
+    <div class="table-scroll mt-sm">
+      <table>
+        <thead>
+          <tr>
+            <th>Month</th>
+            <th class="num">Homestead Income</th>
+            <th class="num">POS Income</th>
+            <th class="num">Gross Income</th>
+            <th class="num">Feed</th>
+            <th class="num">Processing</th>
+            <th class="num">Supplies</th>
+            <th class="num">Market/POS Fees</th>
+            <th class="num">Other</th>
+            <th class="num">Total Expenses</th>
+            <th class="num">Net Profit</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for m in pnl.monthly_pnl %}
+          <tr>
+            <td><b>{{ m.label }}</b></td>
+            <td class="num">{{ m.homestead_income|money }}</td>
+            <td class="num">{{ m.ledger_income|money }}</td>
+            <td class="num"><b>{{ m.gross_income|money }}</b></td>
+            <td class="num">{{ m.feed|money }}</td>
+            <td class="num">{{ m.processing|money }}</td>
+            <td class="num">{{ m.supplies|money }}</td>
+            <td class="num">{{ m.market_fees|money }}</td>
+            <td class="num">{{ m.other_expenses|money }}</td>
+            <td class="num"><b>{{ m.total_expenses|money }}</b></td>
+            <td class="num{{ ' text-red' if m.net_profit < 0 else (' text-green' if m.net_profit > 0 else '') }}"><b>{{ m.net_profit|money }}</b></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+
   <div class="card" id="ledger-card">
     <div class="flex-between mb-sm">
       <h2 class="mb-0">Unified Expense &amp; Receipt Ledger ({{ yr_lbl }})</h2>
@@ -135,6 +223,7 @@
           <button type="button" class="seg-btn on" data-src="all" onclick="setSourceFilter('all', this)">All</button>
           <button type="button" class="seg-btn" data-src="feed" onclick="setSourceFilter('feed', this)">Feed</button>
           <button type="button" class="seg-btn" data-src="processing" onclick="setSourceFilter('processing', this)">Processing</button>
+          <button type="button" class="seg-btn" data-src="ledger_supplies" onclick="setSourceFilter('ledger_supplies', this)">POS Supplies</button>
           <button type="button" class="seg-btn" data-src="capital" onclick="setSourceFilter('capital', this)">Capital (L14)</button>
           <button type="button" class="seg-btn" data-src="market_day" onclick="setSourceFilter('market_day', this)">Market</button>
           <button type="button" class="seg-btn" data-src="general" onclick="setSourceFilter('general', this)">General</button>
@@ -153,7 +242,7 @@
         data-src="{{ e.source_key }}"
         data-line="{{ e.schedule_f_code }}"
         data-missing="{{ '1' if (e.can_attach_receipt and not e.receipt_url) else '0' }}"
-        data-search="{{ (e.date ~ ' ' ~ e.vendor ~ ' ' ~ e.allocation_label ~ ' ' ~ e.category ~ ' ' ~ e.schedule_f_label ~ ' ' ~ e.source_label ~ ' ' ~ e.notes ~ (' refund credit' if e.amount < 0 else ''))|lower }}"
+        data-search="{{ (e.date ~ ' ' ~ e.vendor ~ ' ' ~ e.allocation_label ~ ' ' ~ e.category ~ ' ' ~ e.schedule_f_label ~ ' ' ~ e.source_label ~ ' ' ~ e.notes ~ ' ' ~ (e.receipt_index_id or '') ~ (' refund credit' if e.amount < 0 else ''))|lower }}"
       >
         <summary>
           <div class="hist-left">
@@ -167,6 +256,7 @@
           <div class="hist-right">
             <b{{ ' class="text-green"' if e.amount < 0 }}>{{ e.amount|money }}</b>
             {% if e.amount < 0 %}<span class="pill blue">Refund</span>{% endif %}
+            {% if e.receipt_index_id %}<span class="pill gray">{{ e.receipt_index_id }}</span>{% endif %}
             {% if not e.can_attach_receipt %}
               <span class="pill gray">POS log</span>
             {% elif e.receipt_url %}
@@ -636,6 +726,7 @@ function filterTaxLedger() {
     const srcOk = finSrcFilter === 'all'
       || (finSrcFilter === 'feed' && (src === 'batch_feed' || src === 'layer_feed' || src === 'herd_feed'))
       || (finSrcFilter === 'capital' && lineCode === 'Line 14')
+      || (finSrcFilter === 'market_day' && (src === 'market_day' || src === 'ledger_fees'))
       || src === finSrcFilter;
     const missOk = !finMissingOnly || row.dataset.missing === '1';
     const textOk = !q || (row.dataset.search || '').includes(q);

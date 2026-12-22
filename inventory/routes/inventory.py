@@ -23,6 +23,7 @@ from inventory.stock import (
     set_low_stock_threshold,
     set_quick_sale_visibility,
     set_sell_mode,
+    set_shop_listing,
     set_stock_count,
     summarize_stock_valuation,
 )
@@ -105,6 +106,8 @@ def inventory_update_stock(
     cost_dollars: str = Form(""),
     quick_sale_present: str = Form(""),
     show_in_quick_sale: bool = Form(False),
+    shop_listing_present: str = Form(""),
+    listed_on_shop: bool = Form(False),
     deduct_supplies: bool = Form(False),
     note: str = Form(""),
     ctx: Ctx = Depends(require("inventory")),
@@ -126,6 +129,8 @@ def inventory_update_stock(
             set_sell_mode(ctx.merchant_id, sku_id, sell_mode)
         if quick_sale_present:
             set_quick_sale_visibility(ctx.merchant_id, sku_id, show_in_quick_sale)
+        if shop_listing_present:
+            set_shop_listing(ctx.merchant_id, sku_id, bool(listed_on_shop))
         if cost_present:
             set_cost_override(ctx.merchant_id, sku_id, parsed_cost)
 

@@ -78,11 +78,11 @@ __all__ = [
     "update_payment_handles",
 ]
 
-# Pages each role may open. Staff see Quick sale and Market day.
+# Pages each role may open. Staff see Farm stand, Market day, and Quick sale.
 PAGE_ACCESS = {
-    OWNER: {"inventory", "sales", "insights", "costs", "market_day", "quick_sale", "settings"},
-    MANAGER: {"inventory", "sales", "insights", "costs", "market_day", "quick_sale"},
-    STAFF: {"market_day", "quick_sale"},
+    OWNER: {"inventory", "sales", "insights", "costs", "market_day", "farm_stand", "quick_sale", "settings"},
+    MANAGER: {"inventory", "sales", "insights", "costs", "market_day", "farm_stand", "quick_sale"},
+    STAFF: {"market_day", "farm_stand", "quick_sale"},
 }
 HOME_PAGE = {OWNER: "inventory", MANAGER: "inventory", STAFF: "quick_sale"}
 

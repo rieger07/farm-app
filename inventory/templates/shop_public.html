@@ -1,0 +1,416 @@
+{% extends "base.html" %}
+{% block title %}{{ shop.merchant_name }} · Farm Stand{% endblock %}
+{% block body %}
+<div class="shop-shell">
+  <header class="shop-header">
+    <div class="shop-brand">
+      <img src="/static/logo.png" alt="{{ shop.merchant_name }}">
+      <div>
+        <h1>{{ shop.merchant_name }}</h1>
+        <small>Farm Stand · Reserve online, pay at pickup</small>
+      </div>
+    </div>
+    <span class="pill green">● Live</span>
+  </header>
+
+  <div id="shop-toast" class="notice shop-toast" hidden></div>
+
+  {% set _rt_paused = (runtime_mode() != 'primary') %}
+  {% if _rt_paused %}
+  <div class="notice warn mb-md"><b>Temporarily paused for maintenance:</b> You can browse availability below, but new reservations are paused for a few minutes.</div>
+  {% endif %}
+
+  {% if shop.shop_pickup_instructions %}
+  <div class="notice mb-md"><b>Pickup info:</b> {{ shop.shop_pickup_instructions }}</div>
+  {% endif %}
+
+  {% if shop.known_customers_only %}
+  <div class="notice mb-md"><b>Known customers only:</b> Checkout is reserved for existing farm customers. Enter the phone number or email address we have on file for you.</div>
+  {% endif %}
+
+  <!-- Confirmation View (shown after atomic submit) -->
+  <section id="shop-confirm" class="card shop-confirm-card" hidden>
+    <div class="flex-between mb-sm">
+      <div>
+        <small class="text-green"><b>✓ Reservation Confirmed</b></small>
+        <div class="shop-confirm-code" id="conf-code"></div>
+      </div>
+      <span class="pill green" id="conf-fulfillment"></span>
+    </div>
+    <p class="sub mb-sm" id="conf-summary"></p>
+    <div class="shop-order-items mb-md" id="conf-items"></div>
+    <div class="shop-cart-total">
+      <span>Order total</span>
+      <b id="conf-total"></b>
+    </div>
+    <div id="conf-instructions" class="notice mb-md" hidden></div>
+    <div id="conf-expiry" class="notice warn mb-md" hidden></div>
+    <div id="conf-pay-area" class="shop-qr-box mb-md"></div>
+    <button type="button" class="btn wide" onclick="window.location.reload()">Place another order</button>
+  </section>
+
+  <!-- Catalog & Cart View -->
+  <div id="shop-main">
+    {% if shop.categories|length > 1 %}
+    <div class="chips" id="shop-cats">
+      <button type="button" class="chip on" data-cat="" onclick="filterCategory('')">All</button>
+      {% for cat in shop.categories %}
+      <button type="button" class="chip" data-cat="{{ cat }}" onclick='filterCategory({{ cat|tojson }})'>{{ cat }}</button>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if shop.products %}
+    <div class="shop-grid" id="shop-grid">
+      {% for p in shop.products %}
+      <div class="card shop-prod{{ '' if p.in_stock else ' out' }}" data-sku-id="{{ p.id }}" data-cat="{{ p.category or '' }}">
+        <div>
+          <div class="flex-between mb-sm">
+            <small class="muted">{{ p.category or 'Farm Stand' }}</small>
+            {% if not p.in_stock %}
+              <span class="pill red">Out of stock</span>
+            {% elif p.max_order_qty <= 3 %}
+              <span class="pill amber">{{ p.max_order_qty }} left</span>
+            {% else %}
+              <span class="pill green">{{ p.max_order_qty }} in stock</span>
+            {% endif %}
+          </div>
+          <span class="shop-prod-title">{{ p.name }}</span>
+          {% if p.variant_name %}<small>{{ p.variant_name }}</small>{% endif %}
+        </div>
+        <div class="shop-prod-foot">
+          <span class="shop-prod-price">{{ p.price_cents|money }}<small class="inline">/{{ p.unit_label or 'each' }}</small></span>
+          <div class="shop-stepper">
+            <button type="button" aria-label="Remove one {{ p.label }}" onclick="adjustQty({{ p.id }}, -1)" id="dec-{{ p.id }}" disabled>−</button>
+            <span id="qty-{{ p.id }}">0</span>
+            <button type="button" aria-label="Add one {{ p.label }}" onclick="adjustQty({{ p.id }}, 1)" id="inc-{{ p.id }}"{% if not p.in_stock or _rt_paused %} disabled{% endif %}>+</button>
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="card empty">
+      <h2 class="mb-sm">Nothing listed right now</h2>
+      <p class="sub mb-0">Check back soon for fresh farm stand availability.</p>
+    </div>
+    {% endif %}
+
+    <!-- Checkout Form -->
+    {% if shop.products %}
+    <section class="card" id="shop-checkout">
+      <h2>Your reservation</h2>
+      <div id="cart-empty"><small class="muted">Tap + on any in-stock item above to start your order.</small></div>
+      <div id="cart-lines" class="shop-cart-lines" hidden></div>
+      <div class="shop-cart-total" id="cart-total-row" hidden>
+        <span>Estimated total</span>
+        <b id="cart-total">$0.00</b>
+      </div>
+
+      <form id="shop-order-form" class="stack" onsubmit="submitShopOrder(event)">
+        <div>
+          <small class="mb-sm"><b>Pickup method</b></small>
+          <div class="shop-toggle-grid">
+            {% if shop.shop_porch_enabled %}
+            <label class="shop-choice">
+              <input type="radio" name="fulfillment_type" value="porch" checked>
+              <b>Porch Cooler Pickup</b>
+              <small>Set aside at the farm stand</small>
+            </label>
+            {% endif %}
+            {% if shop.shop_market_hold_enabled %}
+            <label class="shop-choice">
+              <input type="radio" name="fulfillment_type" value="market"{{ '' if shop.shop_porch_enabled else ' checked' }}>
+              <b>Hold for Market</b>
+              <small>{{ shop.effective_market_label }}</small>
+            </label>
+            {% endif %}
+          </div>
+        </div>
+
+        <div class="fgrid">
+          <label class="full">Your name *
+            <input type="text" id="c-name" required placeholder="e.g. Elena Alvarez">
+          </label>
+          <div class="full"><small class="muted"><b>Phone or Email required *</b> — enter a phone number (7+ digits) or valid email so we can confirm your hold.</small></div>
+          <label>Phone
+            <input type="tel" id="c-phone" placeholder="(555) 123-4567">
+          </label>
+          <label>Email
+            <input type="email" id="c-email" placeholder="you@example.com">
+          </label>
+          {% if shop.requires_pin %}
+          <label class="full">Farm Stand PIN *
+            <input type="text" id="c-pin" required placeholder="Enter the PIN shared by the farm" autocomplete="off">
+          </label>
+          {% endif %}
+          <label class="full">Pickup note (optional)
+            <input type="text" id="c-note" placeholder="e.g. Stopping by around 5 PM">
+          </label>
+        </div>
+
+        {% if shop.shop_hold_expiry_hours > 0 %}
+        <small class="muted">Unpaid reservations hold stock for {{ shop.shop_hold_expiry_hours }} hours.</small>
+        {% endif %}
+
+        <div>
+          <small class="mb-sm"><b>Preferred payment</b></small>
+          <div class="shop-pay-grid">
+            {% for pm in payment_methods %}
+            <label class="shop-choice">
+              <input type="radio" name="payment_method" value="{{ pm }}"{{ ' checked' if loop.first }}>
+              <b>{% if pm == 'cash' %}Cash at Pickup{% else %}{{ pm|title }}{% endif %}</b>
+              <small>{% if pm == 'cash' %}Pay in box/booth{% else %}Pay after confirming{% endif %}</small>
+            </label>
+            {% endfor %}
+          </div>
+        </div>
+
+        <button type="submit" class="btn primary wide" id="shop-submit-btn" disabled>
+          {% if _rt_paused %}Reservations paused{% else %}Reserve order{% endif %}
+        </button>
+      </form>
+    </section>
+    {% endif %}
+  </div>
+</div>
+
+<script id="shop-products-init" type="application/json">{{ shop.products|tojson }}</script>
+<script src="{{ shared_asset('qrcode.min.js') }}"></script>
+<script src="{{ shared_asset('pay_qr.js') }}"></script>
+<script>
+const SHOP_SLUG = {{ shop.shop_slug|tojson }};
+const RT_PAUSED = {{ _rt_paused|tojson }};
+const PRODUCTS = JSON.parse(document.getElementById('shop-products-init').textContent || '[]');
+const PROD_MAP = Object.fromEntries(PRODUCTS.map(p => [String(p.id), p]));
+const CART = {}; // { skuIdStr: qty }
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function fmtMoney(cents) {
+  const n = Math.round(Number(cents) || 0) / 100;
+  return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function showToast(msg, isErr) {
+  const el = document.getElementById('shop-toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.className = 'notice shop-toast' + (isErr ? ' err' : '');
+  el.hidden = false;
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.hidden = true; }, 5000);
+}
+
+function filterCategory(cat) {
+  document.querySelectorAll('#shop-cats .chip').forEach(ch => {
+    ch.classList.toggle('on', (ch.dataset.cat || '') === cat);
+  });
+  document.querySelectorAll('#shop-grid .shop-prod').forEach(card => {
+    card.hidden = Boolean(cat && card.dataset.cat !== cat);
+  });
+}
+
+function adjustQty(skuId, delta) {
+  const key = String(skuId);
+  const p = PROD_MAP[key];
+  if (!p) return;
+  const maxQ = Number(p.max_order_qty) || 0;
+  const cur = Number(CART[key] || 0);
+  const next = Math.max(0, Math.min(maxQ, cur + delta));
+  if (next === 0) delete CART[key];
+  else CART[key] = next;
+  renderCart();
+}
+
+function renderCart() {
+  let totalCents = 0;
+  let itemCount = 0;
+  const lines = [];
+
+  PRODUCTS.forEach(p => {
+    const key = String(p.id);
+    const qty = Number(CART[key] || 0);
+    const maxQ = Number(p.max_order_qty) || 0;
+    const qtyEl = document.getElementById('qty-' + p.id);
+    const decEl = document.getElementById('dec-' + p.id);
+    const incEl = document.getElementById('inc-' + p.id);
+    const card = document.querySelector(`.shop-prod[data-sku-id="${p.id}"]`);
+    if (qtyEl) qtyEl.textContent = String(qty);
+    if (decEl) decEl.disabled = qty <= 0;
+    if (incEl) incEl.disabled = RT_PAUSED || qty >= maxQ || !p.in_stock;
+    if (card) card.classList.toggle('in-cart', qty > 0);
+    if (qty > 0) {
+      const sub = qty * Number(p.price_cents || 0);
+      totalCents += sub;
+      itemCount += qty;
+      lines.push({ label: p.label || p.name, qty, unit: p.unit_label || 'each', sub });
+    }
+  });
+
+  const emptyEl = document.getElementById('cart-empty');
+  const linesEl = document.getElementById('cart-lines');
+  const totalRow = document.getElementById('cart-total-row');
+  const totalEl = document.getElementById('cart-total');
+  const submitBtn = document.getElementById('shop-submit-btn');
+
+  if (!lines.length) {
+    if (emptyEl) emptyEl.hidden = false;
+    if (linesEl) { linesEl.hidden = true; linesEl.innerHTML = ''; }
+    if (totalRow) totalRow.hidden = true;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = RT_PAUSED ? 'Reservations paused' : 'Reserve order';
+    }
+    return;
+  }
+
+  if (emptyEl) emptyEl.hidden = true;
+  if (linesEl) {
+    linesEl.hidden = false;
+    linesEl.innerHTML = lines.map(l =>
+      `<div class="shop-cart-line"><span><b>${l.qty}×</b> ${escapeHtml(l.label)}</span><b>${fmtMoney(l.sub)}</b></div>`
+    ).join('');
+  }
+  if (totalRow) totalRow.hidden = false;
+  if (totalEl) totalEl.textContent = fmtMoney(totalCents);
+  if (submitBtn) {
+    submitBtn.disabled = RT_PAUSED;
+    submitBtn.textContent = RT_PAUSED ? 'Reservations paused' : `Reserve ${itemCount} item${itemCount === 1 ? '' : 's'} · ${fmtMoney(totalCents)}`;
+  }
+}
+
+function renderConfirmation(data) {
+  document.getElementById('shop-main').hidden = true;
+  const conf = document.getElementById('shop-confirm');
+  conf.hidden = false;
+
+  document.getElementById('conf-code').textContent = data.order_code || ('#' + data.order_id);
+  document.getElementById('conf-fulfillment').textContent = data.fulfillment_label || data.fulfillment_type || 'Pickup';
+  document.getElementById('conf-summary').textContent =
+    `Thanks, ${data.customer_name}! Your items are reserved and held just for you.`;
+  document.getElementById('conf-total').textContent = fmtMoney(data.total_cents);
+
+  const itemsBox = document.getElementById('conf-items');
+  itemsBox.innerHTML = (data.items || []).map(it => {
+    const nm = it.name_snapshot || it.name || it.label || 'Item';
+    const sub = it.subtotal_cents != null ? it.subtotal_cents : (Number(it.quantity || 0) * Number(it.unit_price_cents || 0));
+    return `<div class="shop-order-item"><span><b>${escapeHtml(it.quantity)}×</b> ${escapeHtml(nm)}</span><b>${fmtMoney(sub)}</b></div>`;
+  }).join('');
+
+  const instEl = document.getElementById('conf-instructions');
+  if (data.pickup_instructions) {
+    instEl.textContent = 'Pickup instructions: ' + data.pickup_instructions;
+    instEl.hidden = false;
+  }
+
+  const expEl = document.getElementById('conf-expiry');
+  if (expEl && data.expires_at) {
+    const hrs = Number(data.hold_expiry_hours || 0);
+    const when = String(data.expires_at).slice(0, 16).replace('T', ' ');
+    expEl.textContent = hrs > 0
+      ? `Hold expires after ${hrs} hours (${when} UTC) if unpaid.`
+      : `Hold expires at ${when} UTC if unpaid.`;
+    expEl.hidden = false;
+  }
+
+  const payArea = document.getElementById('conf-pay-area');
+  payArea.innerHTML = '';
+  const pm = (data.payment_method || 'cash').toLowerCase();
+  const amtDollars = data.total_dollars != null ? Number(data.total_dollars) : (Number(data.total_cents || 0) / 100);
+  const note = `Farm Stand ${data.order_code || ''}`.trim();
+
+  if ((pm === 'venmo' || pm === 'paypal') && window.PayQR) {
+    const handle = pm === 'venmo' ? data.venmo_handle : data.paypal_handle;
+    const info = window.PayQR.buildPaymentInfo(pm, handle, amtDollars, note);
+    if (info && info.payUrl) {
+      const heading = document.createElement('b');
+      heading.textContent = `Pay ${fmtMoney(data.total_cents)} with ${info.label}`;
+      const sub = document.createElement('small');
+      sub.textContent = `${info.displayHandle} · Note: ${note}`;
+      const qrDiv = document.createElement('div');
+      window.PayQR.renderQrSvg(qrDiv, info.payUrl, { maxWidth: '220px' });
+      const link = document.createElement('a');
+      link.href = info.payUrl;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.className = 'btn primary wide';
+      link.textContent = `Open ${info.label} (${fmtMoney(data.total_cents)}) ↗`;
+      payArea.append(heading, sub, qrDiv, link);
+    } else {
+      payArea.innerHTML = `<b>Pay ${fmtMoney(data.total_cents)} via ${escapeHtml(pm.toUpperCase())} at pickup</b><small class="muted">We'll confirm payment when you pick up order ${escapeHtml(data.order_code)}.</small>`;
+    }
+  } else {
+    payArea.innerHTML = `<b>Pay ${fmtMoney(data.total_cents)} cash at pickup</b><small class="muted">Please reference order code <b>${escapeHtml(data.order_code)}</b> when picking up.</small>`;
+  }
+
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function submitShopOrder(ev) {
+  ev.preventDefault();
+  const items = Object.entries(CART).map(([skuId, quantity]) => ({
+    sku_id: Number(skuId),
+    quantity: Number(quantity),
+  }));
+  if (!items.length) {
+    showToast('Please add at least one item first.', true);
+    return;
+  }
+  const phoneVal = document.getElementById('c-phone').value.trim();
+  const emailVal = document.getElementById('c-email').value.trim();
+  const phoneDigits = phoneVal.replace(/\D/g, '');
+  const hasValidPhone = phoneDigits.length >= 7;
+  const hasValidEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailVal);
+  if (!hasValidPhone && !hasValidEmail) {
+    showToast('Please enter a valid phone number or email address to reserve your order.', true);
+    return;
+  }
+  const pinEl = document.getElementById('c-pin');
+  const fulfillEl = document.querySelector('input[name="fulfillment_type"]:checked');
+  const payEl = document.querySelector('input[name="payment_method"]:checked');
+  const payload = {
+    customer_name: document.getElementById('c-name').value.trim(),
+    customer_phone: phoneVal,
+    customer_email: emailVal,
+    pickup_note: document.getElementById('c-note').value.trim(),
+    fulfillment_type: fulfillEl ? fulfillEl.value : 'porch',
+    payment_method: payEl ? payEl.value : 'venmo',
+    items,
+  };
+  if (pinEl) {
+    payload.access_pin = pinEl.value.trim();
+  }
+
+  const btn = document.getElementById('shop-submit-btn');
+  btn.disabled = true;
+  btn.textContent = 'Reserving…';
+  try {
+    const resp = await fetch(`/api/shop/${encodeURIComponent(SHOP_SLUG)}/order`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(data.error || data.detail || 'Could not place order. Please review your items.', true);
+      renderCart();
+      return;
+    }
+    renderConfirmation(data);
+  } catch (_) {
+    showToast('Network error. Please try again.', true);
+    renderCart();
+  }
+}
+
+renderCart();
+</script>
+{% endblock %}

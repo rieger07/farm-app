@@ -106,6 +106,10 @@ def import_backup_json(
                 for ub in user_batches:
                     ub_id = int(ub["id"])
                     conn.execute(
+                        "UPDATE herd_animals SET source_batch_id = NULL WHERE source_batch_id = ?",
+                        (ub_id,),
+                    )
+                    conn.execute(
                         "DELETE FROM batch_sales WHERE batch_id = ?", (ub_id,)
                     )
                     conn.execute(
@@ -117,6 +121,9 @@ def import_backup_json(
                     )
                 conn.execute("DELETE FROM batches WHERE user_id = ?", (uid,))
             else:
+                conn.execute(
+                    "UPDATE herd_animals SET source_batch_id = NULL WHERE source_batch_id IS NOT NULL"
+                )
                 conn.execute("DELETE FROM batch_sales")
                 conn.execute("DELETE FROM batch_harvests")
                 conn.execute("DELETE FROM batch_losses")
@@ -192,9 +199,14 @@ def import_backup_json(
                             "DELETE FROM batch_losses WHERE batch_id = ?", (m_id,)
                         )
                     for extra_row in matches[1:]:
+                        extra_id = int(extra_row["id"])
+                        conn.execute(
+                            "UPDATE herd_animals SET source_batch_id = NULL WHERE source_batch_id = ?",
+                            (extra_id,),
+                        )
                         conn.execute(
                             "DELETE FROM batches WHERE id = ?",
-                            (int(extra_row["id"]),),
+                            (extra_id,),
                         )
 
             if existing_match_id is not None:

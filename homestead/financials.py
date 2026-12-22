@@ -164,11 +164,16 @@ def compute_reconciliation_table(schedules: list[dict]) -> list[dict]:
         else:
             freezer_cost_str = f"${s['effective_freezer_cost_per_lb']:,.2f}/lb"
 
+        head_extra_parts = []
+        if s.get("live_sold_head"):
+            head_extra_parts.append(f"{s['live_sold_head']} live")
+        if s.get("retained_head"):
+            head_extra_parts.append(f"{s['retained_head']} retained")
+        head_extra = f" ({', '.join(head_extra_parts)})" if head_extra_parts else ""
         rows.append(
             {
                 "Batch": f"{b['name']} (#{b['id']})",
-                "Harvested Head": f"{s['harvested_head']} / {s['harvest_target_head']}"
-                + (f" ({s['live_sold_head']} live)" if s.get("live_sold_head") else ""),
+                "Harvested Head": f"{s['harvested_head']} / {s['harvest_target_head']}{head_extra}",
                 "Est. Meat (lbs)": round(s["expected_meat_lbs"], 1),
                 "Actual Harvested (lbs)": round(s["actual_dressed_lbs"], 1),
                 "Est. Cost ($)": round(s["total_budget_cost"], 2),
@@ -211,6 +216,8 @@ def compute_unified_financials_table(schedules: list[dict]) -> list[dict]:
         head_parts = [f"{s['harvested_head']} harvested"]
         if s.get("live_sold_head"):
             head_parts.append(f"{s['live_sold_head']} live")
+        if s.get("retained_head"):
+            head_parts.append(f"{s['retained_head']} retained")
         rows.append(
             {
                 "Batch": f"{b['name']} (#{b['id']})",

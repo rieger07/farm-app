@@ -51,7 +51,14 @@ _BYPASS_EXACT = frozenset(
     }
 )
 _BYPASS_PREFIXES = ("/static/", "/shared-static/", "/assets/", "/invite/")
-_PUBLIC_SLUG_PREFIXES = ("/pick/", "/api/pick/", "/reserve/", "/api/reserve/")
+_PUBLIC_SLUG_PREFIXES = (
+    "/pick/",
+    "/api/pick/",
+    "/reserve/",
+    "/api/reserve/",
+    "/shop/",
+    "/api/shop/",
+)
 
 # (methods_or_None, match_type 'exact'|'prefix', path, redirect_target, user_message)
 BlockedRule = tuple[frozenset[str] | None, str, str, str, str]

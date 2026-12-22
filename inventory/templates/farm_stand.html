@@ -1,0 +1,319 @@
+{% extends "base.html" %}
+{% block title %}Farm stand · iron ledger{% endblock %}
+{% block content %}
+<div class="eyebrow">ONLINE ORDERS &amp; HOLDS</div>
+<div class="pagehead">
+  <div>
+    <div class="row">
+      <h1 class="mb-0">Farm stand</h1>
+      {% if shop_cfg.shop_enabled %}
+        <span class="pill green">● Live</span>
+      {% else %}
+        <span class="pill gray">Paused</span>
+      {% endif %}
+    </div>
+    <p class="sub">Share your porch cooler &amp; market hold link, pack orders, and mark pickups paid.</p>
+  </div>
+  <div class="row">
+    <span class="pill {{ 'amber' if open_count else 'gray' }}">{{ open_count }} open hold{{ '' if open_count == 1 else 's' }}</span>
+    <span class="pill gray">{{ listed_count }} listed SKU{{ '' if listed_count == 1 else 's' }}</span>
+  </div>
+</div>
+
+{% if msg %}<div class="notice{{ ' err' if msg.startswith('Error:') else '' }}">{{ msg }}</div>{% endif %}
+
+<!-- Public Storefront Link Card -->
+<div class="card shop-link-card{{ '' if shop_cfg.shop_enabled else ' shop-paused' }}">
+  <div class="flex-between">
+    <div>
+      <b>Public Farm Stand Link</b>
+      <small>
+        {% if shop_cfg.shop_enabled and shop_url %}
+          Customers reserve live in-stock items for pickup with no account required.
+        {% elif shop_url %}
+          Storefront is paused. Enable it in Settings below when ready to accept holds.
+        {% else %}
+          Choose a short URL slug and enable your storefront below to get a shareable link.
+        {% endif %}
+      </small>
+    </div>
+    {% if shop_url %}
+      <a href="{{ shop_url }}" target="_blank" rel="noopener" class="btn sm{{ ' primary' if shop_cfg.shop_enabled else '' }}">Open ↗</a>
+    {% endif %}
+  </div>
+  {% if shop_url %}
+  <div class="copy-row">
+    <input type="text" id="shop-share-url" value="{{ shop_url }}" readonly aria-label="Public Farm Stand URL">
+    <button type="button" class="btn sm" id="shop-copy-btn" onclick="copyShopUrl()">Copy link</button>
+  </div>
+  {% endif %}
+  <div class="row mt-sm">
+    {% if shop_cfg.shop_access_mode == 'pin' %}
+      <span class="pill amber">PIN: {{ shop_cfg.shop_access_pin }}</span>
+    {% elif shop_cfg.shop_access_mode == 'known_customers' %}
+      <span class="pill blue">Known Customers Only</span>
+    {% else %}
+      <span class="pill green">Open Stand</span>
+    {% endif %}
+    <small class="muted">
+      Max {{ shop_cfg.shop_max_open_holds }} open hold{{ '' if shop_cfg.shop_max_open_holds == 1 else 's' }} ·
+      {% if shop_cfg.shop_hold_expiry_hours > 0 %}Auto-expires after {{ shop_cfg.shop_hold_expiry_hours }}h{% else %}No auto-expiry{% endif %}
+    </small>
+  </div>
+</div>
+
+<!-- Status Filter Tabs -->
+<div class="tab-bar">
+  <div class="seg-group" role="tablist" aria-label="Filter Farm Stand orders">
+    <a href="/farm-stand?status=open" class="seg-btn{{ ' on' if status_filter == 'open' }}">
+      Open Holds{% if open_count %} <span class="seg-badge">{{ open_count }}</span>{% endif %}
+    </a>
+    <a href="/farm-stand?status=completed" class="seg-btn{{ ' on' if status_filter == 'completed' }}">Completed</a>
+    <a href="/farm-stand?status=cancelled" class="seg-btn{{ ' on' if status_filter == 'cancelled' }}">Cancelled</a>
+    <a href="/farm-stand?status=all" class="seg-btn{{ ' on' if status_filter == 'all' }}">All</a>
+  </div>
+  <small class="muted">
+    {% if status_filter == 'open' %}Pack &amp; Pickup Checklist{% elif status_filter == 'completed' %}Completed &amp; paid orders{% elif status_filter == 'cancelled' %}Cancelled orders (stock restored){% else %}All recent orders{% endif %}
+  </small>
+</div>
+
+<!-- Orders List -->
+{% if recent_orders %}
+  {% for o in recent_orders %}
+  <div class="card shop-order-card">
+    <div class="shop-order-head">
+      <div>
+        <div class="row">
+          <span class="shop-order-code">{{ o.order_code }}</span>
+          {% if o.status == 'packed' %}
+            <span class="pill green">Packed</span>
+          {% elif o.status == 'held' %}
+            <span class="pill amber">Held · To pack</span>
+          {% elif o.status == 'completed' %}
+            <span class="pill green">Paid &amp; picked up</span>
+          {% else %}
+            <span class="pill gray">Cancelled</span>
+            {% if o.cancel_reason == 'expired' %}
+              <span class="pill amber">Auto-expired</span>
+            {% endif %}
+          {% endif %}
+          {% if o.fulfillment_type == 'market' %}
+            <span class="pill amber">{{ o.fulfillment_label or 'Market Hold' }}</span>
+          {% else %}
+            <span class="pill blue">{{ o.fulfillment_label or 'Porch Cooler Pickup' }}</span>
+          {% endif %}
+        </div>
+        <div class="shop-order-meta mt-sm">
+          <b class="text-green">{{ o.customer_name }}</b>
+          {% if o.customer_phone %}<a href="tel:{{ o.customer_phone }}">{{ o.customer_phone }}</a>{% endif %}
+          {% if o.customer_email %}<a href="mailto:{{ o.customer_email }}">{{ o.customer_email }}</a>{% endif %}
+          <span class="pill gray">Prefers {{ (o.payment_method or 'venmo')|title }}</span>
+          {% if o.created_at %}<span>{{ o.created_at[:16].replace('T', ' ') }}</span>{% endif %}
+          {% if o.status == 'held' and o.expires_at %}<span class="pill amber">Expires {{ o.expires_at[:16].replace('T', ' ') }}</span>{% endif %}
+        </div>
+      </div>
+      <div class="text-right">
+        <div class="shop-order-total">{{ o.total_cents|money }}</div>
+        <small>{{ 'Paid' if o.payment_status == 'paid' else 'Unpaid hold' }}</small>
+      </div>
+    </div>
+
+    {% if o.pickup_note %}
+    <div class="notice warn mb-0"><b>Customer note:</b> {{ o.pickup_note }}</div>
+    {% endif %}
+
+    <div class="shop-order-items">
+      {% for it in o["items"] %}
+      <div class="shop-order-item">
+        <span><b>{{ it.quantity }}×</b> {{ it.name_snapshot or it.name }}{% if it.unit_label %} <small class="inline">({{ it.unit_label }})</small>{% endif %}</span>
+        <b>{{ it.subtotal_cents|money }}</b>
+      </div>
+      {% else %}
+      <small class="muted">No item lines recorded.</small>
+      {% endfor %}
+    </div>
+
+    {% if o.status in ('held', 'packed') %}
+    <div class="shop-order-actions">
+      <div class="row">
+        {% if o.status == 'packed' %}
+        <form method="post" action="/farm-stand/orders/{{ o.id }}/pack" class="inline-form">
+          <input type="hidden" name="packed" value="0">
+          <button type="submit" class="btn sm">Unpack</button>
+        </form>
+        {% else %}
+        <form method="post" action="/farm-stand/orders/{{ o.id }}/pack" class="inline-form">
+          <input type="hidden" name="packed" value="1">
+          <button type="submit" class="btn sm">✓ Mark Packed</button>
+        </form>
+        {% endif %}
+        <form method="post" action="/farm-stand/orders/{{ o.id }}/cancel" class="inline-form"
+          onsubmit="return confirm('Cancel order {{ o.order_code }} and restock its items?')">
+          <button type="submit" class="btn sm danger">Cancel &amp; Restock</button>
+        </form>
+      </div>
+      <form method="post" action="/farm-stand/orders/{{ o.id }}/complete" class="row">
+        <select name="payment_method" aria-label="Payment method received">
+          {% for pm in payment_methods %}
+          <option value="{{ pm }}"{{ ' selected' if (o.payment_method or 'cash') == pm }}>{{ pm|title }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit" class="btn sm primary">Complete &amp; Mark Paid</button>
+      </form>
+    </div>
+    {% elif o.status == 'completed' %}
+    <div class="shop-order-actions">
+      <small class="muted">Completed {{ (o.completed_at or '')[:16].replace('T', ' ') }} · Paid via {{ (o.payment_method or 'cash')|title }}</small>
+      {% if o.sale_id %}
+      <a href="/sales" class="btn sm">View in Sales →</a>
+      {% endif %}
+    </div>
+    {% else %}
+    <div class="shop-order-actions">
+      <small class="muted">{% if o.cancel_reason == 'expired' %}Auto-expired{% else %}Cancelled{% endif %} {{ (o.cancelled_at or '')[:16].replace('T', ' ') }} · Reserved stock restored to inventory</small>
+    </div>
+    {% endif %}
+  </div>
+  {% endfor %}
+{% else %}
+  <div class="card empty">
+    {% if status_filter == 'open' %}
+      <h3 class="mb-sm">No open holds right now</h3>
+      <p class="sub">When customers place orders at your Farm Stand link, they'll show up here for packing.</p>
+    {% else %}
+      <p class="sub mb-0">No {{ status_filter }} orders yet.</p>
+    {% endif %}
+  </div>
+{% endif %}
+
+<!-- Owner / Manager Storefront Settings & Listed SKUs -->
+{% if can_manage %}
+<details class="card table-card collapse-card mt-md"{{ ' open' if (not shop_cfg.shop_enabled or not listed_count) }}>
+  <summary>
+    <div>
+      <b>Storefront Settings &amp; Listed SKUs</b>
+      <small>Configure pickup options, public URL slug, and which products appear on your Farm Stand.</small>
+    </div>
+    <span class="chev">▾</span>
+  </summary>
+  <div class="ws-body">
+    <form method="post" action="/farm-stand/settings" class="stack">
+      <label class="check-row">
+        <input type="checkbox" name="shop_enabled" value="1"{{ ' checked' if shop_cfg.shop_enabled }}>
+        <span><b>Enable public Farm Stand storefront</b></span>
+      </label>
+      <div class="fgrid">
+        <label>Public URL slug
+          <input type="text" name="shop_slug" value="{{ shop_cfg.shop_slug }}" placeholder="meadowbrook-stand" pattern="[a-z0-9-]*" autocapitalize="none">
+          <small class="muted">Lowercase letters, numbers, and hyphens only. Leave blank to auto-generate.</small>
+        </label>
+        <label>Market hold label
+          <input type="text" name="shop_market_label" value="{{ shop_cfg.shop_market_label }}" placeholder="Saturday Farmers Market">
+        </label>
+        <label class="check-row">
+          <input type="checkbox" name="shop_porch_enabled" value="1"{{ ' checked' if shop_cfg.shop_porch_enabled }}>
+          <span>Offer Porch Cooler Pickup</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" name="shop_market_hold_enabled" value="1"{{ ' checked' if shop_cfg.shop_market_hold_enabled }}>
+          <span>Offer Hold for Market</span>
+        </label>
+        <label class="full">Pickup instructions
+          <textarea name="shop_pickup_instructions" rows="2" placeholder="e.g. Insulated cooler on the front porch, open daily 8 AM – 7 PM.">{{ shop_cfg.shop_pickup_instructions }}</textarea>
+        </label>
+        <label>Checkout access
+          <select name="shop_access_mode" id="fs-access-mode" onchange="syncAccessMode()">
+            {% for mode_key, mode_label in access_modes.items() %}
+            <option value="{{ mode_key }}"{{ ' selected' if shop_cfg.shop_access_mode == mode_key }}>{{ mode_label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label id="fs-pin-wrap"{{ '' if shop_cfg.shop_access_mode == 'pin' else ' hidden' }}>Shared Farm Stand PIN
+          <input type="text" name="shop_access_pin" id="fs-pin-input" value="{{ shop_cfg.shop_access_pin }}" maxlength="32" placeholder="e.g. PORCH26" autocapitalize="characters">
+          <small class="muted">Case-insensitive (2–32 chars). Leave blank to keep the existing PIN.</small>
+        </label>
+        <label>Max open holds per buyer / IP
+          <input type="number" name="shop_max_open_holds" min="1" max="20" step="1" required value="{{ shop_cfg.shop_max_open_holds }}">
+        </label>
+        <label>Auto-expire unpaid holds (hours, 0 = never)
+          <input type="number" name="shop_hold_expiry_hours" min="0" max="336" step="1" required value="{{ shop_cfg.shop_hold_expiry_hours }}">
+        </label>
+      </div>
+      <div class="flex-between">
+        <small class="muted">Venmo &amp; PayPal handles come from Settings.</small>
+        <button type="submit" class="btn primary">Save storefront settings</button>
+      </div>
+    </form>
+
+    <div class="modal-section">
+      <div class="flex-between mb-sm">
+        <div>
+          <h3 class="mb-0">Listed Products</h3>
+          <small>Choose which in-inventory SKUs customers can reserve online.</small>
+        </div>
+        <div class="row">
+          <button type="button" class="btn sm" onclick="toggleAllListings(true)">Select all</button>
+          <button type="button" class="btn sm" onclick="toggleAllListings(false)">Clear</button>
+        </div>
+      </div>
+      <form method="post" action="/farm-stand/listings" class="stack">
+        {% if products %}
+        <div class="shop-listing-grid">
+          {% for p in products %}
+          <label class="shop-listing-item">
+            <input type="checkbox" name="listed_sku_ids" value="{{ p.id }}" class="shop-listing-cb"{{ ' checked' if p.listed_on_shop }}>
+            <div class="shop-listing-info">
+              <b>{{ p.name }}{% if p.variant_name %} · {{ p.variant_name }}{% endif %}</b>
+              <small>
+                {{ p.price_cents|money }}{% if p.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}
+                · {{ p.on_hand }} {{ p.stock_unit }}
+              </small>
+              {% if p.category %}<small class="muted">{{ p.category }}</small>{% endif %}
+            </div>
+          </label>
+          {% endfor %}
+        </div>
+        <div class="flex-between">
+          <small class="muted">Out-of-stock listed items show as sold out automatically.</small>
+          <button type="submit" class="btn primary">Save listed SKUs</button>
+        </div>
+        {% else %}
+        <div class="empty">No products found yet. Sync products from Zettle in Settings first.</div>
+        {% endif %}
+      </form>
+    </div>
+  </div>
+</details>
+{% endif %}
+
+<script>
+async function copyShopUrl() {
+  const input = document.getElementById('shop-share-url');
+  const btn = document.getElementById('shop-copy-btn');
+  if (!input || !btn) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(input.value);
+    } else {
+      input.select();
+      document.execCommand('copy');
+    }
+    const orig = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = orig; }, 1800);
+  } catch (_) {
+    input.select();
+  }
+}
+function toggleAllListings(checked) {
+  document.querySelectorAll('.shop-listing-cb').forEach(cb => { cb.checked = checked; });
+}
+function syncAccessMode() {
+  const sel = document.getElementById('fs-access-mode');
+  const wrap = document.getElementById('fs-pin-wrap');
+  if (!sel || !wrap) return;
+  wrap.hidden = sel.value !== 'pin';
+}
+syncAccessMode();
+</script>
+{% endblock %}
