@@ -417,6 +417,20 @@ def compute_herds_and_fiber_insights(
     # 5. Per-Breeder (Sow & Boar) Productivity Scorecard across all linked litters
     herds_by_id = {int(h["id"]): h for h in herds}
     animals_by_id = {int(a["id"]): a for a in animals}
+    retained_by_parent: dict[int, set[int]] = {}
+    promoted_by_batch: dict[int, set[int]] = {}
+    for off in animals:
+        off_id_raw = off.get("id")
+        if not off_id_raw:
+            continue
+        off_id = int(off_id_raw)
+        for p_raw in (off.get("dam_animal_id"), off.get("sire_animal_id")):
+            if p_raw:
+                retained_by_parent.setdefault(int(p_raw), set()).add(off_id)
+        src_bid = off.get("source_batch_id")
+        if src_bid:
+            promoted_by_batch.setdefault(int(src_bid), set()).add(off_id)
+
     breeder_acc: dict[int, dict] = {}
     for s in schedules:
         b = s["batch"]
@@ -426,6 +440,8 @@ def compute_herds_and_fiber_insights(
         is_inc = bool(b.get("historic_incomplete"))
         harv_hd = int(s.get("harvested_head") or 0)
         dressed = float(s.get("actual_dressed_lbs") or 0.0)
+        fcr_raw = s.get("actual_fcr")
+        fcr_val = float(fcr_raw) if (fcr_raw is not None and fcr_raw != "") else None
         for aid_raw, role_lbl in ((b.get("dam_animal_id"), "Dam"), (b.get("sire_animal_id"), "Sire")):
             if not aid_raw:
                 continue
@@ -444,6 +460,7 @@ def compute_herds_and_fiber_insights(
                     "complete_surv": 0,
                     "harv_head_total": 0,
                     "dressed_lbs_total": 0.0,
+                    "fcr_values": [],
                     "roles": set(),
                     "litters": [],
                 },
@@ -466,6 +483,8 @@ def compute_herds_and_fiber_insights(
                 if harv_hd > 0 and dressed > 0:
                     acc["harv_head_total"] += harv_hd
                     acc["dressed_lbs_total"] += dressed
+                if harv_hd > 0 and fcr_val is not None and fcr_val > 0:
+                    acc["fcr_values"].append(fcr_val)
 
     breeder_scorecard: list[dict] = []
     for aid, acc in breeder_acc.items():
@@ -475,6 +494,11 @@ def compute_herds_and_fiber_insights(
         l_cnt = acc["litters_count"]
         c_init = acc["complete_init"]
         h_cnt = acc["harv_head_total"]
+        fcr_vals = acc["fcr_values"]
+        avg_fcr = round(sum(fcr_vals) / len(fcr_vals), 2) if fcr_vals else None
+        retained_ids = set(retained_by_parent.get(aid, ()))
+        for lit in acc["litters"]:
+            retained_ids.update(promoted_by_batch.get(lit["id"], ()))
         roles_sorted = sorted(acc["roles"])
         litters_sorted = sorted(
             acc["litters"], key=lambda x: (x["start_date"], x["id"]), reverse=True
@@ -491,9 +515,11 @@ def compute_herds_and_fiber_insights(
                 "litters_count": l_cnt,
                 "offspring_started": acc["offspring_started"],
                 "offspring_surviving": acc["offspring_surviving"],
+                "retained_offspring_count": len(retained_ids),
                 "avg_litter_size": round(acc["offspring_started"] / l_cnt, 1) if l_cnt > 0 else 0.0,
                 "survival_pct": round((acc["complete_surv"] / c_init) * 100.0, 1) if c_init > 0 else None,
                 "avg_dressed_lbs": round(acc["dressed_lbs_total"] / h_cnt, 1) if h_cnt > 0 else None,
+                "avg_fcr": avg_fcr,
                 "revenue_total": round(acc["revenue_total"], 2),
                 "litters": litters_sorted,
             }

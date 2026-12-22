@@ -1,9 +1,11 @@
+import io
 import os
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from fastapi.testclient import TestClient
 
@@ -14,7 +16,7 @@ from inventory.app import app as inventory_app
 from inventory.db import get_connection, init_inventory_db
 from inventory.stock import list_stock
 from shared.demo import clear_demo_cache
-from shared.demo_seed import DEMO_PICKING_SLUG, DEMO_RESERVE_SLUG, DEMO_USERNAME
+from shared.demo_seed import DEMO_PICKING_SLUG, DEMO_RESERVE_SLUG, DEMO_SHOP_SLUG, DEMO_USERNAME
 from shared.ntfy import send_ntfy_message
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -89,6 +91,20 @@ class PublicDemoTest(unittest.TestCase):
             follow_redirects=False,
         )
         self.assertEqual(r_il.status_code, 303)
+
+        # Create a live public shop in production DB with a non-demo slug
+        r_shop = self.il.post(
+            "/farm-stand/settings",
+            data={
+                "shop_enabled": "1",
+                "shop_slug": "real-prod-stand",
+                "shop_porch_enabled": "1",
+                "shop_market_hold_enabled": "1",
+                "shop_pickup_instructions": "Real Production Porch Cooler",
+            },
+            follow_redirects=False,
+        )
+        self.assertEqual(r_shop.status_code, 303)
 
         # Create a live public picking batch with non-demo slug in production DB
         b_id = save_batch(
@@ -186,6 +202,24 @@ class PublicDemoTest(unittest.TestCase):
         # Also open dynamic batch detail, harvest, preorders & pickup routes for active Cornish batch
         r_batches = self.hs.get("/batches")
         self.assertIn("Spring Cornish Cross #1", r_batches.text)
+
+        # Verify Finding #1 (Duck species enabled) and Finding #2 (Egg SKUs linked) in Demo Mode
+        r_radar = self.hs.get("/")
+        self.assertEqual(r_radar.status_code, 200)
+        self.assertIn('id="radar-species-pills"', r_radar.text)
+        self.assertIn("Duck", r_radar.text)
+
+        r_eggs = self.hs.get("/eggs")
+        self.assertEqual(r_eggs.status_code, 200)
+        self.assertIn('class="sticky-species-bar"', r_eggs.text)
+        self.assertIn("Duck", r_eggs.text)
+        self.assertIn("Pasture-Raised Chicken Eggs", r_eggs.text)
+        self.assertNotIn("Link Chicken Egg SKU", r_eggs.text)
+
+        r_eggs_duck = self.hs.get("/eggs?species=duck")
+        self.assertEqual(r_eggs_duck.status_code, 200)
+        self.assertIn("Pasture-Raised Duck Eggs", r_eggs_duck.text)
+        self.assertNotIn("Link Duck Egg SKU", r_eggs_duck.text)
         # Query demo DB directly for Spring Cornish Cross #1 ID & Herd IDs
         dconn = sqlite3.connect(os.environ["DEMO_DB_PATH"])
         dconn.row_factory = sqlite3.Row
@@ -211,7 +245,7 @@ class PublicDemoTest(unittest.TestCase):
             self.assertEqual(r_sub.headers.get("x-demo-mode"), "1", sub_path)
 
         # Every core Iron Ledger page renders 200 in Demo Mode with seeded & bridged sales
-        for path in ("/inventory", "/sales", "/insights", "/costs", "/costs?tab=supplies", "/market-day", "/quick-sale", "/settings"):
+        for path in ("/inventory", "/sales", "/insights", "/costs", "/costs?tab=supplies", "/market-day", "/farm-stand", "/quick-sale", "/settings"):
             resp = self.il.get(path)
             self.assertEqual(resp.status_code, 200, path)
             self.assertEqual(resp.headers.get("x-demo-mode"), "1", path)
@@ -219,6 +253,36 @@ class PublicDemoTest(unittest.TestCase):
             self.assertEqual(resp.headers.get("cache-control"), "no-store", path)
             self.assertIn("Meadowbrook Heritage Farm", resp.text, path)
             self.assertIn("Live Demo", resp.text, path)
+
+        farm_stand_html = self.il.get("/farm-stand").text
+        self.assertIn("FS-DEMO1", farm_stand_html)
+        self.assertIn("Elena Alvarez", farm_stand_html)
+
+        # Public Farm Stand storefront renders 200 in Demo Mode with listed products
+        r_demo_shop = self.il.get(f"/shop/{DEMO_SHOP_SLUG}")
+        self.assertEqual(r_demo_shop.status_code, 200)
+        self.assertEqual(r_demo_shop.headers.get("x-demo-mode"), "1")
+        self.assertIn("Pasture-Raised Chicken Eggs", r_demo_shop.text)
+        self.assertIn("Raw Wildflower Honey", r_demo_shop.text)
+
+        # Homestead Schedule F tax packet zip downloads cleanly in Demo Mode
+        r_zip = self.hs.get("/financials/schedule-f-packet.zip?year=all")
+        self.assertEqual(r_zip.status_code, 200)
+        self.assertEqual(r_zip.headers.get("x-demo-mode"), "1")
+        self.assertIn("application/zip", r_zip.headers.get("content-type", ""))
+        with zipfile.ZipFile(io.BytesIO(r_zip.content)) as zf:
+            names = set(zf.namelist())
+            self.assertEqual(len(names), 6)
+            for prefix in (
+                "schedule_f_summary_",
+                "income_ledger_",
+                "expense_ledger_",
+                "receipt_index_",
+                "monthly_pnl_",
+            ):
+                self.assertTrue(any(n.startswith(prefix) for n in names), f"Missing {prefix} in {names}")
+            self.assertIn("README_FOR_CPA.txt", names)
+            self.assertIsNone(zf.testzip())
 
         ins_html = self.il.get("/insights?period=all").text
         self.assertIn("Product profit &amp; margins", ins_html)
@@ -239,6 +303,13 @@ class PublicDemoTest(unittest.TestCase):
         self.assertEqual(r_live_pick.status_code, 200)
         self.assertIsNone(r_live_pick.headers.get("x-demo-mode"))
         self.assertIn("Live Real Public Batch", r_live_pick.text)
+
+        # Non-demo /shop/<slug> ALWAYS bypasses demo mode and loads real production shop even with demo cookie!
+        r_live_shop = self.il.get("/shop/real-prod-stand")
+        self.assertEqual(r_live_shop.status_code, 200)
+        self.assertIsNone(r_live_shop.headers.get("x-demo-mode"))
+        self.assertIn("Real Production Porch Cooler", r_live_shop.text)
+        self.assertNotIn("Meadowbrook Heritage Farm", r_live_shop.text)
 
     def test_interactive_demo_writes_cross_app_sync_reset_and_auto_expire(self):
         self._register_real_owner()

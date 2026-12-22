@@ -19,6 +19,7 @@ from inventory.routes import (
     quick_sale,
     sales,
     settings,
+    shop,
 )
 from inventory.web import (
     BASE,
@@ -88,6 +89,7 @@ for _router in (
     market_day.router,
     quick_sale.router,
     settings.router,
+    shop.router,
     admin.router,
     billing.router,
 ):

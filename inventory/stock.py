@@ -130,6 +130,46 @@ def set_quick_sale_visibility(
         conn.close()
 
 
+def set_shop_listing(merchant_id: int, sku_id: int, listed: bool) -> None:
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE skus SET listed_on_shop = ?"
+            " WHERE id = ? AND merchant_id = ?",
+            (1 if listed else 0, int(sku_id), int(merchant_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def bulk_set_shop_listing(
+    merchant_id: int, listed_sku_ids: list[int] | set[int]
+) -> None:
+    """Set listed_on_shop=1 for active non-fee SKUs in listed_sku_ids, 0 for others."""
+    ids = sorted({int(x) for x in listed_sku_ids if int(x) > 0})
+    conn = get_connection()
+    try:
+        conn.execute(
+            "UPDATE skus SET listed_on_shop = 0"
+            " WHERE merchant_id = ? AND active = 1"
+            " AND COALESCE(item_type, 'product') != 'fee'",
+            (int(merchant_id),),
+        )
+        if ids:
+            marks = ",".join("?" * len(ids))
+            conn.execute(
+                "UPDATE skus SET listed_on_shop = 1"
+                f" WHERE merchant_id = ? AND active = 1"
+                f" AND COALESCE(item_type, 'product') != 'fee'"
+                f" AND id IN ({marks})",
+                [int(merchant_id), *ids],
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def set_item_type(merchant_id: int, sku_id: int, item_type: str) -> None:
     if item_type not in ITEM_TYPES:
         raise ValueError(f"Invalid item type: {item_type}")
@@ -185,6 +225,7 @@ def list_stock(merchant_id: int, include_fees: bool = False) -> list[dict]:
         d["low_stock_threshold"] = fmt_qty(d["low_stock_threshold"])
         d["sell_mode"] = d.get("sell_mode") or "unit"
         d["item_type"] = d.get("item_type") or "product"
+        d["listed_on_shop"] = bool(d.get("listed_on_shop", 0))
         d["stock_unit"] = "lb" if d["sell_mode"] == "lb_stock_lb" else "units"
         d["status"] = stock_status(d["on_hand"], d["low_stock_threshold"])
         d["zettle_cost_cents"] = (
@@ -290,6 +331,10 @@ def delete_manual_stock_entry(merchant_id: int, entry_id: int) -> dict:
             )
         conn.execute(
             "UPDATE market_day_items SET closeout_ledger_id = NULL WHERE closeout_ledger_id = ?",
+            (int(entry_id),),
+        )
+        conn.execute(
+            "UPDATE shop_order_items SET stock_ledger_id = NULL WHERE stock_ledger_id = ?",
             (int(entry_id),),
         )
         cl_cur = conn.execute(

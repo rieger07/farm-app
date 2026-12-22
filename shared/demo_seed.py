@@ -16,6 +16,17 @@ DEMO_MANAGER_USERNAME = "demo_mgr"
 DEMO_MERCHANT_NAME = "Meadowbrook Heritage Farm (Demo)"
 DEMO_PICKING_SLUG = "demo-cornish-spring"
 DEMO_RESERVE_SLUG = "demo-turkeys-fall"
+DEMO_SHOP_SLUG = "demo-meadowbrook-stand"
+_DEMO_SHOP_LISTED_KEYS = frozenset(
+    {
+        "eggs_chicken",
+        "eggs_duck",
+        "pork_chops",
+        "pork_sausage",
+        "honey_jar",
+        "alpaca_yarn",
+    }
+)
 
 _DEFAULT_PRESETS: tuple[tuple[str, str, int, int, float, int, float, float, float, float, float, float, float], ...] = (
     ("chicken eggs", "poultry_incubation", 21, 3, 3.0, 5, 12.0, 24.0, 22.0, 2.50, 5.00, 4.5, 6.50),
@@ -59,9 +70,20 @@ def seed_demo_database(
     )
     mid = int(
         conn.execute(
-            "INSERT INTO merchants (name, venmo_handle, paypal_handle, cogs_enabled, created_at)"
-            " VALUES (?, 'MeadowbrookFarmDemo', 'MeadowbrookFarmDemo', 1, ?)",
-            (DEMO_MERCHANT_NAME, now_utc),
+            """
+            INSERT INTO merchants (
+                name, venmo_handle, paypal_handle, cogs_enabled,
+                shop_slug, shop_enabled, shop_porch_enabled, shop_market_hold_enabled,
+                shop_pickup_instructions, shop_market_label, created_at
+            ) VALUES (
+                ?, 'MeadowbrookFarmDemo', 'MeadowbrookFarmDemo', 1,
+                ?, 1, 1, 1,
+                'Self-serve insulated cooler on the covered farm stand porch (open daily 8 AM - 7 PM).',
+                'Saturday Riverfront Farmers Market',
+                ?
+            )
+            """,
+            (DEMO_MERCHANT_NAME, DEMO_SHOP_SLUG, now_utc),
         ).lastrowid
     )
     conn.execute(
@@ -89,9 +111,7 @@ def seed_demo_database(
     for uk, uv in (
         ("farm_name", DEMO_MERCHANT_NAME),
         ("bag_weight", "50"),
-        ("egg_species_chicken", "1"),
-        ("egg_species_duck", "1"),
-        ("egg_species_goose", "0"),
+        ("layer_enabled_species", "chicken,duck"),
     ):
         conn.execute(
             "INSERT OR REPLACE INTO user_settings (user_id, key, value) VALUES (?, ?, ?)",
@@ -180,9 +200,9 @@ def seed_demo_database(
                 INSERT INTO skus (
                     merchant_id, zettle_product_uuid, zettle_variant_uuid,
                     name, variant_name, sku_code, category, price_cents, zettle_cost_cents,
-                    active, low_stock_threshold, show_in_quick_sale, sell_mode,
-                    item_type, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, 'product', ?)
+                    active, low_stock_threshold, show_in_quick_sale, listed_on_shop,
+                    sell_mode, item_type, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, 'product', ?)
                 """,
                 (
                     mid,
@@ -195,6 +215,7 @@ def seed_demo_database(
                     price_c,
                     cost_c,
                     thresh,
+                    1 if key in _DEMO_SHOP_LISTED_KEYS else 0,
                     sell_mode,
                     now_utc,
                 ),
@@ -729,6 +750,15 @@ def seed_demo_database(
         )
 
     eggs_sku_id = sku_map["eggs_chicken"][0]
+    duck_eggs_sku_id = sku_map["eggs_duck"][0]
+    for uk, uv in (
+        ("layer_ledger_sku_id", str(eggs_sku_id)),
+        ("layer_ledger_sku_id_duck", str(duck_eggs_sku_id)),
+    ):
+        conn.execute(
+            "INSERT OR REPLACE INTO user_settings (user_id, key, value) VALUES (?, ?, ?)",
+            (demo_uid, uk, uv),
+        )
     for delta, dz in ((-20, 14), (-13, 14), (-6, 15)):
         le_id = int(
             conn.execute(
@@ -951,6 +981,10 @@ def seed_demo_database(
         for k, qty in lines:
             # lb_stock_unit SKUs decrement stock ledger by 1 unit regardless of billed weight qty
             sold_counts[k] += 1 if k == "chicken_whole" else qty
+    # Account for held demo Farm Stand order FS-DEMO1 (2x eggs_chicken, 1x pork_chops)
+    demo_hold_items = (("eggs_chicken", 2, "dozen"), ("pork_chops", 1, "1 lb pack"))
+    for h_key, h_qty, _ in demo_hold_items:
+        sold_counts[h_key] += h_qty
 
     # Seed initial stock accounting for prior egg packs (+43) and yarn mill output (+14)
     extra_restocks = {"eggs_chicken": 43, "alpaca_yarn": 14}
@@ -995,6 +1029,55 @@ def seed_demo_database(
                 " VALUES (?, ?, ?, 'sale', ?, ?)",
                 (mid, sid, stock_delta, si_id, when_iso),
             )
+
+    # Seed one active held Farm Stand pickup order with matching stock holds
+    hold_ts = _iso_dt(ref, 9, 30)
+    hold_total_cents = sum(sku_map[k][1] * qty for k, qty, _ in demo_hold_items)
+    demo_order_id = int(
+        conn.execute(
+            """
+            INSERT INTO shop_orders (
+                merchant_id, order_code, status, fulfillment_type, fulfillment_label,
+                customer_name, customer_phone, customer_email, pickup_note,
+                payment_method, payment_status, total_cents, created_at
+            ) VALUES (?, 'FS-DEMO1', 'held', 'porch', 'Porch Cooler Pickup',
+                      'Elena Alvarez', '555-0142', 'elena.alvarez@example.com',
+                      'Picking up around 4 PM today.',
+                      'venmo', 'unpaid', ?, ?)
+            """,
+            (mid, hold_total_cents, hold_ts),
+        ).lastrowid
+    )
+    for h_key, h_qty, h_unit in demo_hold_items:
+        h_sid, h_price_c, h_snap, _ = sku_map[h_key]
+        h_ledger_id = int(
+            conn.execute(
+                """
+                INSERT INTO stock_ledger (
+                    merchant_id, sku_id, delta, reason, sale_item_id, note, created_by, created_at
+                ) VALUES (?, ?, ?, 'sale', NULL, 'Farm Stand hold FS-DEMO1', ?, ?)
+                """,
+                (mid, h_sid, -h_qty, demo_uid, hold_ts),
+            ).lastrowid
+        )
+        conn.execute(
+            """
+            INSERT INTO shop_order_items (
+                order_id, sku_id, name_snapshot, unit_label,
+                quantity, unit_price_cents, subtotal_cents, stock_ledger_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                demo_order_id,
+                h_sid,
+                h_snap,
+                h_unit,
+                float(h_qty),
+                h_price_c,
+                h_price_c * h_qty,
+                h_ledger_id,
+            ),
+        )
 
     # 10. Market Days: 3 past closed Saturdays + 1 active open Market Day today
     for m_off, weather, counted_cash in ((-21, "Sunny 68F", 24200), (-14, "Breezy 64F", 21800), (-7, "Clear 70F", 26500)):

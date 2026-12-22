@@ -811,6 +811,13 @@ def acknowledge_milestone(batch_id: int, task: str, done: bool = True) -> None:
 def delete_batch(batch_id: int) -> None:
     with get_db_connection() as conn:
         conn.execute(
+            "DELETE FROM animal_health_events WHERE batch_id = ?", (int(batch_id),)
+        )
+        conn.execute(
+            "UPDATE herd_animals SET source_batch_id = NULL WHERE source_batch_id = ?",
+            (int(batch_id),),
+        )
+        conn.execute(
             "DELETE FROM harvest_shares WHERE batch_id = ?", (int(batch_id),)
         )
         conn.execute(

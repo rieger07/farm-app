@@ -16,6 +16,13 @@
   </div>
 </div>
 {% if msg %}<div class="notice">{{ msg }}</div>{% endif %}
+{% if withdrawal_status and withdrawal_status.has_active_hold %}
+<div class="notice err">
+  <b>Medication withdrawal hold active until {{ withdrawal_status.clear_date }}</b>
+  ({{ withdrawal_status.days_remaining }}d remaining) — {{ withdrawal_status.summary_titles }}.
+  Confirm clearance before releasing meat for pickup.
+</div>
+{% endif %}
 {% include "_batch_stage_bar.html" %}
 
 {% if is_share_mode %}

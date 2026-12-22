@@ -19,6 +19,7 @@ from homestead.database import (
     list_batch_sales,
 )
 from homestead.db.expenses import list_batch_expenses
+from homestead.db.herds import list_batch_retained_animals
 from homestead.db.shares import effective_share_weight, list_batch_harvest_shares
 from shared.tz import local_today
 
@@ -32,8 +33,13 @@ def get_batch_status_badge(schedule: dict) -> str:
     if schedule.get("is_planned"):
         return "🗓 Planned"
     if schedule["is_fully_harvested"]:
-        if schedule.get("harvested_head", 0) == 0 and schedule.get("live_sold_head", 0) > 0:
-            return "🐾 Sold Live"
+        if schedule.get("harvested_head", 0) == 0:
+            if schedule.get("retained_head", 0) > 0 and schedule.get("live_sold_head", 0) > 0:
+                return "🐾 Sold / Retained"
+            if schedule.get("retained_head", 0) > 0:
+                return "🧬 Retained in Herd"
+            if schedule.get("live_sold_head", 0) > 0:
+                return "🐾 Sold Live"
         return "🥩 Harvested"
     return "🟢 Active"
 
@@ -45,6 +51,7 @@ def compute_batch_schedule(
     losses: list[dict] | None = None,
     harvests: list[dict] | None = None,
     sales: list[dict] | None = None,
+    retained_animals: list[dict] | None = None,
 ) -> dict:
     start_dt = date.fromisoformat(batch["start_date"])
     end_dt = date.fromisoformat(batch["end_date"])
@@ -126,6 +133,10 @@ def compute_batch_schedule(
         harvests = list_batch_harvests(batch_id)
     if sales is None:
         sales = list_batch_sales(batch_id)
+    if retained_animals is None:
+        retained_animals = list_batch_retained_animals(
+            batch_id, user_id=batch.get("user_id")
+        )
 
     parsed_losses = []
     for l in losses:
@@ -203,6 +214,20 @@ def compute_batch_schedule(
         )
     parsed_sales.sort(key=lambda x: (x["entry_date"], x["id"]))
 
+    parsed_retained = []
+    for ra in retained_animals:
+        raw_rdate = str(ra.get("retained_date") or "").strip()[:10]
+        r_dt: date | None = None
+        if raw_rdate:
+            try:
+                r_dt = date.fromisoformat(raw_rdate)
+            except ValueError:
+                r_dt = None
+        entry = dict(ra)
+        entry["retained_date"] = r_dt
+        entry["retained_date_str"] = r_dt.isoformat() if r_dt else ""
+        parsed_retained.append(entry)
+
     def surviving_on_date(d: date) -> int:
         lost_so_far = sum(
             item["count"] for item in parsed_losses if item["loss_date"] <= d
@@ -210,7 +235,7 @@ def compute_batch_schedule(
         return max(0, initial_quantity - lost_so_far)
 
     def feeding_on_date(d: date) -> int:
-        """Animals still on feed on date `d` (subtracts losses up to `d`, prior harvests, and live sales)."""
+        """Animals still on feed on date `d` (subtracts losses up to `d`, prior harvests, live sales, and retained animals)."""
         lost_so_far = sum(
             item["count"] for item in parsed_losses if item["loss_date"] <= d
         )
@@ -224,7 +249,19 @@ def compute_batch_schedule(
             for item in parsed_sales
             if item["allocation_type"] == "Live Sale" and item["entry_date"] < d
         )
-        return max(0, initial_quantity - lost_so_far - harvested_before - live_sold_before)
+        retained_before = sum(
+            1
+            for item in parsed_retained
+            if item["retained_date"] is not None and item["retained_date"] < d
+        )
+        return max(
+            0,
+            initial_quantity
+            - lost_so_far
+            - harvested_before
+            - live_sold_before
+            - retained_before,
+        )
 
     total_lost = min(
         initial_quantity, sum(item["count"] for item in parsed_losses)
@@ -375,7 +412,11 @@ def compute_batch_schedule(
         ),
         2,
     )
-    harvest_target_head = max(0, surviving_quantity - live_sold_head)
+    retained_head = min(
+        max(0, surviving_quantity - live_sold_head),
+        len(parsed_retained),
+    )
+    harvest_target_head = max(0, surviving_quantity - live_sold_head - retained_head)
 
     # Budget & ROI Calculations (Estimated / Planned Baseline)
     starter_cost_bags = round(starter_bags * starter_bag_price, 2)
@@ -899,6 +940,8 @@ def compute_batch_schedule(
         "days_until_start": max(0, (start_dt - local_today()).days),
         "live_sold_head": live_sold_head,
         "live_sales_revenue": live_sales_revenue,
+        "retained_head": retained_head,
+        "retained_animals": parsed_retained,
         "harvest_target_head": harvest_target_head,
         "on_farm_head": 0 if start_dt > local_today() else max(0, harvest_target_head - harvested_head),
         "sold_lbs": sold_lbs,

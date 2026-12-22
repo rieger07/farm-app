@@ -26,6 +26,7 @@ from homestead.db.customers import (
     update_customer_batch_payment_details,
     update_harvest_assignment,
 )
+from homestead.db.health import get_batch_withdrawal_status
 from homestead.db.shares import (
     mark_shares_butcher_notified,
     normalize_paid_date,
@@ -732,6 +733,7 @@ def batch_pickup_page(
         pickup_instructions=pickup_instructions,
         default_paid_date=default_paid_date,
         payment_methods=HOMESTEAD_PAYMENT_METHODS,
+        withdrawal_status=get_batch_withdrawal_status(user["id"], batch_id),
         msg=msg,
     )
 

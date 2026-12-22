@@ -23,8 +23,10 @@ def create_gcal_link(
     return base_url + "&" + urllib.parse.urlencode(params)
 
 
-def generate_ics_calendar(schedules: list[dict]) -> str:
-    """Generate an RFC 5545 .ics calendar file for all active livestock batches."""
+def generate_ics_calendar(
+    schedules: list[dict], health_events: list[dict] | None = None
+) -> str:
+    """Generate an RFC 5545 .ics calendar file for active batches and health events."""
     dtstamp = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
     lines = [
         "BEGIN:VCALENDAR",
@@ -99,6 +101,20 @@ def generate_ics_calendar(schedules: list[dict]) -> str:
                     f"Expected meat yield: {s['expected_meat_lbs']:,.1f} lbs (${s['total_cost_per_lb_meat']:,.2f}/lb)."
                 ),
             )
+
+    for ev in health_events or []:
+        ev_date = ev.get("date")
+        if isinstance(ev_date, str):
+            ev_date = date.fromisoformat(ev_date)
+        if not ev_date:
+            continue
+        add_event(
+            str(ev.get("uid_seed") or f"health-{ev.get('summary', '')}-{ev_date}"),
+            str(ev.get("summary") or "Health reminder"),
+            ev_date,
+            ev_date,
+            str(ev.get("description") or ""),
+        )
 
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines)

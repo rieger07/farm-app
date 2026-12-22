@@ -43,10 +43,22 @@ from homestead.db.eggs import (
     normalize_egg_species,
 )
 from homestead.db.expenses import get_google_drive_connection
+from homestead.db.health import (
+    HEALTH_EVENT_TYPES,
+    get_batch_withdrawal_status,
+    list_health_events,
+)
 from homestead.db.herds import (
+    ANIMAL_PURPOSE_LABELS,
+    ANIMAL_PURPOSES,
     get_batch_lineage_display,
     get_herd,
     get_lineage_picker_options,
+    list_batch_retained_animals,
+    list_herds,
+    normalize_herd_species,
+    promote_batch_animals_to_herd,
+    undo_retained_batch_animal,
 )
 from homestead.scheduling import compute_batch_schedule, get_batch_status_badge
 from homestead.web import (
@@ -167,6 +179,19 @@ def batch_detail_page(request: Request, batch_id: int, msg: str = "", user: dict
     ]
 
     lineage_herds, lineage_animals_by_herd = get_lineage_picker_options(user["id"])
+    retained_animals = list_batch_retained_animals(batch_id, user_id=user["id"])
+    herds_for_promotion = list_herds(user["id"], include_inactive=False)
+    default_promote_species = normalize_herd_species(b.get("species"))
+    herd_ids = {int(h["id"]) for h in herds_for_promotion}
+    src_hid = int(b["source_herd_id"]) if b.get("source_herd_id") else None
+    if src_hid and src_hid in herd_ids:
+        default_promote_herd_id: int | str = src_hid
+    else:
+        matched_herd = next(
+            (h for h in herds_for_promotion if h.get("species") == default_promote_species),
+            None,
+        )
+        default_promote_herd_id = int(matched_herd["id"]) if matched_herd else ""
     return _render(
         request, "batch_detail.html", user, "batches",
         b=b, s=s, gcal_url=gcal_url, gcal_arrival_url=gcal_arrival_url,
@@ -191,7 +216,120 @@ def batch_detail_page(request: Request, batch_id: int, msg: str = "", user: dict
         batch_lineage=get_batch_lineage_display(user["id"], b),
         lineage_herds=lineage_herds,
         lineage_animals_by_herd=lineage_animals_by_herd,
+        retained_animals=retained_animals,
+        herds_for_promotion=herds_for_promotion,
+        default_promote_herd_id=default_promote_herd_id,
+        default_promote_species=default_promote_species,
+        animal_purposes=ANIMAL_PURPOSES,
+        animal_purpose_labels=ANIMAL_PURPOSE_LABELS,
+        health_events=list_health_events(user["id"], batch_id=batch_id),
+        withdrawal_status=get_batch_withdrawal_status(user["id"], batch_id),
+        health_event_types=HEALTH_EVENT_TYPES,
         msg=msg,
+    )
+
+
+@router.post("/batches/{batch_id}/promote-animals")
+def batch_promote_animals_submit(
+    batch_id: int,
+    target_herd_id: str = Form(""),
+    new_herd_name: str = Form(""),
+    new_herd_type: str = Form("breeding"),
+    retained_date: str = Form(""),
+    animal_names: list[str] = Form([]),
+    animal_sex_roles: list[str] = Form([]),
+    animal_purposes: list[str] = Form([]),
+    animal_colors: list[str] = Form([]),
+    animal_notes: list[str] = Form([]),
+    user: dict = Depends(current_user),
+):
+    if (user.get("role") or "owner") not in ("owner", "manager"):
+        raise HTTPException(
+            status_code=403,
+            detail="Only owners and managers can retain animals into herds.",
+        )
+    b = _get_owned_batch(batch_id, user)
+    safe_batch_id = int(b["id"])
+    animals_payload: list[dict] = []
+    for idx, raw_name in enumerate(animal_names):
+        ename = str(raw_name or "").strip()
+        if not ename:
+            continue
+        animals_payload.append({
+            "name": ename,
+            "sex_role": str(animal_sex_roles[idx] if idx < len(animal_sex_roles) else "").strip(),
+            "animal_purpose": str(animal_purposes[idx] if idx < len(animal_purposes) else "").strip(),
+            "color": str(animal_colors[idx] if idx < len(animal_colors) else "").strip(),
+            "notes": str(animal_notes[idx] if idx < len(animal_notes) else "").strip(),
+        })
+    if not animals_payload:
+        return safe_redirect(
+            f"/batches/{safe_batch_id}",
+            fallback="/batches",
+            msg="Error: Enter at least one animal name.",
+        )
+    raw_tid = target_herd_id.strip()
+    if raw_tid in ("", "__new__"):
+        tid: int | None = None
+    elif raw_tid.isdigit():
+        tid = int(raw_tid)
+    else:
+        return safe_redirect(
+            f"/batches/{safe_batch_id}",
+            fallback="/batches",
+            msg="Error: Invalid destination herd.",
+        )
+    try:
+        res = promote_batch_animals_to_herd(
+            user["id"],
+            batch_id,
+            tid,
+            animals_payload,
+            retained_date=retained_date.strip(),
+            new_herd_name=new_herd_name.strip(),
+            new_herd_species=normalize_herd_species(b.get("species")),
+            new_herd_type=new_herd_type.strip(),
+        )
+        names_str = ", ".join(a["name"] for a in animals_payload)
+        noun = "animal" if res["count"] == 1 else "animals"
+        msg_txt = f"Retained {res['count']} {noun} ({names_str}) in {res['herd_name']}."
+    except ValueError as exc:
+        msg_txt = f"Error: {exc}"
+    return safe_redirect(
+        f"/batches/{safe_batch_id}",
+        fallback="/batches",
+        msg=msg_txt,
+    )
+
+
+@router.post("/batches/{batch_id}/retained-animals/{animal_id}/undo")
+def batch_retained_animal_undo(
+    batch_id: int,
+    animal_id: int,
+    user: dict = Depends(current_user),
+):
+    if (user.get("role") or "owner") not in ("owner", "manager"):
+        raise HTTPException(
+            status_code=403,
+            detail="Only owners and managers can undo retained animals.",
+        )
+    b = _get_owned_batch(batch_id, user)
+    safe_batch_id = int(b["id"])
+    res = undo_retained_batch_animal(user["id"], batch_id, animal_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Retained animal not found.")
+    if res["deleted"]:
+        msg_txt = f"Removed {res['name']} from herd roster and restored 1 head to this batch."
+    else:
+        msg_txt = (
+            f"Detached {res['name']} from this batch "
+            "(kept in herd to preserve shearing/lineage history) "
+            "and restored 1 head to this batch."
+        )
+    return safe_redirect(
+        f"/batches/{safe_batch_id}",
+        fallback="/batches",
+        msg=msg_txt,
     )
 
 
@@ -429,16 +567,28 @@ async def batch_log_harvest(
     notes: str = Form(""),
     receipt_url: str = Form(""),
     receipt_file: UploadFile | None = File(None),
+    override_withdrawal: str = Form(""),
     next_url: str = Form("/"),
     user: dict = Depends(current_user),
 ):
     b = _get_owned_batch(batch_id, user)
+    hdate = harvest_date.strip()
+    st = get_batch_withdrawal_status(user["id"], batch_id, on_date=hdate)
+    if st["has_active_hold"] and override_withdrawal.strip() != "1":
+        return safe_redirect(
+            next_url,
+            fallback=f"/batches/{batch_id}",
+            msg=(
+                f"Error: Medication withdrawal hold active until {st['clear_date']} "
+                f"({st['summary_titles']}). Check override only if vet-cleared or non-consumption."
+            ),
+        )
     r_url, drive_id, warn = await _resolve_receipt_attachment(
-        user["id"], receipt_file, receipt_url, harvest_date, f"{b['name']}-processing"
+        user["id"], receipt_file, receipt_url, hdate, f"{b['name']}-processing"
     )
     add_batch_harvest(
         batch_id,
-        harvest_date,
+        hdate,
         max(1, head_count),
         dressed_lbs,
         processing_cost_total,

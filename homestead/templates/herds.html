@@ -91,12 +91,20 @@
 </div>
 
 {% if selected_herd %}
-{% if is_fiber_herd and fiber_dash %}
 <div class="tab-bar">
-  <div class="seg-group" role="tablist" aria-label="Fiber herd workspace">
+  <div class="seg-group" role="tablist" aria-label="Herd workspace">
     <a href="/herds?herd_id={{ selected_herd.id }}&amp;tab=overview" class="seg-btn{{ ' on' if active_tab == 'overview' }}">
       <span>Overview &amp; Feed</span>
     </a>
+    <a href="/herds?herd_id={{ selected_herd.id }}&amp;tab=pedigree" class="seg-btn{{ ' on' if active_tab == 'pedigree' }}">
+      <span>Pedigree &amp; Genetics</span>
+      <span class="seg-badge">{{ animals|length }}</span>
+    </a>
+    <a href="/herds?herd_id={{ selected_herd.id }}&amp;tab=health" class="seg-btn{{ ' on' if active_tab == 'health' }}">
+      <span>Health &amp; Breeding</span>
+      {% if health_events %}<span class="seg-badge">{{ health_events|length }}</span>{% endif %}
+    </a>
+    {% if is_fiber_herd and fiber_dash %}
     <a href="/herds?herd_id={{ selected_herd.id }}&amp;tab=shearing" class="seg-btn{{ ' on' if active_tab == 'shearing' }}">
       <span>Shearing &amp; Raw Fiber</span>
       <span class="seg-badge">{{ '%.1f'|format(fiber_dash.on_hand_raw_lbs) }} lb</span>
@@ -105,6 +113,22 @@
       <span>Mill Lots &amp; Yarn</span>
       <span class="seg-badge">{{ fiber_dash.mill_lots|length }}</span>
     </a>
+    {% endif %}
+  </div>
+</div>
+
+{% if herd_withdrawal and herd_withdrawal.has_active_hold %}
+<div class="notice err mb-md">
+  <div class="flex-between" style="flex-wrap:wrap;gap:8px">
+    <div>
+      <b>Withdrawal hold active through {{ herd_withdrawal.clear_date }}</b>
+      ({{ herd_withdrawal.days_remaining }} day{{ '' if herd_withdrawal.days_remaining == 1 else 's' }} remaining)
+      {% if herd_withdrawal.summary_titles %} — {{ herd_withdrawal.summary_titles }}{% endif %}.
+      Hold off on slaughter, meat, or egg/milk consumption until cleared.
+    </div>
+    {% if active_tab != 'health' %}
+    <a href="/herds?herd_id={{ selected_herd.id }}&amp;tab=health" class="btn sm danger">View Health Log →</a>
+    {% endif %}
   </div>
 </div>
 {% endif %}
@@ -576,6 +600,636 @@
 </div>
 {% endif %}
 
+{% elif active_tab == 'health' %}
+{% set health_next_url = "/herds?herd_id=" ~ selected_herd.id ~ "&tab=health" %}
+{% set hns = namespace(open_due=[], breeding_count=0, total_cost=0.0, active_hold_count=0) %}
+{% for ev in health_events %}
+  {% if ev.event_type == 'breeding' %}{% set hns.breeding_count = hns.breeding_count + 1 %}{% endif %}
+  {% if ev.cost %}{% set hns.total_cost = hns.total_cost + (ev.cost|float) %}{% endif %}
+  {% if ev.meat_hold_active or ev.egg_milk_hold_active %}{% set hns.active_hold_count = hns.active_hold_count + 1 %}{% endif %}
+  {% if not ev.completed and ev.due_date %}{% set _ = hns.open_due.append(ev) %}{% endif %}
+{% endfor %}
+
+<div class="cards four">
+  <div class="card">
+    <small>Withdrawal Status</small>
+    {% if herd_withdrawal and herd_withdrawal.has_active_hold %}
+    <div class="big text-red">Hold Active</div>
+    <small>Clear {{ herd_withdrawal.clear_date }} · {{ herd_withdrawal.days_remaining }}d left</small>
+    {% else %}
+    <div class="big text-green">Clear</div>
+    <small>No active meat or egg/milk holds</small>
+    {% endif %}
+  </div>
+  <div class="card">
+    <small>Open Due Dates</small>
+    <div class="big">{{ hns.open_due|length }}</div>
+    <small>Pending breeding, birth &amp; booster reminders</small>
+  </div>
+  <div class="card">
+    <small>Breeding Services</small>
+    <div class="big">{{ hns.breeding_count }}</div>
+    <small>{% if default_herd_gestation %}Default gestation {{ default_herd_gestation }}d{% else %}No default gestation set{% endif %}</small>
+  </div>
+  <div class="card">
+    <small>Logged Health Spend</small>
+    <div class="big">{{ hns.total_cost|money }}</div>
+    <small>{{ health_events|length }} total event{{ '' if health_events|length == 1 else 's' }}</small>
+  </div>
+</div>
+
+{% if hns.open_due %}
+<div class="card mb-md">
+  <div class="flex-between mb-sm" style="flex-wrap:wrap;gap:8px">
+    <div>
+      <h2 class="mb-0">Upcoming Breeding &amp; Booster Due Dates</h2>
+      <small class="muted">Mark reminders complete once farrowing, kidding, cria arrival, or boosters are done.</small>
+    </div>
+    <span class="pill amber">{{ hns.open_due|length }} open</span>
+  </div>
+  <div class="stack" style="gap:6px">
+    {% for ev in hns.open_due|sort(attribute='due_date') %}
+    <div class="flex-between" style="gap:8px;flex-wrap:wrap;padding:8px 10px;background:var(--surface-soft);border:1px solid var(--line);border-radius:10px">
+      <div>
+        <span class="pill {{ ev.event_type_pill }}">{{ ev.event_type_label }}</span>
+        <b>{{ ev.title }}</b>
+        <small class="inline muted">
+          · {{ ev.target_label }}
+          {% if ev.sire_name %} · Sire: {{ ev.sire_name }}{% endif %}
+          · Due <b>{{ ev.due_date }}</b>
+        </small>
+        {% if ev.due_days_away is not none %}
+          {% if ev.due_days_away < 0 %}
+          <span class="pill red">{{ (-ev.due_days_away) }}d overdue</span>
+          {% elif ev.due_days_away == 0 %}
+          <span class="pill amber">Today</span>
+          {% elif ev.due_days_away <= 14 %}
+          <span class="pill amber">In {{ ev.due_days_away }}d</span>
+          {% else %}
+          <span class="pill blue">In {{ ev.due_days_away }}d</span>
+          {% endif %}
+        {% endif %}
+      </div>
+      {% if can_manage %}
+      <form method="post" action="/health-events/{{ ev.id }}/complete" class="inline-form">
+        <input type="hidden" name="completed" value="1">
+        <input type="hidden" name="next_url" value="{{ health_next_url }}">
+        <button type="submit" class="btn sm primary">✓ Done</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<div class="cards two">
+  {% if can_manage %}
+  <div class="card">
+    <h2 class="mb-0">Log Health, Vaccination or Breeding Event</h2>
+    <p class="sub mb-md">Record herd-wide or individual treatments, withdrawal windows, vet visits, boosters, and breeding services.</p>
+    <form method="post" action="/health-events/add" class="fgrid" id="he-form"
+          data-default-gestation="{{ default_herd_gestation }}">
+      <input type="hidden" name="herd_id" value="{{ selected_herd.id }}">
+      <input type="hidden" name="target_scope" id="he-target-scope" value="herd">
+      <input type="hidden" name="next_url" value="{{ health_next_url }}">
+
+      <label>Target Animal
+        <select name="animal_id" id="he-animal" onchange="syncHealthEventForm()">
+          <option value="">— Whole Herd ({{ selected_herd.name }}) —</option>
+          {% for a in animals %}
+          <option value="{{ a.id }}">{{ a.name }}{% if a.sex_role %} ({{ a.sex_role }}){% endif %}{% if not a.active %} [Retired]{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Event Type
+        <select name="event_type" id="he-type" onchange="syncHealthEventForm()">
+          {% for ekey, elbl, epill in health_event_types %}
+          <option value="{{ ekey }}">{{ elbl }}</option>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label>Event Date
+        <input type="date" name="event_date" id="he-date" value="{{ today_iso }}" onchange="computeHealthDueDate(true)" required>
+      </label>
+      <label>Title / Product / Event
+        <input name="title" id="he-title" placeholder="e.g. Ivermectin, CD&amp;T vaccine, Bred to Wilbur" required>
+      </label>
+
+      <div class="full fgrid" id="he-breeding-wrap" hidden>
+        <label>Sire / Service Male
+          <select name="sire_animal_id" id="he-sire" disabled>
+            <option value="">— Unspecified / Off-farm —</option>
+            {% for opt in all_sire_options %}
+            <option value="{{ opt.id }}">{{ opt.name }}{% if opt.sex_role %} ({{ opt.sex_role }}){% endif %}{% if opt.herd_id != selected_herd.id and opt.herd_name %} · {{ opt.herd_name }}{% endif %}{% if not opt.active %} [Retired]{% endif %}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Gestation (days)
+          <input type="number" name="gestation_days" id="he-gestation" min="0" max="600"
+                 value="{{ default_herd_gestation or '' }}" placeholder="e.g. 114"
+                 oninput="computeHealthDueDate(true)" disabled>
+        </label>
+      </div>
+
+      <label class="full">
+        <span id="he-due-label">Follow-up / Booster Due Date (optional)</span>
+        <input type="date" name="due_date" id="he-due-date">
+      </label>
+
+      <div class="full fgrid-3" id="he-withdrawal-wrap">
+        <label>Dosage / Route
+          <input name="dosage" id="he-dosage" placeholder="e.g. 2 mL SQ, 1 mL IM">
+        </label>
+        <label>Meat Withdrawal (days)
+          <input type="number" name="meat_withdrawal_days" id="he-meat-wd" min="0" value="0">
+        </label>
+        <label>Egg / Milk Withdrawal (days)
+          <input type="number" name="egg_milk_withdrawal_days" id="he-em-wd" min="0" value="0">
+        </label>
+      </div>
+
+      <label>Vet / Administered By
+        <input name="vet_or_administered_by" id="he-vet" placeholder="e.g. Self or Dr. Smith">
+      </label>
+      <label>Cost ($)
+        <input type="number" name="cost" id="he-cost" step="0.01" min="0" value="0" placeholder="0.00">
+      </label>
+
+      <label class="full">Notes
+        <input name="notes" id="he-notes" placeholder="Lot #, reaction, breeding behavior, or follow-up instructions…">
+      </label>
+
+      <div class="full row" style="justify-content:flex-end">
+        <button type="submit" class="btn primary">+ Save Event</button>
+      </div>
+    </form>
+  </div>
+  {% endif %}
+
+  <div class="card">
+    <h2 class="mb-sm">Health &amp; Breeding History ({{ health_events|length }})</h2>
+    {% if health_events %}
+    <div class="hist-list">
+      {% for ev in health_events %}
+      <details class="hist-row">
+        <summary>
+          <div class="hist-left">
+            <b>{{ ev.event_date }} · {{ ev.title }}</b>
+            <small>
+              {{ ev.target_label }}
+              {% if ev.sire_name %} · Sire: {{ ev.sire_name }}{% endif %}
+              {% if ev.dosage %} · {{ ev.dosage }}{% endif %}
+            </small>
+          </div>
+          <div class="hist-right">
+            <span class="pill {{ ev.event_type_pill }}">{{ ev.event_type_label }}</span>
+            {% if ev.meat_clear_date %}
+            <span class="pill {{ 'red' if ev.meat_hold_active else 'gray' }}">Meat clear {{ ev.meat_clear_date }}{% if ev.meat_hold_active %} ({{ ev.meat_days_left }}d){% endif %}</span>
+            {% endif %}
+            {% if ev.egg_milk_clear_date %}
+            <span class="pill {{ 'red' if ev.egg_milk_hold_active else 'gray' }}">Egg/Milk clear {{ ev.egg_milk_clear_date }}{% if ev.egg_milk_hold_active %} ({{ ev.egg_milk_days_left }}d){% endif %}</span>
+            {% endif %}
+            {% if ev.due_date %}
+              {% if ev.completed %}
+              <span class="pill green">Due {{ ev.due_date }} ✓</span>
+              {% elif ev.due_days_away is not none and ev.due_days_away < 0 %}
+              <span class="pill red">Due {{ ev.due_date }} ({{ (-ev.due_days_away) }}d overdue)</span>
+              {% elif ev.due_days_away == 0 %}
+              <span class="pill amber">Due today</span>
+              {% else %}
+              <span class="pill blue">Due {{ ev.due_date }}</span>
+              {% endif %}
+            {% elif ev.completed %}
+            <span class="pill green">Done</span>
+            {% endif %}
+            <span class="hist-chev" aria-hidden="true">▾</span>
+          </div>
+        </summary>
+        <div class="hist-body">
+          <div>
+            <b>Target:</b> {{ ev.target_label }}
+            {% if ev.sire_name %} · <b>Sire:</b> {{ ev.sire_name }}{% endif %}
+            {% if ev.gestation_days %} · <b>Gestation:</b> {{ ev.gestation_days }}d{% endif %}
+            {% if ev.dosage %} · <b>Dosage:</b> {{ ev.dosage }}{% endif %}
+            {% if ev.vet_or_administered_by %} · <b>By:</b> {{ ev.vet_or_administered_by }}{% endif %}
+            {% if ev.cost > 0 %} · <b>Cost:</b> {{ ev.cost|money }}{% endif %}
+            {% if ev.meat_withdrawal_days %} · <b>Meat hold:</b> {{ ev.meat_withdrawal_days }}d (clear {{ ev.meat_clear_date }}){% endif %}
+            {% if ev.egg_milk_withdrawal_days %} · <b>Egg/milk hold:</b> {{ ev.egg_milk_withdrawal_days }}d (clear {{ ev.egg_milk_clear_date }}){% endif %}
+            {% if ev.notes %}<br>{{ ev.notes }}{% endif %}
+          </div>
+          {% if can_manage %}
+          <div class="row">
+            <form method="post" action="/health-events/{{ ev.id }}/complete" class="inline-form">
+              <input type="hidden" name="completed" value="{{ 0 if ev.completed else 1 }}">
+              <input type="hidden" name="next_url" value="{{ health_next_url }}">
+              <button type="submit" class="btn sm{{ '' if ev.completed else ' primary' }}">{{ 'Reopen' if ev.completed else '✓ Complete' }}</button>
+            </form>
+            <form method="post" action="/health-events/{{ ev.id }}/delete" class="inline-form"
+                  onsubmit="return confirm('Remove this health or breeding event?')">
+              <input type="hidden" name="next_url" value="{{ health_next_url }}">
+              <button type="submit" class="btn sm danger">Remove</button>
+            </form>
+          </div>
+          {% endif %}
+        </div>
+      </details>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">No health, vaccination, or breeding events recorded for {{ selected_herd.name }} yet.</div>
+    {% endif %}
+  </div>
+</div>
+
+{% elif active_tab == 'pedigree' %}
+<div class="card mb-md">
+  <div class="flex-between mb-sm" style="flex-wrap:wrap;gap:10px">
+    <div>
+      <h2 class="mb-0">Pedigree Tree Explorer</h2>
+      <small class="muted">Click any ancestor or offspring card to re-root the 4-generation tree across herds.</small>
+    </div>
+    {% if animals or other_herd_animals %}
+    <form method="get" action="/herds" class="row" style="gap:6px;align-items:center">
+      <input type="hidden" name="herd_id" value="{{ selected_herd.id }}">
+      <input type="hidden" name="tab" value="pedigree">
+      <label style="margin:0;font-size:12px;display:inline-flex;align-items:center;gap:6px">
+        <span class="muted">Focus animal:</span>
+        <select name="focus_animal" onchange="this.form.submit()">
+          {% if animals %}
+          <optgroup label="{{ selected_herd.name }}">
+            {% for a in animals %}
+            <option value="{{ a.id }}"{% if focused_animal and a.id == focused_animal.id %} selected{% endif %}>{{ a.name }}{% if a.sex_role %} ({{ a.sex_role }}){% endif %}{% if not a.active %} [Retired]{% endif %}</option>
+            {% endfor %}
+          </optgroup>
+          {% endif %}
+          {% if other_herd_animals %}
+          <optgroup label="Other Herds">
+            {% for a in other_herd_animals %}
+            <option value="{{ a.id }}"{% if focused_animal and a.id == focused_animal.id %} selected{% endif %}>{{ a.name }} · {{ a.herd_name }}{% if not a.active %} [Retired]{% endif %}</option>
+            {% endfor %}
+          </optgroup>
+          {% endif %}
+        </select>
+      </label>
+    </form>
+    {% endif %}
+  </div>
+
+  {% if focused_animal and pedigree_tree %}
+  <div class="row mb-md" style="gap:6px;flex-wrap:wrap;align-items:center">
+    <b style="font-size:16px">{{ focused_animal.name }}</b>
+    {% if focused_animal.sex_role %}<span class="pill gray">{{ focused_animal.sex_role }}</span>{% endif %}
+    {% if focused_animal.animal_purpose_label %}<span class="pill amber">{{ focused_animal.animal_purpose_label }}</span>{% endif %}
+    {% if focused_animal.birth_year %}<span class="pill gray">Born {{ focused_animal.birth_year }}</span>{% endif %}
+    {% if focused_animal.color %}<span class="fleece-pill"><span class="fleece-dot" data-swatch="{{ focused_animal.color_code }}"></span>{{ focused_animal.color }}</span>{% endif %}
+    {% if focused_animal.fiber_grade_label %}<span class="pill blue">{{ focused_animal.fiber_grade_label }}</span>{% endif %}
+    {% if focused_animal.source_batch_id and focused_animal.source_batch_name %}<a href="/batches/{{ focused_animal.source_batch_id }}" class="pill green">From {{ focused_animal.source_batch_name }}</a>{% endif %}
+    {% if not focused_animal.active %}<span class="pill gray">Retired</span>{% endif %}
+  </div>
+
+  {% set col_labels = ['Subject', 'Parents', 'Grandparents', 'Great-Grandparents'] %}
+  <div class="ped-scroll">
+    <div class="ped-grid">
+      {% for gen in pedigree_tree.generations %}
+      {% set gen_idx = loop.index0 %}
+      <div class="ped-col">
+        <div class="ped-col-head">{{ col_labels[gen_idx] if gen_idx < col_labels|length else ('Gen ' ~ gen_idx) }}</div>
+        <div class="ped-col-nodes">
+          {% for node in gen %}
+          {% set role_cls = 'is-subject' if gen_idx == 0 else ('is-dam' if node.role_label == 'Dam' else ('is-sire' if node.role_label == 'Sire' else '')) %}
+          {% if node.kind == 'known' %}
+          <a href="/herds?herd_id={{ node.herd_id or selected_herd.id }}&amp;tab=pedigree&amp;focus_animal={{ node.id }}"
+             class="ped-node {{ role_cls }}">
+            {% if node.role_label %}<span class="ped-role-tag">{{ node.role_label }}</span>{% endif %}
+            <span class="ped-name">
+              {% if node.color_code %}<span class="fleece-dot" data-swatch="{{ node.color_code }}"></span>{% endif %}
+              <span>{{ node.name }}</span>
+            </span>
+            <span class="ped-meta">
+              {% if node.fiber_grade_label %}<span>{{ node.fiber_grade_label }}</span>{% elif node.animal_purpose_label %}<span>{{ node.animal_purpose_label }}</span>{% endif %}
+              {% if node.birth_year %}<span>{{ node.birth_year }}</span>{% endif %}
+              {% if node.herd_id and node.herd_id != selected_herd.id and node.herd_name %}<span class="pill gray">{{ node.herd_name }}</span>{% endif %}
+              {% if not node.active %}<span>[Ret]</span>{% endif %}
+            </span>
+          </a>
+          {% elif node.kind == 'external' %}
+          <div class="ped-node {{ role_cls }} is-external">
+            {% if node.role_label %}<span class="ped-role-tag">{{ node.role_label }}</span>{% endif %}
+            <span class="ped-name">{{ node.name }}</span>
+            <span class="ped-meta"><span class="pill gray">Off-farm</span></span>
+          </div>
+          {% else %}
+          <div class="ped-node {{ role_cls }} is-empty">
+            {% if node.role_label %}<span class="ped-role-tag">{{ node.role_label }}</span>{% endif %}
+            <span class="ped-name">Unknown</span>
+          </div>
+          {% endif %}
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="cards two mt-md">
+    <div>
+      <h3 class="mb-sm">Named Offspring ({{ focused_offspring.named_offspring|length }})</h3>
+      {% if focused_offspring.named_offspring %}
+      <div class="hist-list">
+        {% for off in focused_offspring.named_offspring %}
+        <div class="insight-nudge-row">
+          <div>
+            <a href="/herds?herd_id={{ off.herd_id or selected_herd.id }}&amp;tab=pedigree&amp;focus_animal={{ off.id }}"><b>{{ off.name }}</b></a>
+            {% if off.herd_id and off.herd_id != selected_herd.id and off.herd_name %}<span class="pill gray">{{ off.herd_name }}</span>{% endif %}
+            <br>
+            <small class="muted">
+              As {{ off.role }}{% if off.other_parent_name %} · with {{ off.other_parent_name }}{% endif %}{% if off.birth_year %} · Born {{ off.birth_year }}{% endif %}
+            </small>
+          </div>
+          <div class="row" style="gap:4px;flex-wrap:wrap">
+            {% if off.animal_purpose_label %}<span class="pill amber">{{ off.animal_purpose_label }}</span>{% endif %}
+            {% if off.fiber_grade_label %}<span class="pill blue">{{ off.fiber_grade_label }}</span>{% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="empty">No named offspring linked to {{ focused_animal.name }} yet.</div>
+      {% endif %}
+    </div>
+
+    <div>
+      <h3 class="mb-sm">Litters / Grow-Out Batches ({{ focused_offspring.batches|length }})</h3>
+      {% if focused_offspring.batches %}
+      <div class="hist-list">
+        {% for bt in focused_offspring.batches %}
+        <div class="insight-nudge-row">
+          <div>
+            <a href="/batches/{{ bt.id }}"><b>{{ bt.name }}</b></a>
+            <span class="pill gray">{{ bt.role }}</span>
+            {% if bt.historic_incomplete %}<span class="pill amber">Partial</span>{% endif %}
+            <br>
+            <small class="muted">
+              {% if bt.start_date %}{{ bt.start_date }} · {% endif %}
+              {{ bt.surviving_quantity }}/{{ bt.initial_quantity }} hd
+              {% if bt.survival_pct is not none %} ({{ '%.0f'|format(bt.survival_pct) }}%){% endif %}
+              {% if bt.actual_avg_yield_per_head %} · {{ '%.1f'|format(bt.actual_avg_yield_per_head) }} lb dressed{% endif %}
+              {% if bt.actual_fcr %} · FCR {{ '%.2f'|format(bt.actual_fcr) }}{% endif %}
+              {% if bt.retained_head %} · {{ bt.retained_head }} retained{% endif %}
+            </small>
+          </div>
+          <a href="/batches/{{ bt.id }}" class="btn sm">Open →</a>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="empty">No litters or grow-out batches linked to {{ focused_animal.name }} yet.</div>
+      {% endif %}
+    </div>
+  </div>
+  {% else %}
+  <div class="empty">
+    Add named animals on the <a href="/herds?herd_id={{ selected_herd.id }}&amp;tab=overview"><b>Overview &amp; Feed</b></a> tab, or promote kept animals from a litter batch, to explore pedigrees and lineage here.
+  </div>
+  {% endif %}
+</div>
+
+<div class="card mb-md">
+  <h2 class="mb-0">Breeding Pair &amp; Inbreeding Check</h2>
+  <p class="sub mb-md">Check shared ancestors within 5 generations and flag fiber compatibility before pairing.</p>
+  <form method="get" action="/herds" class="fgrid mb-md">
+    <input type="hidden" name="herd_id" value="{{ selected_herd.id }}">
+    <input type="hidden" name="tab" value="pedigree">
+    {% if focused_animal %}<input type="hidden" name="focus_animal" value="{{ focused_animal.id }}">{% endif %}
+    <label>Candidate Dam
+      <select name="pair_dam">
+        <option value="">— Select Dam —</option>
+        {% for opt in all_dam_options %}
+        <option value="{{ opt.id }}"{% if pair_dam_id == opt.id %} selected{% endif %}>{{ opt.name }}{% if opt.sex_role %} ({{ opt.sex_role }}){% endif %}{% if opt.herd_id != selected_herd.id and opt.herd_name %} · {{ opt.herd_name }}{% endif %}{% if not opt.active %} [Ret]{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Candidate Sire
+      <select name="pair_sire">
+        <option value="">— Select Sire —</option>
+        {% for opt in all_sire_options %}
+        <option value="{{ opt.id }}"{% if pair_sire_id == opt.id %} selected{% endif %}>{{ opt.name }}{% if opt.sex_role %} ({{ opt.sex_role }}){% endif %}{% if opt.herd_id != selected_herd.id and opt.herd_name %} · {{ opt.herd_name }}{% endif %}{% if not opt.active %} [Ret]{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="row full" style="justify-content:flex-end">
+      <button type="submit" class="btn sm primary">Check Pairing</button>
+    </div>
+  </form>
+
+  {% if pairing_check %}
+    {% if not pairing_check.valid %}
+    <div class="notice err mb-sm">{{ pairing_check.error }}</div>
+    {% elif pairing_check.risk == 'high' %}
+    <div class="notice err mb-sm">
+      <b>High inbreeding risk — {{ pairing_check.relationship }}</b> (estimated COI <b>{{ '%.2f'|format(pairing_check.coi_pct) }}%</b>).
+      {% if pairing_check.common_ancestors %}
+      <ul class="mt-sm mb-0" style="padding-left:18px">
+        {% for ca in pairing_check.common_ancestors %}
+        <li><b>{{ ca.name }}</b> (+{{ '%.2f'|format(ca.contribution_pct) }}% COI) — Dam path: {{ ca.dam_path_names|join(' → ') }} | Sire path: {{ ca.sire_path_names|join(' → ') }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% elif pairing_check.risk == 'moderate' %}
+    <div class="notice warn mb-sm">
+      <b>Moderate relationship — {{ pairing_check.relationship }}</b> (estimated COI <b>{{ '%.2f'|format(pairing_check.coi_pct) }}%</b>).
+      {% if pairing_check.common_ancestors %}
+      <ul class="mt-sm mb-0" style="padding-left:18px">
+        {% for ca in pairing_check.common_ancestors %}
+        <li><b>{{ ca.name }}</b> (+{{ '%.2f'|format(ca.contribution_pct) }}% COI) — Dam path: {{ ca.dam_path_names|join(' → ') }} | Sire path: {{ ca.sire_path_names|join(' → ') }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </div>
+    {% else %}
+    <div class="notice mb-sm">
+      <b>Unrelated within 5 generations (0% COI)</b> — no shared ancestors found between {{ pairing_check.dam_name }} and {{ pairing_check.sire_name }}.
+    </div>
+    {% endif %}
+
+    {% if pairing_check.fiber_notes %}
+    <div style="background:var(--surface-soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px">
+      <b style="font-size:13px">Fiber &amp; Color Notes</b>
+      <ul class="mt-sm mb-0" style="padding-left:18px;font-size:13px">
+        {% for fn in pairing_check.fiber_notes %}
+        <li>{{ fn }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  {% else %}
+  <small class="muted">Select a candidate Dam and Sire above to run a common-ancestor and inbreeding check.</small>
+  {% endif %}
+</div>
+
+{% set scorecard_rows = herd_bloodlines if herd_bloodlines else genetics_report.bloodlines %}
+{% set showing_all_herds = (not herd_bloodlines) and genetics_report.bloodlines %}
+{% set ns = namespace(show_fiber=is_fiber_herd) %}
+{% for r in scorecard_rows %}
+  {% if r.own_avg_clip_lbs is not none or r.own_grade_label or r.offspring_avg_clip_lbs is not none or r.offspring_grades_summary %}
+    {% set ns.show_fiber = true %}
+  {% endif %}
+{% endfor %}
+<div class="card">
+  <h2 class="mb-0">Bloodline &amp; Trait Genetics Scorecard</h2>
+  <p class="sub mb-md">Optional decision tool — compares fiber clip weight/grade, dressed weight, survival %, and feed conversion across bloodlines.{% if showing_all_herds %} Showing bloodlines from all herds because {{ selected_herd.name }} has no scored records yet.{% endif %}</p>
+
+  {% if scorecard_rows %}
+  <div class="resp-table">
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Animal</th>
+            <th class="num">Litters</th>
+            <th class="num">Retained</th>
+            <th class="num">Survival %</th>
+            <th class="num">Avg Dressed lb</th>
+            <th class="num">Avg FCR</th>
+            <th class="num">Revenue</th>
+            {% if ns.show_fiber %}
+            <th>Own Fleece / Grade</th>
+            <th class="num">Offspring Avg Clip</th>
+            <th class="num">vs. Parent</th>
+            <th>Offspring Grades</th>
+            {% endif %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in scorecard_rows %}
+          <tr>
+            <td>
+              <a href="/herds?herd_id={{ r.herd_id or selected_herd.id }}&amp;tab=pedigree&amp;focus_animal={{ r.animal_id }}"><b>{{ r.name }}</b></a>
+              {% if r.color_code %}<span class="fleece-dot" data-swatch="{{ r.color_code }}"></span>{% endif %}
+              {% if r.role_label %}<br><small class="muted">{{ r.role_label }}{% if showing_all_herds and r.herd_name %} · {{ r.herd_name }}{% endif %}</small>{% elif showing_all_herds and r.herd_name %}<br><small class="muted">{{ r.herd_name }}</small>{% endif %}
+            </td>
+            <td class="num">{{ r.litters_count }}</td>
+            <td class="num">{{ r.retained_offspring_count }}</td>
+            <td class="num">{% if r.survival_pct is not none %}{{ '%.1f'|format(r.survival_pct) }}%{% else %}—{% endif %}</td>
+            <td class="num">{% if r.avg_dressed_lbs is not none %}{{ '%.1f'|format(r.avg_dressed_lbs) }} lb{% else %}—{% endif %}</td>
+            <td class="num">{% if r.avg_fcr is not none %}{{ '%.2f'|format(r.avg_fcr) }}{% else %}—{% endif %}</td>
+            <td class="num">{{ r.revenue_total|money }}</td>
+            {% if ns.show_fiber %}
+            <td>
+              {% if r.own_avg_clip_lbs is not none %}{{ '%.2f'|format(r.own_avg_clip_lbs) }} lb{% else %}—{% endif %}
+              {% if r.own_grade_label %}<br><span class="pill blue">{{ r.own_grade_label }}</span>{% endif %}
+            </td>
+            <td class="num">{% if r.offspring_avg_clip_lbs is not none %}{{ '%.2f'|format(r.offspring_avg_clip_lbs) }} lb{% else %}—{% endif %}</td>
+            <td class="num">
+              {% if r.clip_delta_vs_parent is not none %}
+              <span class="{{ 'text-green' if r.clip_delta_vs_parent >= 0 else 'text-red' }}">{{ '%+.2f'|format(r.clip_delta_vs_parent) }} lb</span>
+              {% else %}—{% endif %}
+            </td>
+            <td>{% if r.offspring_grades_summary %}<small>{{ r.offspring_grades_summary }}</small>{% else %}—{% endif %}</td>
+            {% endif %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="resp-cards">
+    {% for r in scorecard_rows %}
+    <div class="m-card">
+      <div class="m-card-head">
+        <div>
+          <a href="/herds?herd_id={{ r.herd_id or selected_herd.id }}&amp;tab=pedigree&amp;focus_animal={{ r.animal_id }}"><b>{{ r.name }}</b></a>
+          {% if r.role_label %}<small class="muted" style="display:block">{{ r.role_label }}{% if showing_all_herds and r.herd_name %} · {{ r.herd_name }}{% endif %}</small>{% endif %}
+        </div>
+        {% if r.own_grade_label %}<span class="pill blue">{{ r.own_grade_label }}</span>{% endif %}
+      </div>
+      <div class="m-card-grid">
+        <div class="m-card-kv"><small>Litters / Retained</small><b>{{ r.litters_count }} / {{ r.retained_offspring_count }}</b></div>
+        <div class="m-card-kv"><small>Survival %</small><b>{% if r.survival_pct is not none %}{{ '%.1f'|format(r.survival_pct) }}%{% else %}—{% endif %}</b></div>
+        <div class="m-card-kv"><small>Avg Dressed</small><b>{% if r.avg_dressed_lbs is not none %}{{ '%.1f'|format(r.avg_dressed_lbs) }} lb{% else %}—{% endif %}</b></div>
+        <div class="m-card-kv"><small>Avg FCR</small><b>{% if r.avg_fcr is not none %}{{ '%.2f'|format(r.avg_fcr) }}{% else %}—{% endif %}</b></div>
+        <div class="m-card-kv"><small>Revenue</small><b>{{ r.revenue_total|money }}</b></div>
+        {% if ns.show_fiber %}
+        <div class="m-card-kv"><small>Own Avg Clip</small><b>{% if r.own_avg_clip_lbs is not none %}{{ '%.2f'|format(r.own_avg_clip_lbs) }} lb{% else %}—{% endif %}</b></div>
+        <div class="m-card-kv"><small>Offspring Clip</small><b>{% if r.offspring_avg_clip_lbs is not none %}{{ '%.2f'|format(r.offspring_avg_clip_lbs) }} lb{% else %}—{% endif %}</b></div>
+        <div class="m-card-kv"><small>vs. Parent</small><b>{% if r.clip_delta_vs_parent is not none %}{{ '%+.2f'|format(r.clip_delta_vs_parent) }} lb{% else %}—{% endif %}</b></div>
+        {% endif %}
+      </div>
+      {% if ns.show_fiber and r.offspring_grades_summary %}
+      <small class="muted">Offspring grades: {{ r.offspring_grades_summary }}</small>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">No bloodline stats yet. Link litters to parents, assign Dam/Sire on named animals, or log individual shearings to populate this scorecard.</div>
+  {% endif %}
+
+  {% if herd_pairings %}
+  <div class="ped-scorecard-sub">
+    <h3 class="mb-sm">Dam × Sire Crosses ({{ herd_pairings|length }})</h3>
+    <div class="resp-table">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Dam × Sire</th>
+              <th class="num">Litters</th>
+              <th class="num">Named Offspring</th>
+              <th class="num">Survival %</th>
+              <th class="num">Avg Dressed lb</th>
+              <th class="num">Avg FCR</th>
+              {% if ns.show_fiber %}<th class="num">Offspring Avg Clip</th>{% endif %}
+              <th class="num">Revenue</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in herd_pairings %}
+            <tr>
+              <td>
+                <a href="/herds?herd_id={{ p.dam_herd_id or selected_herd.id }}&amp;tab=pedigree&amp;focus_animal={{ p.dam_id }}"><b>{{ p.dam_name }}</b></a>
+                ×
+                <a href="/herds?herd_id={{ p.sire_herd_id or selected_herd.id }}&amp;tab=pedigree&amp;focus_animal={{ p.sire_id }}"><b>{{ p.sire_name }}</b></a>
+              </td>
+              <td class="num">{{ p.litters_count }}</td>
+              <td class="num">{{ p.named_offspring_count }}</td>
+              <td class="num">{% if p.survival_pct is not none %}{{ '%.1f'|format(p.survival_pct) }}%{% else %}—{% endif %}</td>
+              <td class="num">{% if p.avg_dressed_lbs is not none %}{{ '%.1f'|format(p.avg_dressed_lbs) }} lb{% else %}—{% endif %}</td>
+              <td class="num">{% if p.avg_fcr is not none %}{{ '%.2f'|format(p.avg_fcr) }}{% else %}—{% endif %}</td>
+              {% if ns.show_fiber %}<td class="num">{% if p.offspring_avg_clip_lbs is not none %}{{ '%.2f'|format(p.offspring_avg_clip_lbs) }} lb{% else %}—{% endif %}</td>{% endif %}
+              <td class="num">{{ p.revenue_total|money }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="resp-cards">
+      {% for p in herd_pairings %}
+      <div class="m-card">
+        <div class="m-card-head">
+          <div><b>{{ p.dam_name }} × {{ p.sire_name }}</b></div>
+          <span class="pill gray">{{ p.litters_count }} litter{{ '' if p.litters_count == 1 else 's' }}</span>
+        </div>
+        <div class="m-card-grid">
+          <div class="m-card-kv"><small>Named Offspring</small><b>{{ p.named_offspring_count }}</b></div>
+          <div class="m-card-kv"><small>Survival %</small><b>{% if p.survival_pct is not none %}{{ '%.1f'|format(p.survival_pct) }}%{% else %}—{% endif %}</b></div>
+          <div class="m-card-kv"><small>Avg Dressed</small><b>{% if p.avg_dressed_lbs is not none %}{{ '%.1f'|format(p.avg_dressed_lbs) }} lb{% else %}—{% endif %}</b></div>
+          <div class="m-card-kv"><small>Avg FCR</small><b>{% if p.avg_fcr is not none %}{{ '%.2f'|format(p.avg_fcr) }}{% else %}—{% endif %}</b></div>
+          {% if ns.show_fiber %}<div class="m-card-kv"><small>Offspring Clip</small><b>{% if p.offspring_avg_clip_lbs is not none %}{{ '%.2f'|format(p.offspring_avg_clip_lbs) }} lb{% else %}—{% endif %}</b></div>{% endif %}
+          <div class="m-card-kv"><small>Revenue</small><b>{{ p.revenue_total|money }}</b></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+</div>
+
 {% else %}
 <div class="cards four">
   <div class="card">
@@ -646,9 +1300,17 @@
       <input type="hidden" name="animal_id" id="anm-id">
       <label>Name<input name="name" id="anm-name" placeholder="{% if is_alpaca_herd %}e.g. Luna{% else %}e.g. Penelope (Sow){% endif %}" required></label>
       <label>Role / Sex<input name="sex_role" id="anm-role" placeholder="{% if is_alpaca_herd %}Female / Gelding{% else %}Sow / Boar{% endif %}"></label>
+      <label>Purpose
+        <select name="animal_purpose" id="anm-purpose">
+          <option value="">— Default —</option>
+          {% for pkey in animal_purposes %}
+          <option value="{{ pkey }}">{{ animal_purpose_labels.get(pkey, pkey|title) }}</option>
+          {% endfor %}
+        </select>
+      </label>
       {% if is_alpaca_herd %}
       <label>Birth Year<input type="number" name="birth_year" id="anm-year" min="1990" max="2100" placeholder="2023"></label>
-      <label>Fiber Grade
+      <label class="full">Fiber Grade
         <select name="fiber_grade" id="anm-grade">
           <option value="">— Unspecified —</option>
           {% for gkey, gshort, gfull in alpaca_fiber_grades %}
@@ -663,9 +1325,36 @@
         {{ fleece_factor_chips(alpaca_animal_factors, 'anm-factor-cb', 'Markings & Fleece Factors') }}
       </div>
       {% else %}
-      <label>Color / Markings<input name="color" id="anm-color" placeholder="Black &amp; White…"></label>
       <label>Birth Year<input type="number" name="birth_year" id="anm-year" min="1990" max="2100" placeholder="2023"></label>
+      <label class="full">Color / Markings<input name="color" id="anm-color" placeholder="Black &amp; White…"></label>
       {% endif %}
+      <details class="full" id="anm-lineage-details">
+        <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--green)">Lineage / Parents (optional)</summary>
+        <div class="fgrid mt-sm">
+          <label>Dam (on-farm)
+            <select name="dam_animal_id" id="anm-dam">
+              <option value="">— None —</option>
+              {% for opt in all_dam_options %}
+              <option value="{{ opt.id }}">{{ opt.name }}{% if opt.sex_role %} ({{ opt.sex_role }}){% endif %}{% if opt.herd_id != selected_herd.id and opt.herd_name %} · {{ opt.herd_name }}{% endif %}{% if not opt.active %} [Ret]{% endif %}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Or Off-farm Dam Name
+            <input name="dam_external_name" id="anm-dam-ext" placeholder="e.g. Registry / seller's dam">
+          </label>
+          <label>Sire (on-farm)
+            <select name="sire_animal_id" id="anm-sire">
+              <option value="">— None —</option>
+              {% for opt in all_sire_options %}
+              <option value="{{ opt.id }}">{{ opt.name }}{% if opt.sex_role %} ({{ opt.sex_role }}){% endif %}{% if opt.herd_id != selected_herd.id and opt.herd_name %} · {{ opt.herd_name }}{% endif %}{% if not opt.active %} [Ret]{% endif %}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Or Off-farm Sire Name
+            <input name="sire_external_name" id="anm-sire-ext" placeholder="e.g. Registry / seller's sire">
+          </label>
+        </div>
+      </details>
       <label class="full">Notes<input name="notes" id="anm-notes" placeholder="Registry ID, temperament, fleece micron notes…"></label>
       <div class="row full" style="justify-content:flex-end">
         <button type="button" class="btn sm" id="anm-cancel" hidden onclick="resetAnimalForm()">Cancel edit</button>
@@ -689,6 +1378,7 @@
             </small>
           </div>
           <div class="hist-right">
+            {% if a.animal_purpose %}<span class="pill amber">{{ a.animal_purpose_label }}</span>{% endif %}
             {% if my_litters %}<span class="pill green">{{ my_litters|length }} litter{{ '' if my_litters|length == 1 else 's' }}</span>{% endif %}
             {% if a.color %}<span class="fleece-pill"><span class="fleece-dot" data-swatch="{{ a.color_code }}"></span>{{ a.color }}</span>{% endif %}
             {% if a.fiber_grade_label %}<span class="pill blue">{{ a.fiber_grade_label }}</span>{% endif %}
@@ -702,6 +1392,13 @@
               {% for flbl in a.fleece_factor_labels %}{{ trait_pill(flbl, alpaca_factor_hints) }}{% endfor %}
             </div>
             {% endif %}
+            {% if a.dam_name or a.sire_name or a.source_batch_id %}
+            <div class="row mb-sm" style="gap:6px;flex-wrap:wrap;align-items:center">
+              {% if a.dam_name %}<span class="pill green">Dam: {{ a.dam_name }}</span>{% endif %}
+              {% if a.sire_name %}<span class="pill blue">Sire: {{ a.sire_name }}</span>{% endif %}
+              {% if a.source_batch_id and a.source_batch_name %}<a href="/batches/{{ a.source_batch_id }}" class="pill gray">From {{ a.source_batch_name }}</a>{% endif %}
+            </div>
+            {% endif %}
             {% if a.notes %}{{ a.notes }}{% else %}<small class="muted">No notes yet.</small>{% endif %}
             {% if my_litters %}
             <div class="row mt-sm">
@@ -712,8 +1409,9 @@
             </div>
             {% endif %}
           </div>
-          {% if can_manage %}
           <div class="row">
+            <a href="/herds?herd_id={{ selected_herd.id }}&amp;tab=pedigree&amp;focus_animal={{ a.id }}" class="btn sm">Pedigree Tree →</a>
+            {% if can_manage %}
             <button type="button" class="btn sm" onclick='editAnimal({{ a|tojson }})'>Edit</button>
             <form method="post" action="/herds/{{ selected_herd.id }}/animals/{{ a.id }}/toggle" class="inline-form">
               <input type="hidden" name="active" value="{{ 0 if a.active else 1 }}">
@@ -723,8 +1421,8 @@
                   onsubmit="return confirm('Remove this animal from the roster?')">
               <button class="btn sm danger">Remove</button>
             </form>
+            {% endif %}
           </div>
-          {% endif %}
         </div>
       </details>
       {% endfor %}
@@ -1003,6 +1701,7 @@
       <select name="herd_type" id="hm-type">
         <option value="breeding">Breeding Stock (Pigs, Goats, etc.)</option>
         <option value="fiber">Fiber / Shearing (Alpacas, Sheep)</option>
+        <option value="companion">Companion / Barn Pets &amp; Guardians</option>
         <option value="other">Other Perennial Herd</option>
       </select>
     </label>
@@ -1098,6 +1797,8 @@ function editAnimal(a) {
   document.getElementById('anm-id').value = a.id;
   document.getElementById('anm-name').value = a.name || '';
   document.getElementById('anm-role').value = a.sex_role || '';
+  const purp = document.getElementById('anm-purpose');
+  if (purp) purp.value = a.animal_purpose || '';
   if (document.getElementById('anm-palette')) {
     setFleeceColor('anm', a.color || '');
   } else {
@@ -1108,6 +1809,18 @@ function editAnimal(a) {
   if (grd) grd.value = a.fiber_grade || '';
   setFactorCheckboxes('.anm-factor-cb', a.fleece_factors || '');
   document.getElementById('anm-year').value = a.birth_year || '';
+  const damEl = document.getElementById('anm-dam');
+  if (damEl) damEl.value = a.dam_animal_id ? String(a.dam_animal_id) : '';
+  const sireEl = document.getElementById('anm-sire');
+  if (sireEl) sireEl.value = a.sire_animal_id ? String(a.sire_animal_id) : '';
+  const damExt = document.getElementById('anm-dam-ext');
+  if (damExt) damExt.value = a.dam_external_name || '';
+  const sireExt = document.getElementById('anm-sire-ext');
+  if (sireExt) sireExt.value = a.sire_external_name || '';
+  const linDet = document.getElementById('anm-lineage-details');
+  if (linDet) {
+    linDet.open = Boolean(a.dam_animal_id || a.sire_animal_id || a.dam_external_name || a.sire_external_name);
+  }
   document.getElementById('anm-notes').value = a.notes || '';
   document.getElementById('anm-submit').textContent = 'Save changes';
   document.getElementById('anm-cancel').hidden = false;
@@ -1117,6 +1830,8 @@ function resetAnimalForm() {
   document.getElementById('anm-id').value = '';
   document.getElementById('anm-name').value = '';
   document.getElementById('anm-role').value = '';
+  const purp = document.getElementById('anm-purpose');
+  if (purp) purp.value = '';
   if (document.getElementById('anm-palette')) {
     setFleeceColor('anm', '');
   } else {
@@ -1127,6 +1842,16 @@ function resetAnimalForm() {
   if (grd) grd.value = '';
   setFactorCheckboxes('.anm-factor-cb', '');
   document.getElementById('anm-year').value = '';
+  const damEl = document.getElementById('anm-dam');
+  if (damEl) damEl.value = '';
+  const sireEl = document.getElementById('anm-sire');
+  if (sireEl) sireEl.value = '';
+  const damExt = document.getElementById('anm-dam-ext');
+  if (damExt) damExt.value = '';
+  const sireExt = document.getElementById('anm-sire-ext');
+  if (sireExt) sireExt.value = '';
+  const linDet = document.getElementById('anm-lineage-details');
+  if (linDet) linDet.open = false;
   document.getElementById('anm-notes').value = '';
   document.getElementById('anm-submit').textContent = '+ Add animal';
   document.getElementById('anm-cancel').hidden = true;
@@ -1184,5 +1909,77 @@ document.querySelectorAll('.trait-chip-wrap').forEach(wrap => {
   wrap.addEventListener('mouseenter', alignTip);
   wrap.addEventListener('focusin', alignTip);
 });
+function computeHealthDueDate(force) {
+  const typeEl = document.getElementById('he-type');
+  const dateEl = document.getElementById('he-date');
+  const gestEl = document.getElementById('he-gestation');
+  const dueEl = document.getElementById('he-due-date');
+  if (!typeEl || !dateEl || !gestEl || !dueEl) return;
+  if (typeEl.value !== 'breeding') return;
+  if (!force && dueEl.dataset.manual === '1') return;
+  const rawDate = (dateEl.value || '').trim();
+  const days = parseInt(gestEl.value || '0', 10);
+  if (!rawDate || !Number.isFinite(days) || days <= 0) return;
+  const parts = rawDate.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  dueEl.value = dt.toISOString().slice(0, 10);
+  dueEl.dataset.manual = '';
+}
+function syncHealthEventForm() {
+  const form = document.getElementById('he-form');
+  const typeEl = document.getElementById('he-type');
+  const animalEl = document.getElementById('he-animal');
+  const scopeEl = document.getElementById('he-target-scope');
+  const breedWrap = document.getElementById('he-breeding-wrap');
+  const sireEl = document.getElementById('he-sire');
+  const gestEl = document.getElementById('he-gestation');
+  const wdWrap = document.getElementById('he-withdrawal-wrap');
+  const dueLabel = document.getElementById('he-due-label');
+  const dueEl = document.getElementById('he-due-date');
+  const titleEl = document.getElementById('he-title');
+  if (!typeEl) return;
+  if (scopeEl && animalEl) {
+    scopeEl.value = animalEl.value ? 'animal' : 'herd';
+  }
+  const isBreeding = typeEl.value === 'breeding';
+  if (breedWrap) breedWrap.hidden = !isBreeding;
+  if (sireEl) sireEl.disabled = !isBreeding;
+  if (gestEl) {
+    gestEl.disabled = !isBreeding;
+    if (isBreeding && !gestEl.value && form && form.dataset.defaultGestation && Number(form.dataset.defaultGestation) > 0) {
+      gestEl.value = form.dataset.defaultGestation;
+    }
+  }
+  if (wdWrap) {
+    wdWrap.hidden = isBreeding;
+    wdWrap.querySelectorAll('input').forEach(inp => { inp.disabled = isBreeding; });
+  }
+  if (dueLabel) {
+    dueLabel.textContent = isBreeding
+      ? 'Expected Due Date (auto-calculated from gestation)'
+      : 'Follow-up / Booster Due Date (optional)';
+  }
+  if (titleEl) {
+    titleEl.placeholder = isBreeding
+      ? 'e.g. Live cover breeding, AI service'
+      : 'e.g. Ivermectin, CD&T vaccine, Penicillin';
+  }
+  if (isBreeding) {
+    computeHealthDueDate(false);
+  } else if (dueEl && dueEl.dataset.manual !== '1') {
+    dueEl.value = '';
+  }
+}
+const heDueEl = document.getElementById('he-due-date');
+if (heDueEl) {
+  heDueEl.addEventListener('input', () => {
+    heDueEl.dataset.manual = heDueEl.value ? '1' : '';
+  });
+}
+if (document.getElementById('he-type')) {
+  syncHealthEventForm();
+}
 </script>
 {% endblock %}

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from homestead.db.core import get_db_connection
 from homestead.db.fiber import (
@@ -17,10 +17,32 @@ from homestead.db.fiber import (
 from shared.bridge import delete_ledger_entry
 from shared.tz import local_today, local_today_iso
 
-HERD_TYPES = ("breeding", "fiber", "other")
+HERD_TYPES = ("breeding", "fiber", "companion", "other")
 HERD_SPECIES = ("pig", "alpaca", "goat", "sheep", "cattle", "other")
 HERD_FEED_CATEGORIES = ("grain", "hay", "supplement")
 HERD_FEED_UNITS = ("bags", "bales", "lbs")
+ANIMAL_PURPOSES = ("breeding", "fiber", "pet", "guardian", "other")
+ANIMAL_PURPOSE_LABELS = {
+    "breeding": "Breeding",
+    "fiber": "Fiber",
+    "pet": "Pet / Companion",
+    "guardian": "Guardian",
+    "other": "Other",
+}
+_UNSET = object()
+
+
+def normalize_animal_purpose(raw: str | None) -> str:
+    clean = str(raw or "").strip().lower()
+    if clean == "companion":
+        return "pet"
+    if clean in ANIMAL_PURPOSES:
+        return clean
+    return ""
+
+
+def animal_purpose_label(raw: str | None) -> str:
+    return ANIMAL_PURPOSE_LABELS.get(normalize_animal_purpose(raw), "")
 
 
 def normalize_herd_species(raw: str | None) -> str:
@@ -287,8 +309,47 @@ def delete_herd(user_id: int, herd_id: int) -> bool:
         for o in outs:
             delete_ledger_entry(int(o["ledger_entry_id"]), conn=conn)
         conn.execute(
-            "UPDATE batches SET source_herd_id = NULL, dam_animal_id = NULL, sire_animal_id = NULL"
-            " WHERE user_id = ? AND source_herd_id = ?",
+            """
+            UPDATE batches SET dam_animal_id = NULL
+            WHERE user_id = ? AND dam_animal_id IN (
+                SELECT id FROM herd_animals WHERE user_id = ? AND herd_id = ?
+            )
+            """,
+            (uid, uid, hid),
+        )
+        conn.execute(
+            """
+            UPDATE batches SET sire_animal_id = NULL
+            WHERE user_id = ? AND sire_animal_id IN (
+                SELECT id FROM herd_animals WHERE user_id = ? AND herd_id = ?
+            )
+            """,
+            (uid, uid, hid),
+        )
+        conn.execute(
+            """
+            UPDATE herd_animals SET dam_animal_id = NULL
+            WHERE user_id = ? AND dam_animal_id IN (
+                SELECT id FROM herd_animals WHERE user_id = ? AND herd_id = ?
+            )
+            """,
+            (uid, uid, hid),
+        )
+        conn.execute(
+            """
+            UPDATE herd_animals SET sire_animal_id = NULL
+            WHERE user_id = ? AND sire_animal_id IN (
+                SELECT id FROM herd_animals WHERE user_id = ? AND herd_id = ?
+            )
+            """,
+            (uid, uid, hid),
+        )
+        conn.execute(
+            "DELETE FROM animal_health_events WHERE user_id = ? AND herd_id = ?",
+            (uid, hid),
+        )
+        conn.execute(
+            "UPDATE batches SET source_herd_id = NULL WHERE user_id = ? AND source_herd_id = ?",
             (uid, hid),
         )
         cur = conn.execute(
@@ -299,10 +360,70 @@ def delete_herd(user_id: int, herd_id: int) -> bool:
         return cur.rowcount > 0
 
 
+def _validate_animal_parents(
+    conn,
+    user_id: int,
+    animal_id: int | None,
+    dam_animal_id: int | None,
+    sire_animal_id: int | None,
+) -> tuple[int | None, int | None]:
+    """Validate cross-herd parent ownership and reject self/circular ancestry."""
+    uid = int(user_id)
+    aid = int(animal_id) if animal_id else None
+    dam = int(dam_animal_id) if dam_animal_id else None
+    sire = int(sire_animal_id) if sire_animal_id else None
+
+    if dam is not None and sire is not None and dam == sire:
+        raise ValueError("Dam and Sire cannot be the same animal.")
+    if aid is not None and (dam == aid or sire == aid):
+        raise ValueError("An animal cannot be its own parent.")
+
+    for label, pid in (("Dam", dam), ("Sire", sire)):
+        if pid is None:
+            continue
+        row = conn.execute(
+            "SELECT id FROM herd_animals WHERE id = ? AND user_id = ?",
+            (pid, uid),
+        ).fetchone()
+        if not row:
+            raise ValueError(f"{label} animal not found.")
+
+    if aid is not None and (dam is not None or sire is not None):
+        rows = conn.execute(
+            "SELECT id, dam_animal_id, sire_animal_id FROM herd_animals WHERE user_id = ?",
+            (uid,),
+        ).fetchall()
+        parents: dict[int, tuple[int | None, int | None]] = {
+            int(r["id"]): (
+                int(r["dam_animal_id"]) if r["dam_animal_id"] else None,
+                int(r["sire_animal_id"]) if r["sire_animal_id"] else None,
+            )
+            for r in rows
+        }
+        parents[aid] = (dam, sire)
+        stack: list[int] = [p for p in (dam, sire) if p is not None]
+        visited: set[int] = set()
+        while stack:
+            cur_id = stack.pop()
+            if cur_id == aid:
+                raise ValueError("Circular lineage: an animal cannot be its own ancestor.")
+            if cur_id in visited:
+                continue
+            visited.add(cur_id)
+            p_dam, p_sire = parents.get(cur_id, (None, None))
+            if p_dam is not None:
+                stack.append(p_dam)
+            if p_sire is not None:
+                stack.append(p_sire)
+
+    return dam, sire
+
+
 def list_herd_animals(
     user_id: int, herd_id: int | None = None, include_inactive: bool = False
 ) -> list[dict]:
-    params: list = [int(user_id)]
+    uid = int(user_id)
+    params: list = [uid]
     clauses = ["user_id = ?"]
     if herd_id is not None:
         clauses.append("herd_id = ?")
@@ -319,22 +440,59 @@ def list_herd_animals(
             """,
             tuple(params),
         ).fetchall()
-        out: list[dict] = []
-        for r in rows:
-            d = dict(r)
-            clr = str(d.get("color") or "").strip()
-            fgrade = normalize_fiber_grade(d.get("fiber_grade"))
-            ffactors = normalize_fleece_factors(d.get("fleece_factors"))
-            d["color"] = clr
-            d["color_code"] = get_alpaca_color_code(clr)
-            d["color_hex"] = get_alpaca_color_hex(clr)
-            d["fiber_grade"] = fgrade
-            d["fiber_grade_label"] = fiber_grade_label(fgrade)
-            d["fleece_factors"] = ffactors
-            d["fleece_factor_list"] = parse_fleece_factors(ffactors)
-            d["fleece_factor_labels"] = fleece_factor_labels(ffactors)
-            out.append(d)
-        return out
+        all_animal_rows = conn.execute(
+            "SELECT id, name, herd_id FROM herd_animals WHERE user_id = ?",
+            (uid,),
+        ).fetchall()
+        batch_rows = conn.execute(
+            "SELECT id, name FROM batches WHERE user_id = ?",
+            (uid,),
+        ).fetchall()
+    animal_lookup: dict[int, tuple[str, int]] = {
+        int(ar["id"]): (str(ar["name"] or ""), int(ar["herd_id"]))
+        for ar in all_animal_rows
+    }
+    batch_lookup: dict[int, str] = {
+        int(br["id"]): str(br["name"] or "")
+        for br in batch_rows
+    }
+    out: list[dict] = []
+    for r in rows:
+        d = dict(r)
+        clr = str(d.get("color") or "").strip()
+        fgrade = normalize_fiber_grade(d.get("fiber_grade"))
+        ffactors = normalize_fleece_factors(d.get("fleece_factors"))
+        dam_id = int(d["dam_animal_id"]) if d.get("dam_animal_id") else None
+        sire_id = int(d["sire_animal_id"]) if d.get("sire_animal_id") else None
+        dam_ext = str(d.get("dam_external_name") or "").strip()
+        sire_ext = str(d.get("sire_external_name") or "").strip()
+        dam_info = animal_lookup.get(dam_id) if dam_id is not None else None
+        sire_info = animal_lookup.get(sire_id) if sire_id is not None else None
+        src_bid = int(d["source_batch_id"]) if d.get("source_batch_id") else None
+        purpose = normalize_animal_purpose(d.get("animal_purpose"))
+        d["color"] = clr
+        d["color_code"] = get_alpaca_color_code(clr)
+        d["color_hex"] = get_alpaca_color_hex(clr)
+        d["fiber_grade"] = fgrade
+        d["fiber_grade_label"] = fiber_grade_label(fgrade)
+        d["fleece_factors"] = ffactors
+        d["fleece_factor_list"] = parse_fleece_factors(ffactors)
+        d["fleece_factor_labels"] = fleece_factor_labels(ffactors)
+        d["dam_animal_id"] = dam_id
+        d["sire_animal_id"] = sire_id
+        d["dam_external_name"] = dam_ext
+        d["sire_external_name"] = sire_ext
+        d["dam_name"] = dam_info[0] if dam_info else dam_ext
+        d["sire_name"] = sire_info[0] if sire_info else sire_ext
+        d["dam_herd_id"] = dam_info[1] if dam_info else None
+        d["sire_herd_id"] = sire_info[1] if sire_info else None
+        d["source_batch_id"] = src_bid
+        d["source_batch_name"] = batch_lookup.get(src_bid, "") if src_bid else ""
+        d["animal_purpose"] = purpose
+        d["animal_purpose_label"] = animal_purpose_label(purpose)
+        d["retained_date"] = str(d.get("retained_date") or "").strip()
+        out.append(d)
+    return out
 
 
 def save_herd_animal(
@@ -349,6 +507,13 @@ def save_herd_animal(
     notes: str = "",
     active: bool = True,
     animal_id: int | None = None,
+    animal_purpose: str = "",
+    dam_animal_id: int | None = None,
+    sire_animal_id: int | None = None,
+    dam_external_name: str = "",
+    sire_external_name: str = "",
+    source_batch_id: int | None | object = _UNSET,
+    retained_date: str | object = _UNSET,
 ) -> int:
     clean_name = str(name or "").strip()
     if not clean_name:
@@ -356,6 +521,9 @@ def save_herd_animal(
     yr_val = int(birth_year) if birth_year and 1900 <= int(birth_year) <= 2200 else None
     clean_grade = normalize_fiber_grade(fiber_grade)
     clean_factors = normalize_fleece_factors(fleece_factors)
+    clean_purpose = normalize_animal_purpose(animal_purpose)
+    clean_dam_ext = str(dam_external_name or "").strip()[:80]
+    clean_sire_ext = str(sire_external_name or "").strip()[:80]
     now_iso = datetime.utcnow().isoformat(timespec="seconds")
 
     with get_db_connection() as conn:
@@ -365,12 +533,39 @@ def save_herd_animal(
         ).fetchone()
         if not owned:
             raise ValueError("Herd not found.")
+        val_dam, val_sire = _validate_animal_parents(
+            conn, user_id, animal_id, dam_animal_id, sire_animal_id
+        )
         if animal_id:
+            existing = conn.execute(
+                """
+                SELECT source_batch_id, retained_date FROM herd_animals
+                WHERE id = ? AND herd_id = ? AND user_id = ?
+                """,
+                (int(animal_id), int(herd_id), int(user_id)),
+            ).fetchone()
+            if not existing:
+                raise ValueError("Animal not found.")
+            if source_batch_id is _UNSET:
+                val_source_batch_id = (
+                    int(existing["source_batch_id"])
+                    if existing["source_batch_id"]
+                    else None
+                )
+            else:
+                val_source_batch_id = int(source_batch_id) if source_batch_id else None
+            if retained_date is _UNSET:
+                val_retained_date = str(existing["retained_date"] or "").strip()
+            else:
+                val_retained_date = str(retained_date or "").strip()[:10]
             cur = conn.execute(
                 """
                 UPDATE herd_animals
                 SET name = ?, sex_role = ?, color = ?, fiber_grade = ?,
-                    fleece_factors = ?, birth_year = ?, active = ?, notes = ?
+                    fleece_factors = ?, birth_year = ?, active = ?, notes = ?,
+                    animal_purpose = ?, dam_animal_id = ?, sire_animal_id = ?,
+                    dam_external_name = ?, sire_external_name = ?,
+                    source_batch_id = ?, retained_date = ?
                 WHERE id = ? AND herd_id = ? AND user_id = ?
                 """,
                 (
@@ -382,6 +577,13 @@ def save_herd_animal(
                     yr_val,
                     1 if active else 0,
                     str(notes or "").strip(),
+                    clean_purpose,
+                    val_dam,
+                    val_sire,
+                    clean_dam_ext,
+                    clean_sire_ext,
+                    val_source_batch_id,
+                    val_retained_date,
                     int(animal_id),
                     int(herd_id),
                     int(user_id),
@@ -391,13 +593,24 @@ def save_herd_animal(
             if cur.rowcount == 0:
                 raise ValueError("Animal not found.")
             return int(animal_id)
+        val_source_batch_id = (
+            None
+            if source_batch_id is _UNSET
+            else (int(source_batch_id) if source_batch_id else None)
+        )
+        val_retained_date = (
+            "" if retained_date is _UNSET else str(retained_date or "").strip()[:10]
+        )
         cur = conn.execute(
             """
             INSERT INTO herd_animals (
                 herd_id, user_id, name, sex_role, color, fiber_grade,
-                fleece_factors, birth_year, active, notes, created_at
+                fleece_factors, birth_year, active, notes, created_at,
+                animal_purpose, dam_animal_id, sire_animal_id,
+                dam_external_name, sire_external_name,
+                source_batch_id, retained_date
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(herd_id),
@@ -411,10 +624,254 @@ def save_herd_animal(
                 1 if active else 0,
                 str(notes or "").strip(),
                 now_iso,
+                clean_purpose,
+                val_dam,
+                val_sire,
+                clean_dam_ext,
+                clean_sire_ext,
+                val_source_batch_id,
+                val_retained_date,
             ),
         )
         conn.commit()
         return int(cur.lastrowid)
+
+
+def list_batch_retained_animals(
+    batch_id: int | None = None, user_id: int | None = None
+) -> list[dict]:
+    """List herd animals retained from livestock batches."""
+    clauses = ["ha.source_batch_id IS NOT NULL"]
+    params: list = []
+    if batch_id is not None:
+        clauses.append("ha.source_batch_id = ?")
+        params.append(int(batch_id))
+    if user_id is not None:
+        clauses.append("ha.user_id = ?")
+        params.append(int(user_id))
+    where_sql = " AND ".join(clauses)
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT ha.*, h.name AS herd_name, h.species AS herd_species
+            FROM herd_animals ha
+            JOIN herds h ON h.id = ha.herd_id
+            WHERE {where_sql}
+            ORDER BY ha.retained_date ASC, ha.id ASC
+            """,
+            tuple(params),
+        ).fetchall()
+    out: list[dict] = []
+    for r in rows:
+        d = dict(r)
+        clr = str(d.get("color") or "").strip()
+        fgrade = normalize_fiber_grade(d.get("fiber_grade"))
+        purpose = normalize_animal_purpose(d.get("animal_purpose"))
+        d["herd_name"] = str(d.get("herd_name") or "")
+        d["herd_species"] = normalize_herd_species(d.get("herd_species"))
+        d["animal_purpose"] = purpose
+        d["animal_purpose_label"] = animal_purpose_label(purpose)
+        d["color_code"] = get_alpaca_color_code(clr)
+        d["fiber_grade_label"] = fiber_grade_label(fgrade)
+        d["active"] = bool(d.get("active", 1))
+        out.append(d)
+    return out
+
+
+def promote_batch_animals_to_herd(
+    user_id: int,
+    batch_id: int,
+    target_herd_id: int | None,
+    animals: list[dict],
+    *,
+    retained_date: str = "",
+    new_herd_name: str = "",
+    new_herd_species: str = "",
+    new_herd_type: str = "",
+) -> dict:
+    """Promote one or more on-farm animals from a batch into a perennial herd."""
+    uid = int(user_id)
+    bid = int(batch_id)
+
+    with get_db_connection() as conn:
+        b_row = conn.execute(
+            "SELECT * FROM batches WHERE id = ? AND user_id = ?",
+            (bid, uid),
+        ).fetchone()
+    if not b_row:
+        raise ValueError("Batch not found.")
+    batch = dict(b_row)
+
+    start_dt = date.fromisoformat(str(batch["start_date"]))
+    if start_dt > local_today():
+        raise ValueError("Cannot retain animals from a planned future batch before it starts.")
+
+    cleaned: list[dict] = []
+    for entry in animals or []:
+        if not isinstance(entry, dict):
+            continue
+        ename = str(entry.get("name") or "").strip()
+        if not ename:
+            raise ValueError("Every retained animal must have a name.")
+        cleaned.append(dict(entry, name=ename))
+    if not cleaned:
+        raise ValueError("Enter at least one animal to retain.")
+
+    from homestead.scheduling import compute_batch_schedule
+
+    sched = compute_batch_schedule(batch)
+    if len(cleaned) > int(sched["on_farm_head"]):
+        raise ValueError(
+            f"Only {sched['on_farm_head']} head remaining on farm in {batch['name']}."
+        )
+
+    clean_retained_date = str(retained_date or "").strip()[:10] or local_today_iso()
+    default_birth_year = (start_dt + timedelta(days=int(batch.get("days_to_birth") or 0))).year
+    now_iso = datetime.utcnow().isoformat(timespec="seconds")
+
+    with get_db_connection() as conn:
+        if target_herd_id is None and str(new_herd_name or "").strip():
+            sp = normalize_herd_species(new_herd_species or str(batch.get("species") or ""))
+            ht = normalize_herd_type(new_herd_type, sp)
+            hname = str(new_herd_name).strip()[:120]
+            hcur = conn.execute(
+                """
+                INSERT INTO herds (user_id, name, species, herd_type, head_count, active, notes, created_at)
+                VALUES (?, ?, ?, ?, 0, 1, '', ?)
+                """,
+                (uid, hname, sp, ht, now_iso),
+            )
+            hid = int(hcur.lastrowid)
+        else:
+            if not target_herd_id:
+                raise ValueError("Select a destination herd or enter a new herd name.")
+            h_row = conn.execute(
+                "SELECT id, name FROM herds WHERE id = ? AND user_id = ?",
+                (int(target_herd_id), uid),
+            ).fetchone()
+            if not h_row:
+                raise ValueError("Destination herd not found.")
+            hid = int(h_row["id"])
+            hname = str(h_row["name"])
+
+        dam_id = int(batch["dam_animal_id"]) if batch.get("dam_animal_id") else None
+        if dam_id is not None:
+            if not conn.execute(
+                "SELECT id FROM herd_animals WHERE id = ? AND user_id = ?",
+                (dam_id, uid),
+            ).fetchone():
+                dam_id = None
+        sire_id = int(batch["sire_animal_id"]) if batch.get("sire_animal_id") else None
+        if sire_id is not None:
+            if not conn.execute(
+                "SELECT id FROM herd_animals WHERE id = ? AND user_id = ?",
+                (sire_id, uid),
+            ).fetchone():
+                sire_id = None
+
+        created_ids: list[int] = []
+        for entry in cleaned:
+            raw_by = entry.get("birth_year")
+            try:
+                yr_val = int(raw_by) if raw_by not in (None, "") else default_birth_year
+                if not (1900 <= yr_val <= 2200):
+                    yr_val = default_birth_year
+            except (TypeError, ValueError):
+                yr_val = default_birth_year
+            cur = conn.execute(
+                """
+                INSERT INTO herd_animals (
+                    herd_id, user_id, name, sex_role, color, fiber_grade,
+                    fleece_factors, birth_year, active, notes, created_at,
+                    animal_purpose, dam_animal_id, sire_animal_id,
+                    dam_external_name, sire_external_name,
+                    source_batch_id, retained_date
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, '', '', ?, ?)
+                """,
+                (
+                    hid,
+                    uid,
+                    str(entry["name"])[:80],
+                    str(entry.get("sex_role") or "").strip()[:40],
+                    str(entry.get("color") or "").strip()[:60],
+                    normalize_fiber_grade(entry.get("fiber_grade")),
+                    normalize_fleece_factors(entry.get("fleece_factors") or ""),
+                    yr_val,
+                    str(entry.get("notes") or "").strip(),
+                    now_iso,
+                    normalize_animal_purpose(entry.get("animal_purpose")),
+                    dam_id,
+                    sire_id,
+                    bid,
+                    clean_retained_date,
+                ),
+            )
+            created_ids.append(int(cur.lastrowid))
+        conn.commit()
+    return {
+        "herd_id": hid,
+        "herd_name": hname,
+        "animal_ids": created_ids,
+        "count": len(created_ids),
+    }
+
+
+def undo_retained_batch_animal(
+    user_id: int, batch_id: int, animal_id: int
+) -> dict | None:
+    """Undo retaining a batch animal; unlink instead of deleting if downstream records exist."""
+    uid = int(user_id)
+    bid = int(batch_id)
+    aid = int(animal_id)
+    with get_db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT id, name FROM herd_animals
+            WHERE id = ? AND user_id = ? AND source_batch_id = ?
+            """,
+            (aid, uid, bid),
+        ).fetchone()
+        if not row:
+            return None
+        name = str(row["name"] or "")
+        has_shearings = conn.execute(
+            "SELECT 1 FROM fiber_shearings WHERE animal_id = ? AND user_id = ? LIMIT 1",
+            (aid, uid),
+        ).fetchone()
+        has_child_animals = conn.execute(
+            """
+            SELECT 1 FROM herd_animals
+            WHERE user_id = ? AND (dam_animal_id = ? OR sire_animal_id = ?)
+            LIMIT 1
+            """,
+            (uid, aid, aid),
+        ).fetchone()
+        has_child_batches = conn.execute(
+            """
+            SELECT 1 FROM batches
+            WHERE user_id = ? AND (dam_animal_id = ? OR sire_animal_id = ?)
+            LIMIT 1
+            """,
+            (uid, aid, aid),
+        ).fetchone()
+        if has_shearings or has_child_animals or has_child_batches:
+            conn.execute(
+                """
+                UPDATE herd_animals
+                SET source_batch_id = NULL, retained_date = ''
+                WHERE id = ? AND user_id = ?
+                """,
+                (aid, uid),
+            )
+            conn.commit()
+            return {"deleted": False, "name": name}
+        conn.execute(
+            "DELETE FROM herd_animals WHERE id = ? AND user_id = ?",
+            (aid, uid),
+        )
+        conn.commit()
+        return {"deleted": True, "name": name}
 
 
 def toggle_herd_animal_active(user_id: int, animal_id: int, active: bool) -> bool:
@@ -437,6 +894,22 @@ def delete_herd_animal(user_id: int, animal_id: int) -> bool:
         )
         conn.execute(
             "UPDATE batches SET sire_animal_id = NULL WHERE user_id = ? AND sire_animal_id = ?",
+            (uid, aid),
+        )
+        conn.execute(
+            "UPDATE herd_animals SET dam_animal_id = NULL WHERE user_id = ? AND dam_animal_id = ?",
+            (uid, aid),
+        )
+        conn.execute(
+            "UPDATE herd_animals SET sire_animal_id = NULL WHERE user_id = ? AND sire_animal_id = ?",
+            (uid, aid),
+        )
+        conn.execute(
+            "DELETE FROM animal_health_events WHERE user_id = ? AND animal_id = ?",
+            (uid, aid),
+        )
+        conn.execute(
+            "UPDATE animal_health_events SET sire_animal_id = NULL WHERE user_id = ? AND sire_animal_id = ?",
             (uid, aid),
         )
         cur = conn.execute(

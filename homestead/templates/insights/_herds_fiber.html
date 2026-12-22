@@ -92,7 +92,7 @@
   <div class="card">
     <h2>Sow &amp; Boar Productivity Scorecard</h2>
     {% if hf.breeder_scorecard %}
-    <p class="muted mb-sm">All-time litter output, survival %, dressed yield (excluding incomplete historic batches), and realized sales per named breeder.</p>
+    <p class="muted mb-sm">All-time litter output, survival %, dressed yield, FCR (excluding incomplete historic batches), and realized sales per named breeder.</p>
     <div class="resp-table">
       <div class="table-scroll">
         <table>
@@ -104,6 +104,7 @@
               <th class="text-right">Offspring (Avg/Litter)</th>
               <th class="text-right">Survival %</th>
               <th class="text-right">Avg Dressed lb</th>
+              <th class="text-right">Avg FCR</th>
               <th class="text-right">Realized Revenue</th>
             </tr>
           </thead>
@@ -114,15 +115,17 @@
                 <a href="/herds?herd_id={{ br.herd_id }}#anm-{{ br.animal_id }}"><strong>{{ br.name }}</strong></a>
                 <span class="pill {{ 'green' if br.primary_role == 'Dam' else 'blue' }}">{{ br.role_label }}</span>
                 {% if not br.active %}<span class="pill gray">Retired</span>{% endif %}
+                <div class="muted"><a href="/herds?herd_id={{ br.herd_id }}&amp;tab=pedigree&amp;focus_animal={{ br.animal_id }}">Tree ↗</a></div>
               </td>
               <td><a href="/herds?herd_id={{ br.herd_id }}">{{ br.herd_name }}</a></td>
               <td class="text-right"><strong>{{ br.litters_count }}</strong></td>
               <td class="text-right">
                 <strong>{{ br.offspring_started }}</strong> head ({{ '%.1f'|format(br.avg_litter_size) }}/litter)
-                <div class="muted">{{ br.offspring_surviving }} surviving</div>
+                <div class="muted">{{ br.offspring_surviving }} surviving{% if br.retained_offspring_count > 0 %} · <span class="pill gray">{{ br.retained_offspring_count }} retained</span>{% endif %}</div>
               </td>
               <td class="text-right">{% if br.survival_pct is not none %}{{ '%.1f'|format(br.survival_pct) }}%{% else %}—{% endif %}</td>
               <td class="text-right">{% if br.avg_dressed_lbs is not none %}{{ '%.1f'|format(br.avg_dressed_lbs) }} lb{% else %}—{% endif %}</td>
+              <td class="text-right">{% if br.avg_fcr is not none %}{{ '%.2f'|format(br.avg_fcr) }}:1{% else %}—{% endif %}</td>
               <td class="text-right"><strong>${{ '%.2f'|format(br.revenue_total) }}</strong></td>
             </tr>
             {% endfor %}
@@ -138,13 +141,15 @@
             <a href="/herds?herd_id={{ br.herd_id }}#anm-{{ br.animal_id }}"><strong>{{ br.name }}</strong></a>
             <span class="pill {{ 'green' if br.primary_role == 'Dam' else 'blue' }}">{{ br.role_label }}</span>
             {% if not br.active %}<span class="pill gray">Retired</span>{% endif %}
-            <div class="muted">{{ br.herd_name }}</div>
+            {% if br.retained_offspring_count > 0 %}<span class="pill gray">{{ br.retained_offspring_count }} retained</span>{% endif %}
+            <div class="muted">{{ br.herd_name }} · <a href="/herds?herd_id={{ br.herd_id }}&amp;tab=pedigree&amp;focus_animal={{ br.animal_id }}">Tree ↗</a></div>
           </div>
           <strong>${{ '%.2f'|format(br.revenue_total) }}</strong>
         </div>
         <div class="m-card-grid">
           <div class="m-card-kv"><small>Litters · Offspring</small><b>{{ br.litters_count }} · {{ br.offspring_started }} hd ({{ '%.1f'|format(br.avg_litter_size) }}/litter)</b></div>
           <div class="m-card-kv"><small>Survival · Avg Dressed</small><b>{% if br.survival_pct is not none %}{{ '%.1f'|format(br.survival_pct) }}%{% else %}—{% endif %} · {% if br.avg_dressed_lbs is not none %}{{ '%.1f'|format(br.avg_dressed_lbs) }} lb{% else %}—{% endif %}</b></div>
+          <div class="m-card-kv"><small>Avg FCR</small><b>{% if br.avg_fcr is not none %}{{ '%.2f'|format(br.avg_fcr) }}:1{% else %}—{% endif %}</b></div>
         </div>
       </div>
       {% endfor %}

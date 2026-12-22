@@ -58,7 +58,7 @@
         <td class="num">
           <b>{{ s.harvested_head }}</b>
           {% set po = po_counts.get(b.id) if po_counts else None %}
-          {% if s.harvested_head > 0 or s.live_sold_head > 0 %}
+          {% if s.harvested_head > 0 or s.live_sold_head > 0 or s.retained_head > 0 %}
             <small class="muted" style="display:block;white-space:nowrap">
               {% set bparts = [] %}
               {% if s.harvest_available_head %}{% set _ = bparts.append(s.harvest_available_head ~ ' avail') %}{% endif %}
@@ -66,6 +66,7 @@
               {% if s.harvest_picked_up_head %}{% set _ = bparts.append(s.harvest_picked_up_head ~ ' picked') %}{% endif %}
               {% if s.harvest_freezer_head %}{% set _ = bparts.append(s.harvest_freezer_head ~ ' frz') %}{% endif %}
               {% if s.live_sold_head %}{% set _ = bparts.append(s.live_sold_head ~ ' live') %}{% endif %}
+              {% if s.retained_head %}{% set _ = bparts.append(s.retained_head ~ ' retained') %}{% endif %}
               {{ bparts|join(' · ') }}
             </small>
           {% elif po and (po.reserved_qty or po.waitlist_qty) %}
@@ -125,7 +126,7 @@
           <div class="m-card-kv">
             <small>Harvested</small>
             <b>{{ s.harvested_head }}</b>
-            {% if s.harvested_head > 0 or s.live_sold_head > 0 %}
+            {% if s.harvested_head > 0 or s.live_sold_head > 0 or s.retained_head > 0 %}
               <small class="muted">
                 {% set bparts = [] %}
                 {% if s.harvest_available_head %}{% set _ = bparts.append(s.harvest_available_head ~ ' avail') %}{% endif %}
@@ -133,6 +134,7 @@
                 {% if s.harvest_picked_up_head %}{% set _ = bparts.append(s.harvest_picked_up_head ~ ' picked') %}{% endif %}
                 {% if s.harvest_freezer_head %}{% set _ = bparts.append(s.harvest_freezer_head ~ ' frz') %}{% endif %}
                 {% if s.live_sold_head %}{% set _ = bparts.append(s.live_sold_head ~ ' live') %}{% endif %}
+                {% if s.retained_head %}{% set _ = bparts.append(s.retained_head ~ ' retained') %}{% endif %}
                 {{ bparts|join(' · ') }}
               </small>
             {% elif po and (po.reserved_qty or po.waitlist_qty) %}

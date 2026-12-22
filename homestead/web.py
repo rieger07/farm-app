@@ -266,7 +266,10 @@ def _harvest_tally_payload(batch: dict, user_id: int) -> dict:
     harvested_head = sum(int(h.get("head_count") or 0) for h in harvests)
     surviving = int(s["surviving_quantity"])
     live_sold_head = int(s.get("live_sold_head") or 0)
-    harvest_target = int(s.get("harvest_target_head", max(0, surviving - live_sold_head)))
+    retained_head = int(s.get("retained_head") or 0)
+    harvest_target = int(
+        s.get("harvest_target_head", max(0, surviving - live_sold_head - retained_head))
+    )
     remaining = max(0, harvest_target - harvested_head)
     total_lbs = round(sum(float(h.get("dressed_lbs") or 0) for h in harvests), 2)
     per_bird = [
@@ -460,6 +463,7 @@ def _harvest_tally_payload(batch: dict, user_id: int) -> dict:
         "harvested_head": harvested_head,
         "surviving_quantity": surviving,
         "live_sold_head": live_sold_head,
+        "retained_head": retained_head,
         "harvest_target_head": harvest_target,
         "remaining_head": remaining,
         "progress_pct": progress_pct,

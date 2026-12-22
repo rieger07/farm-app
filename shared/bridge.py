@@ -5,8 +5,10 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import sqlite3
 
+from shared.crypto import decrypt_token
 from shared.db.connection import get_connection
 from shared.merchants import resolve_merchant_tz
+from shared.ntfy import DEFAULT_NTFY_URL, send_ntfy_message_async
 from shared.tz import active_tz, local_date_to_utc_iso, utc_to_local
 
 
@@ -846,3 +848,284 @@ def update_homestead_transaction_payment_method(
         if not cur.rowcount:
             raise ValueError("Homestead transaction was not found in this workspace.")
         return int(cur.rowcount)
+
+
+def notify_merchant_ntfy_async(
+    merchant_id: int,
+    title: str,
+    message: str,
+    *,
+    click_url: str = "",
+    tags: str = "shopping_cart,package",
+) -> None:
+    """Send an async ntfy push notification using the workspace owner's ntfy settings."""
+    if not merchant_id:
+        return
+    with get_connection() as conn:
+        owner_uid = _get_merchant_owner_user_id(conn, int(merchant_id))
+        if owner_uid is None:
+            return
+        rows = conn.execute(
+            """
+            SELECT key, value
+            FROM user_settings
+            WHERE user_id = ? AND key IN ('ntfy_url', 'ntfy_topic', 'ntfy_token_enc')
+            """,
+            (owner_uid,),
+        ).fetchall()
+    cfg = {str(r["key"]): str(r["value"] or "") for r in rows}
+    topic = cfg.get("ntfy_topic", "").strip()
+    if not topic:
+        return
+    url = cfg.get("ntfy_url", "").strip() or DEFAULT_NTFY_URL
+    token_enc = cfg.get("ntfy_token_enc", "").strip()
+    token = ""
+    if token_enc:
+        try:
+            token = decrypt_token(token_enc) or ""
+        except ValueError:
+            token = ""
+    send_ntfy_message_async(
+        url,
+        topic,
+        title,
+        message,
+        token=token,
+        click_url=click_url,
+        tags=tags,
+    )
+
+
+def list_ledger_supply_purchases(
+    merchant_id: int | None, tax_year: int | None = None, tz=None
+) -> list[dict]:
+    """Read-only Iron Ledger supply purchases for Schedule F Tax Books."""
+    if not merchant_id:
+        return []
+    target_tz = resolve_merchant_tz(merchant_id, tz)
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT cl.id, cl.created_at, cl.purchase_qty, cl.purchase_unit,
+                   cl.item_cost_cents, cl.shipping_cents, cl.total_cost_cents,
+                   cl.vendor, cl.note,
+                   c.name AS consumable_name, c.category
+            FROM consumable_ledger cl
+            JOIN consumables c ON c.id = cl.consumable_id
+            WHERE cl.merchant_id = ?
+              AND cl.reason = 'purchase'
+              AND cl.total_cost_cents > 0
+            ORDER BY cl.created_at DESC, cl.id DESC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+    out: list[dict] = []
+    for r in rows:
+        raw_ts = str(r["created_at"] or "").strip()
+        try:
+            local_dt = utc_to_local(raw_ts, target_tz)
+            local_date = local_dt.date().isoformat()
+            local_yr: int | None = local_dt.year
+        except ValueError:
+            local_date = raw_ts[:10]
+            yr_str = local_date[:4]
+            local_yr = int(yr_str) if yr_str.isdigit() and len(yr_str) == 4 else None
+        if tax_year is not None and local_yr != int(tax_year):
+            continue
+        out.append(
+            {
+                "id": int(r["id"]),
+                "date": local_date,
+                "consumable_name": str(r["consumable_name"] or ""),
+                "category": str(r["category"] or ""),
+                "vendor": str(r["vendor"] or ""),
+                "purchase_qty": round(float(r["purchase_qty"] or 0.0), 3),
+                "purchase_unit": str(r["purchase_unit"] or ""),
+                "item_cost_dollars": round(float(r["item_cost_cents"] or 0) / 100.0, 2),
+                "shipping_dollars": round(float(r["shipping_cents"] or 0) / 100.0, 2),
+                "total_dollars": round(float(r["total_cost_cents"] or 0) / 100.0, 2),
+                "note": str(r["note"] or ""),
+            }
+        )
+    return out
+
+
+def list_ledger_completed_sales_for_tax(
+    merchant_id: int | None, tax_year: int | None = None, tz=None
+) -> dict:
+    """Read-only completed Iron Ledger sales breakdown for unified P&L and Schedule F."""
+    if not merchant_id:
+        return {
+            "years": [],
+            "gross_product_dollars": 0.0,
+            "fee_items_dollars": 0.0,
+            "net_collected_dollars": 0.0,
+            "sale_count": 0,
+            "by_channel": {},
+            "by_payment_method": {},
+            "by_month": {},
+            "entries": [],
+        }
+    target_tz = resolve_merchant_tz(merchant_id, tz)
+    with get_connection() as conn:
+        sale_rows = conn.execute(
+            """
+            SELECT id, source, external_id, occurred_at, total_cents, payment_type
+            FROM sales
+            WHERE merchant_id = ? AND status = 'completed'
+            ORDER BY occurred_at DESC, id DESC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+        item_rows = conn.execute(
+            """
+            SELECT si.sale_id, si.name_snapshot, si.quantity, si.unit_price_cents,
+                   COALESCE(k.item_type, 'product') AS item_type
+            FROM sale_items si
+            JOIN sales s ON s.id = si.sale_id
+            LEFT JOIN skus k ON k.id = si.sku_id
+            WHERE s.merchant_id = ? AND s.status = 'completed'
+            ORDER BY si.id ASC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+
+    items_by_sale: dict[int, list[sqlite3.Row]] = {}
+    for ir in item_rows:
+        items_by_sale.setdefault(int(ir["sale_id"]), []).append(ir)
+
+    years: set[int] = set()
+    total_prod_cents = 0
+    total_fee_cents = 0
+    total_net_cents = 0
+    sale_count = 0
+    channel_cents: dict[str, int] = {}
+    pm_cents: dict[str, int] = {}
+    month_cents: dict[str, int] = {}
+    entries: list[dict] = []
+
+    for r in sale_rows:
+        occ = str(r["occurred_at"] or "").strip()
+        try:
+            local_dt = utc_to_local(occ, target_tz)
+            local_date = local_dt.date().isoformat()
+            local_yr: int | None = local_dt.year
+            ym = local_dt.strftime("%Y-%m")
+        except ValueError:
+            local_date = occ[:10]
+            yr_str = local_date[:4]
+            local_yr = int(yr_str) if yr_str.isdigit() and len(yr_str) == 4 else None
+            ym = local_date[:7]
+
+        if local_yr is not None:
+            years.add(local_yr)
+        if tax_year is not None and local_yr != int(tax_year):
+            continue
+
+        sid = int(r["id"])
+        src = str(r["source"] or "").strip().lower()
+        ext_id = str(r["external_id"] or "")
+        if src == "zettle":
+            channel = "Zettle POS"
+        elif ext_id.startswith("shop-order-"):
+            channel = "Farm Stand"
+        else:
+            channel = "Quick Sale"
+
+        pm = str(r["payment_type"] or "").strip().lower() or "untagged"
+        net_cents = int(r["total_cents"] or 0)
+        s_items = items_by_sale.get(sid) or []
+        if not s_items:
+            prod_cents = net_cents
+            fee_cents = 0
+            item_summary = channel
+        else:
+            prod_cents = 0
+            fee_cents = 0
+            parts: list[str] = []
+            for ir in s_items:
+                qty_val = float(ir["quantity"] or 0)
+                line_cents = int(round(qty_val * float(ir["unit_price_cents"] or 0)))
+                if str(ir["item_type"] or "product").strip().lower() == "fee":
+                    fee_cents += line_cents
+                else:
+                    prod_cents += line_cents
+                qty_lbl = str(int(qty_val)) if qty_val.is_integer() else f"{qty_val:g}"
+                parts.append(f"{qty_lbl}x {str(ir['name_snapshot'] or '').strip()}")
+            item_summary = ", ".join(p for p in parts if p)
+
+        total_prod_cents += prod_cents
+        total_fee_cents += fee_cents
+        total_net_cents += net_cents
+        sale_count += 1
+        channel_cents[channel] = channel_cents.get(channel, 0) + net_cents
+        pm_cents[pm] = pm_cents.get(pm, 0) + net_cents
+        if len(ym) == 7 and ym[4] == "-":
+            month_cents[ym] = month_cents.get(ym, 0) + net_cents
+
+        entries.append(
+            {
+                "sale_id": sid,
+                "date": local_date,
+                "channel": channel,
+                "payment_method": pm,
+                "item_summary": item_summary,
+                "gross_dollars": round(prod_cents / 100.0, 2),
+                "fee_dollars": round(fee_cents / 100.0, 2),
+                "net_dollars": round(net_cents / 100.0, 2),
+            }
+        )
+
+    return {
+        "years": sorted(years),
+        "gross_product_dollars": round(total_prod_cents / 100.0, 2),
+        "fee_items_dollars": round(total_fee_cents / 100.0, 2),
+        "net_collected_dollars": round(total_net_cents / 100.0, 2),
+        "sale_count": sale_count,
+        "by_channel": {k: round(v / 100.0, 2) for k, v in channel_cents.items()},
+        "by_payment_method": {k: round(v / 100.0, 2) for k, v in pm_cents.items()},
+        "by_month": {k: round(v / 100.0, 2) for k, v in sorted(month_cents.items())},
+        "entries": entries,
+    }
+
+
+def normalize_phone_digits(raw: str | None) -> str:
+    """Strip non-digits from a phone number and drop a leading US country code '1'."""
+    digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    if len(digits) == 11 and digits.startswith("1"):
+        return digits[1:]
+    return digits
+
+
+def is_known_workspace_customer(
+    merchant_id: int, *, phone: str = "", email: str = ""
+) -> bool:
+    """Return True if phone (7+ digits) or email matches a Homestead customer in this workspace."""
+    if not merchant_id:
+        return False
+    target_email = str(email or "").strip().lower()
+    check_email = bool(target_email and "@" in target_email)
+    target_phone = normalize_phone_digits(phone)
+    check_phone = len(target_phone) >= 7
+    if not check_email and not check_phone:
+        return False
+
+    with get_connection() as conn:
+        owner_uid = _get_merchant_owner_user_id(conn, int(merchant_id))
+        if owner_uid is None:
+            return False
+        rows = conn.execute(
+            "SELECT phone, email FROM customers WHERE user_id = ?",
+            (owner_uid,),
+        ).fetchall()
+
+    for r in rows:
+        if check_email:
+            row_email = str(r["email"] or "").strip().lower()
+            if row_email and row_email == target_email:
+                return True
+        if check_phone:
+            row_phone = normalize_phone_digits(r["phone"])
+            if len(row_phone) >= 7 and row_phone == target_phone:
+                return True
+    return False

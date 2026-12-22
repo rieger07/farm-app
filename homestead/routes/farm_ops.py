@@ -20,6 +20,7 @@ from homestead.db.batches import (
 from homestead.db.core import (
     get_bag_weight,
     get_barrel_capacity,
+    get_text_setting,
     set_bag_weight,
     set_barrel_capacity,
     set_text_setting,
@@ -72,6 +73,7 @@ from homestead.receipt_ocr import (
 )
 from homestead.scheduling import compute_combined_feed_schedule
 from homestead.tax_books import build_unified_tax_books
+from homestead.tax_packet import build_schedule_f_tax_packet_zip
 from homestead.web import (
     _get_owned_batch,
     _render,
@@ -758,6 +760,32 @@ def financials_expenses_csv(year: str = "", user: dict = Depends(current_user)):
         buf.getvalue(),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@router.get("/financials/schedule-f-packet.zip")
+def financials_schedule_f_packet_zip(year: str = "", user: dict = Depends(current_user)):
+    _require_financials(user)
+    yr_clean = year.strip()
+    tax_year = int(yr_clean) if yr_clean.isdigit() and len(yr_clean) == 4 else None
+    books = build_unified_tax_books(
+        user["id"], merchant_id=user.get("merchant_id"), tax_year=tax_year
+    )
+    farm_name = (
+        get_text_setting("farm_name", "", user_id=user["id"])
+        or user.get("display_name")
+        or "Homestead"
+    )
+    zip_bytes = build_schedule_f_tax_packet_zip(
+        books, farm_name=farm_name, tax_year=tax_year
+    )
+    yr_slug = str(tax_year) if tax_year else "all-years"
+    return Response(
+        zip_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="schedule-f-tax-packet-{yr_slug}.zip"'
+        },
     )
 
 

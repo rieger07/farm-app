@@ -211,3 +211,24 @@
 .btn.home-deduct{background:var(--amber);color:var(--amberink);border-color:#e5cfa0}
 .btn.home-deduct:hover{background:#f7e2b0}
 .home-source-bar{margin-bottom:10px}
+
+/* Pedigree explorer horizontal bracket */
+.ped-scroll{overflow-x:auto;padding-bottom:6px;-webkit-overflow-scrolling:touch}
+.ped-grid{display:grid;grid-template-columns:repeat(4,minmax(175px,1fr));gap:12px;align-items:stretch;min-width:736px}
+.ped-col{display:flex;flex-direction:column;justify-content:space-around;gap:8px}
+.ped-col-head{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding-bottom:4px;border-bottom:1px solid var(--line)}
+.ped-node{display:flex;flex-direction:column;gap:3px;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);text-decoration:none;font-size:12px;line-height:1.3;transition:border-color .14s,background .14s}
+a.ped-node:hover{border-color:var(--green);background:var(--surface-soft)}
+.ped-node.is-subject{border:2px solid var(--green);background:var(--surface-soft)}
+.ped-node.is-dam{border-left:3px solid var(--green)}
+.ped-node.is-sire{border-left:3px solid var(--blue)}
+.ped-node.is-external{background:var(--surface-soft);border-style:solid}
+.ped-node.is-empty{background:var(--surface-muted);border-style:dashed;color:var(--muted);opacity:.78}
+.ped-role-tag{display:inline-flex;align-items:center;gap:4px;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.ped-node.is-dam .ped-role-tag{color:var(--green)}
+.ped-node.is-sire .ped-role-tag{color:var(--blueink)}
+.ped-name{display:flex;align-items:center;gap:5px;font-size:13px;font-weight:700;color:var(--ink)}
+.ped-node.is-empty .ped-name{font-weight:500;color:var(--muted)}
+.ped-meta{font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.ped-col-nodes{display:flex;flex-direction:column;justify-content:space-around;gap:8px;flex:1}
+.ped-scorecard-sub{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
