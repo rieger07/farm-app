@@ -249,6 +249,7 @@ def batch_promote_animals_submit(
             detail="Only owners and managers can retain animals into herds.",
         )
     b = _get_owned_batch(batch_id, user)
+    safe_batch_id = int(b["id"])
     animals_payload: list[dict] = []
     for idx, raw_name in enumerate(animal_names):
         ename = str(raw_name or "").strip()
@@ -262,9 +263,10 @@ def batch_promote_animals_submit(
             "notes": str(animal_notes[idx] if idx < len(animal_notes) else "").strip(),
         })
     if not animals_payload:
-        return RedirectResponse(
-            f"/batches/{batch_id}?msg=" + quote_plus("Error: Enter at least one animal name."),
-            status_code=303,
+        return safe_redirect(
+            f"/batches/{safe_batch_id}",
+            fallback="/batches",
+            msg="Error: Enter at least one animal name.",
         )
     raw_tid = target_herd_id.strip()
     if raw_tid in ("", "__new__"):
@@ -272,9 +274,10 @@ def batch_promote_animals_submit(
     elif raw_tid.isdigit():
         tid = int(raw_tid)
     else:
-        return RedirectResponse(
-            f"/batches/{batch_id}?msg=" + quote_plus("Error: Invalid destination herd."),
-            status_code=303,
+        return safe_redirect(
+            f"/batches/{safe_batch_id}",
+            fallback="/batches",
+            msg="Error: Invalid destination herd.",
         )
     try:
         res = promote_batch_animals_to_herd(
@@ -292,9 +295,10 @@ def batch_promote_animals_submit(
         msg_txt = f"Retained {res['count']} {noun} ({names_str}) in {res['herd_name']}."
     except ValueError as exc:
         msg_txt = f"Error: {exc}"
-    return RedirectResponse(
-        f"/batches/{batch_id}?msg=" + quote_plus(msg_txt),
-        status_code=303,
+    return safe_redirect(
+        f"/batches/{safe_batch_id}",
+        fallback="/batches",
+        msg=msg_txt,
     )
 
 
@@ -309,7 +313,8 @@ def batch_retained_animal_undo(
             status_code=403,
             detail="Only owners and managers can undo retained animals.",
         )
-    _get_owned_batch(batch_id, user)
+    b = _get_owned_batch(batch_id, user)
+    safe_batch_id = int(b["id"])
     res = undo_retained_batch_animal(user["id"], batch_id, animal_id)
     if res is None:
         raise HTTPException(status_code=404, detail="Retained animal not found.")
@@ -321,9 +326,10 @@ def batch_retained_animal_undo(
             "(kept in herd to preserve shearing/lineage history) "
             "and restored 1 head to this batch."
         )
-    return RedirectResponse(
-        f"/batches/{batch_id}?msg=" + quote_plus(msg_txt),
-        status_code=303,
+    return safe_redirect(
+        f"/batches/{safe_batch_id}",
+        fallback="/batches",
+        msg=msg_txt,
     )
 
 

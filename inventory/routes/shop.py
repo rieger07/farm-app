@@ -1,6 +1,6 @@
 """Farm Stand public storefront & order-hold management routes."""
 
-from urllib.parse import quote_plus
+from shared.web import safe_redirect
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -44,10 +44,10 @@ def _client_ip(request: Request) -> str:
 
 
 def _redirect_farm_stand(msg: str, status_filter: str = "open") -> RedirectResponse:
-    params = f"msg={quote_plus(msg)}"
+    base = "/farm-stand"
     if status_filter in _VALID_STATUS_FILTERS and status_filter != "open":
-        params += f"&status={status_filter}"
-    return RedirectResponse(f"/farm-stand?{params}", status_code=303)
+        base = f"/farm-stand?status={status_filter}"
+    return safe_redirect(base, fallback="/farm-stand", msg=msg)
 
 
 def _error_status_for_order(exc: ValueError) -> int:
@@ -259,13 +259,29 @@ async def public_shop_create_order(request: Request, slug: str):
             client_ip=_client_ip(request),
             shop_manage_url=f"{_base_url(request)}/farm-stand",
         )
-    except ShopAccessDeniedError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=403)
-    except TooManyHoldsError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=429)
-    except LookupError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=404)
+    except ShopAccessDeniedError:
+        return JSONResponse(
+            {"error": "Access denied. Check the Farm Stand PIN or use a phone/email on file with this farm."},
+            status_code=403,
+        )
+    except TooManyHoldsError:
+        return JSONResponse(
+            {"error": "Open reservation limit reached. Pick up or cancel an existing hold before placing another."},
+            status_code=429,
+        )
+    except LookupError:
+        return JSONResponse(
+            {"error": "This farm stand is not accepting online orders right now."},
+            status_code=404,
+        )
     except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=_error_status_for_order(exc))
+        status = _error_status_for_order(exc)
+        if status == 409:
+            msg = "Requested quantity exceeds available stock. Refresh the page to see current availability."
+        elif status == 404:
+            msg = "This farm stand is not accepting online orders right now."
+        else:
+            msg = "Please check your contact info, pickup option, and item quantities."
+        return JSONResponse({"error": msg}, status_code=status)
 
     return JSONResponse(result, status_code=200)

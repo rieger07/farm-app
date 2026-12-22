@@ -173,13 +173,13 @@ def eggs_pack_submit(
     eff_date = pack_date.strip() or local_today_iso()
     st = get_layer_withdrawal_status(user["id"], species=sp, on_date=eff_date)
     if st["has_active_hold"] and override_withdrawal != "1":
-        return RedirectResponse(
-            f"/eggs?species={sp}&tab=inventory&msg="
-            + quote_plus(
+        return safe_redirect(
+            f"/eggs?species={sp}&tab=inventory",
+            fallback="/eggs",
+            msg=(
                 f"Error: Egg withdrawal hold active until {st['clear_date']} "
                 f"({st['summary_titles']}). Do not pack retail cartons until cleared."
             ),
-            status_code=303,
         )
     res = pack_egg_cartons(
         user["id"],

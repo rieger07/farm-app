@@ -30,8 +30,20 @@ SHOP_ACCESS_MODE_LABELS = {
 }
 _ORDER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _SLUG_RE = re.compile(r"^[a-z0-9-]+$")
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _DEFAULT_MARKET_LABEL = "Next Farmers Market"
+
+
+def _is_valid_email(value: str) -> bool:
+    if not value or any(ch.isspace() for ch in value):
+        return False
+    if value.count("@") != 1:
+        return False
+    local, domain = value.split("@", 1)
+    if not local or not domain or "." not in domain:
+        return False
+    if domain.startswith(".") or domain.endswith(".") or ".." in domain:
+        return False
+    return True
 
 
 class ShopAccessDeniedError(PermissionError):
@@ -503,7 +515,7 @@ def create_public_shop_order_atomic(
     clean_ip = str(client_ip or "").strip()[:64]
 
     phone_digits = normalize_phone_digits(clean_phone)
-    email_valid = bool(_EMAIL_RE.fullmatch(clean_email))
+    email_valid = _is_valid_email(clean_email)
     if len(phone_digits) < 7 and not email_valid:
         raise ValueError("Please enter a valid phone number or email address to reserve your order.")
 
