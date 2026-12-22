@@ -257,6 +257,20 @@
   </div>
 </div>
 
+<div class="card" id="account-session">
+  <div class="flex-between">
+    <div>
+      <h2 class="mb-0">Account &amp; Session</h2>
+      <small class="muted">Signed in as <b>{{ user.display_name or user.username }}</b> · {{ user.role or 'owner' }}</small>
+    </div>
+    {% if demo_mode %}
+    <form method="post" action="/demo/exit" class="inline-form"><button type="submit" class="btn sm danger">Exit demo</button></form>
+    {% else %}
+    <form method="post" action="/logout" class="inline-form"><button type="submit" class="btn sm danger">Sign out</button></form>
+    {% endif %}
+  </div>
+</div>
+
 {% if user.is_admin %}
 <div class="card ws-card" id="admin-users">
   <div class="ws-head">

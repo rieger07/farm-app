@@ -49,16 +49,21 @@
   <main class="main">
     <header class="topbar">
       <span>{{ ctx.membership.merchant_name }}</span>
-      <div class="row" style="align-items:center">
+      <div class="topbar-actions">
         {% if ctx.role in ('owner', 'manager') %}
-        <button type="button" class="tour-btn" onclick="window.startIronLedgerTour && window.startIronLedgerTour()">? Tour</button>
+        <button type="button" class="tour-btn topbar-desktop-only" onclick="window.startIronLedgerTour && window.startIronLedgerTour()">? Tour</button>
         {% endif %}
         {% if demo_mode %}
-        <span class="pill green">Sample POS Active</span>
+        <span class="pill green topbar-desktop-only">Sample POS Active</span>
         {% elif zettle_connected %}
-        <span class="pill green">Zettle connected</span>
+        <span class="pill green topbar-desktop-only">Zettle connected</span>
         {% else %}
-        <span class="pill amber">Zettle not connected</span>
+        <span class="pill amber topbar-desktop-only">Zettle not connected</span>
+        {% endif %}
+        {% if demo_mode %}
+        <form method="post" action="/demo/exit" class="topbar-signout"><button type="submit" class="btn sm danger">Exit demo</button></form>
+        {% else %}
+        <form method="post" action="/logout" class="topbar-signout"><button type="submit" class="btn sm">Sign out</button></form>
         {% endif %}
       </div>
     </header>
@@ -117,6 +122,29 @@
   <a href="{{ path }}" class="{{ 'on' if key == active }}">{{ label }}</a>
   {% endfor %}
 </nav>
+<script>
+(function() {
+  function syncScrollCue(el) {
+    if (!el) return;
+    el.classList.toggle('has-scroll-right', el.scrollWidth > el.clientWidth + el.scrollLeft + 2);
+  }
+  function initScrollNavs() {
+    var activeBottom = document.querySelector('.bottomnav a.on');
+    if (activeBottom && activeBottom.scrollIntoView) activeBottom.scrollIntoView({ inline: 'center', block: 'nearest' });
+    var activeSub = document.querySelector('.subnav-pill.on');
+    if (activeSub && activeSub.scrollIntoView) activeSub.scrollIntoView({ inline: 'center', block: 'nearest' });
+    document.querySelectorAll('.bottomnav, .subnav-bar, .chips').forEach(function(el) {
+      syncScrollCue(el);
+      el.addEventListener('scroll', function() { syncScrollCue(el); }, { passive: true });
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initScrollNavs);
+  else initScrollNavs();
+  window.addEventListener('resize', function() {
+    document.querySelectorAll('.bottomnav, .subnav-bar, .chips').forEach(syncScrollCue);
+  });
+})();
+</script>
 <div id="tour-root" data-user-id="{{ ctx.user.id }}" data-role="{{ ctx.role }}" hidden></div>
 <script src="{{ asset('tour.js') }}"></script>
 {% endblock %}

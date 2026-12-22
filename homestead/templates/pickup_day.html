@@ -104,7 +104,7 @@
 
 <div class="row" style="justify-content:space-between;align-items:center;margin:14px 0 10px;gap:10px;flex-wrap:wrap">
   <h2 style="margin:0">{{ 'Active Customers' if is_share_mode else 'Waiting for Pickup' }} ({{ pending_groups|length }})</h2>
-  <input id="pu-search" type="search" placeholder="Search customer or {{ 'carcass' if is_share_mode else (u.singular ~ ' #') }}..." oninput="filterPickupCards()" style="max-width:280px;margin:0">
+  <input id="pu-search" type="search" class="search-input mb-0" placeholder="Search customer or {{ 'carcass' if is_share_mode else (u.singular ~ ' #') }}..." oninput="filterPickupCards()">
 </div>
 
 <div id="pu-pending-list" class="pu-grid">
@@ -354,6 +354,7 @@
 {% if completed_groups %}
 <details class="card table-card">
   <summary style="padding:14px 16px;cursor:pointer;font-weight:600">Completed Pickups ({{ completed_groups|length }})</summary>
+  <div class="table-scroll">
   <table>
     <thead><tr><th>Customer</th><th>{{ 'Shares' if is_share_mode else u.plural_title }}</th><th class="num">Weight</th><th class="num">Total Paid</th><th>Paid Date &amp; Method</th><th></th></tr></thead>
     <tbody>
@@ -386,6 +387,7 @@
     {% endfor %}
     </tbody>
   </table>
+  </div>
 </details>
 {% endif %}
 
