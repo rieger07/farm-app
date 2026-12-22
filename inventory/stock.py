@@ -1,10 +1,103 @@
 """Stock ledger queries. On hand is always derived from the ledger."""
 
+from datetime import datetime
+import secrets
+
 from inventory.db import get_connection
 
 
 SELL_MODES = ("unit", "lb_stock_unit", "lb_stock_lb")
 ITEM_TYPES = ("product", "fee")
+MAX_PHOTO_BYTES = 2 * 1024 * 1024
+
+
+def _detect_image_mime(data: bytes) -> str | None:
+    """Sniff JPEG, PNG, or WebP magic bytes."""
+    if len(data) >= 3 and data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if len(data) >= 8 and data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def set_sku_photo(merchant_id: int, sku_id: int, data: bytes) -> str:
+    """Validate and store a SKU photo in SQLite, returning the new photo_version."""
+    if not data:
+        raise ValueError("Uploaded image file is empty.")
+    if len(data) > MAX_PHOTO_BYTES:
+        raise ValueError("Image is too large (max 2 MB).")
+    mime = _detect_image_mime(data)
+    if not mime:
+        raise ValueError("Unsupported image format. Please upload a JPEG, PNG, or WebP photo.")
+    version = secrets.token_hex(4)
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    conn = get_connection()
+    try:
+        owner = conn.execute(
+            "SELECT id FROM skus WHERE id = ? AND merchant_id = ?",
+            (int(sku_id), int(merchant_id)),
+        ).fetchone()
+        if not owner:
+            raise ValueError(f"Unknown SKU {sku_id}.")
+        conn.execute(
+            """
+            INSERT INTO sku_photos (sku_id, merchant_id, content_type, data, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(sku_id) DO UPDATE SET
+                content_type = excluded.content_type,
+                data = excluded.data,
+                updated_at = excluded.updated_at
+            """,
+            (int(sku_id), int(merchant_id), mime, data, now),
+        )
+        conn.execute(
+            "UPDATE skus SET photo_version = ? WHERE id = ? AND merchant_id = ?",
+            (version, int(sku_id), int(merchant_id)),
+        )
+        conn.commit()
+        return version
+    finally:
+        conn.close()
+
+
+def delete_sku_photo(merchant_id: int, sku_id: int) -> None:
+    """Remove a SKU photo and clear its photo_version."""
+    conn = get_connection()
+    try:
+        conn.execute(
+            "DELETE FROM sku_photos WHERE sku_id = ? AND merchant_id = ?",
+            (int(sku_id), int(merchant_id)),
+        )
+        conn.execute(
+            "UPDATE skus SET photo_version = '' WHERE id = ? AND merchant_id = ?",
+            (int(sku_id), int(merchant_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_sku_photo(sku_id: int) -> dict | None:
+    """Return photo bytes and visibility metadata for authorization checks."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT p.sku_id, p.merchant_id, p.content_type, p.data,
+                   s.photo_version, s.active, COALESCE(s.listed_on_shop, 0) AS listed_on_shop,
+                   COALESCE(m.shop_enabled, 0) AS shop_enabled
+            FROM sku_photos p
+            JOIN skus s ON s.id = p.sku_id
+            JOIN merchants m ON m.id = p.merchant_id
+            WHERE p.sku_id = ?
+            """,
+            (int(sku_id),),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
 
 
 def fmt_qty(val: float | int) -> int | float:
@@ -226,6 +319,7 @@ def list_stock(merchant_id: int, include_fees: bool = False) -> list[dict]:
         d["sell_mode"] = d.get("sell_mode") or "unit"
         d["item_type"] = d.get("item_type") or "product"
         d["listed_on_shop"] = bool(d.get("listed_on_shop", 0))
+        d["photo_version"] = str(d.get("photo_version") or "")
         d["stock_unit"] = "lb" if d["sell_mode"] == "lb_stock_lb" else "units"
         d["status"] = stock_status(d["on_hand"], d["low_stock_threshold"])
         d["zettle_cost_cents"] = (

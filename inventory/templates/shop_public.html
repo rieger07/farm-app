@@ -40,9 +40,10 @@
     <p class="sub mb-sm" id="conf-summary"></p>
     <div class="shop-order-items mb-md" id="conf-items"></div>
     <div class="shop-cart-total">
-      <span>Order total</span>
+      <span id="conf-total-label">Order total</span>
       <b id="conf-total"></b>
     </div>
+    <div id="conf-weight-note" class="notice warn mb-md" hidden></div>
     <div id="conf-instructions" class="notice mb-md" hidden></div>
     <div id="conf-expiry" class="notice warn mb-md" hidden></div>
     <div id="conf-pay-area" class="shop-qr-box mb-md"></div>
@@ -75,8 +76,18 @@
               <span class="pill green">{{ p.max_order_qty }} in stock</span>
             {% endif %}
           </div>
-          <span class="shop-prod-title">{{ p.name }}</span>
-          {% if p.variant_name %}<small>{{ p.variant_name }}</small>{% endif %}
+          <div class="shop-prod-body">
+            {% if p.photo_version %}
+            <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.label }}" class="shop-prod-img" loading="lazy">
+            {% endif %}
+            <div>
+              <span class="shop-prod-title">{{ p.name }}</span>
+              {% if p.variant_name %}<small>{{ p.variant_name }}</small>{% endif %}
+              {% if p.priced_by_weight %}
+              <small class="shop-weight-note">Sold per bird by weight · price varies by available stock</small>
+              {% endif %}
+            </div>
+          </div>
         </div>
         <div class="shop-prod-foot">
           <span class="shop-prod-price">{{ p.price_cents|money }}<small class="inline">/{{ p.unit_label or 'each' }}</small></span>
@@ -103,9 +114,10 @@
       <div id="cart-empty"><small class="muted">Tap + on any in-stock item above to start your order.</small></div>
       <div id="cart-lines" class="shop-cart-lines" hidden></div>
       <div class="shop-cart-total" id="cart-total-row" hidden>
-        <span>Estimated total</span>
+        <span id="cart-total-label">Estimated total</span>
         <b id="cart-total">$0.00</b>
       </div>
+      <div id="cart-weight-note" class="notice warn mb-md" hidden></div>
 
       <form id="shop-order-form" class="stack" onsubmit="submitShopOrder(event)">
         <div>
@@ -233,6 +245,8 @@ function adjustQty(skuId, delta) {
 function renderCart() {
   let totalCents = 0;
   let itemCount = 0;
+  let hasWeightItems = false;
+  let hasFixedItems = false;
   const lines = [];
 
   PRODUCTS.forEach(p => {
@@ -248,23 +262,37 @@ function renderCart() {
     if (incEl) incEl.disabled = RT_PAUSED || qty >= maxQ || !p.in_stock;
     if (card) card.classList.toggle('in-cart', qty > 0);
     if (qty > 0) {
-      const sub = qty * Number(p.price_cents || 0);
+      const byWeight = Boolean(p.priced_by_weight);
+      const priceCents = Number(p.price_cents || 0);
+      const sub = byWeight ? 0 : qty * priceCents;
+      if (byWeight) hasWeightItems = true;
+      else hasFixedItems = true;
       totalCents += sub;
       itemCount += qty;
-      lines.push({ label: p.label || p.name, qty, unit: p.unit_label || 'each', sub });
+      lines.push({
+        label: p.label || p.name,
+        qty,
+        unit: p.unit_label || 'each',
+        priceCents,
+        byWeight,
+        sub,
+      });
     }
   });
 
   const emptyEl = document.getElementById('cart-empty');
   const linesEl = document.getElementById('cart-lines');
   const totalRow = document.getElementById('cart-total-row');
+  const totalLabelEl = document.getElementById('cart-total-label');
   const totalEl = document.getElementById('cart-total');
+  const weightNoteEl = document.getElementById('cart-weight-note');
   const submitBtn = document.getElementById('shop-submit-btn');
 
   if (!lines.length) {
     if (emptyEl) emptyEl.hidden = false;
     if (linesEl) { linesEl.hidden = true; linesEl.innerHTML = ''; }
     if (totalRow) totalRow.hidden = true;
+    if (weightNoteEl) { weightNoteEl.hidden = true; weightNoteEl.textContent = ''; }
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.textContent = RT_PAUSED ? 'Reservations paused' : 'Reserve order';
@@ -275,15 +303,46 @@ function renderCart() {
   if (emptyEl) emptyEl.hidden = true;
   if (linesEl) {
     linesEl.hidden = false;
-    linesEl.innerHTML = lines.map(l =>
-      `<div class="shop-cart-line"><span><b>${l.qty}×</b> ${escapeHtml(l.label)}</span><b>${fmtMoney(l.sub)}</b></div>`
-    ).join('');
+    linesEl.innerHTML = lines.map(l => {
+      if (l.byWeight) {
+        return `<div class="shop-cart-line"><span><b>${l.qty}×</b> ${escapeHtml(l.label)} <small class="inline muted">(${fmtMoney(l.priceCents)}/lb)</small></span><b class="muted">By weight</b></div>`;
+      }
+      return `<div class="shop-cart-line"><span><b>${l.qty}×</b> ${escapeHtml(l.label)}</span><b>${fmtMoney(l.sub)}</b></div>`;
+    }).join('');
   }
   if (totalRow) totalRow.hidden = false;
-  if (totalEl) totalEl.textContent = fmtMoney(totalCents);
+  if (totalLabelEl && totalEl) {
+    if (hasWeightItems && !hasFixedItems) {
+      totalLabelEl.textContent = 'Estimated total';
+      totalEl.textContent = 'TBD at pickup';
+    } else if (hasWeightItems) {
+      totalLabelEl.textContent = 'Subtotal (excl. by-weight)';
+      totalEl.textContent = `${fmtMoney(totalCents)} + weight`;
+    } else {
+      totalLabelEl.textContent = 'Estimated total';
+      totalEl.textContent = fmtMoney(totalCents);
+    }
+  }
+  if (weightNoteEl) {
+    if (hasWeightItems) {
+      weightNoteEl.textContent = 'By-weight items are priced per pound. Final total depends on actual bird/item weight at pickup.';
+      weightNoteEl.hidden = false;
+    } else {
+      weightNoteEl.hidden = true;
+      weightNoteEl.textContent = '';
+    }
+  }
   if (submitBtn) {
     submitBtn.disabled = RT_PAUSED;
-    submitBtn.textContent = RT_PAUSED ? 'Reservations paused' : `Reserve ${itemCount} item${itemCount === 1 ? '' : 's'} · ${fmtMoney(totalCents)}`;
+    if (RT_PAUSED) {
+      submitBtn.textContent = 'Reservations paused';
+    } else if (hasWeightItems && !hasFixedItems) {
+      submitBtn.textContent = `Reserve ${itemCount} item${itemCount === 1 ? '' : 's'} · Total at pickup`;
+    } else if (hasWeightItems) {
+      submitBtn.textContent = `Reserve ${itemCount} item${itemCount === 1 ? '' : 's'} · ${fmtMoney(totalCents)} + weight`;
+    } else {
+      submitBtn.textContent = `Reserve ${itemCount} item${itemCount === 1 ? '' : 's'} · ${fmtMoney(totalCents)}`;
+    }
   }
 }
 
@@ -292,15 +351,43 @@ function renderConfirmation(data) {
   const conf = document.getElementById('shop-confirm');
   conf.hidden = false;
 
+  const hasWeight = Boolean(data.has_weight_items);
+  const allWeight = Boolean(data.all_weight_items);
+
   document.getElementById('conf-code').textContent = data.order_code || ('#' + data.order_id);
   document.getElementById('conf-fulfillment').textContent = data.fulfillment_label || data.fulfillment_type || 'Pickup';
   document.getElementById('conf-summary').textContent =
     `Thanks, ${data.customer_name}! Your items are reserved and held just for you.`;
-  document.getElementById('conf-total').textContent = fmtMoney(data.total_cents);
+
+  const confTotalLabel = document.getElementById('conf-total-label');
+  const confTotal = document.getElementById('conf-total');
+  if (allWeight) {
+    if (confTotalLabel) confTotalLabel.textContent = 'Order total';
+    confTotal.textContent = 'TBD at pickup';
+  } else if (hasWeight) {
+    if (confTotalLabel) confTotalLabel.textContent = 'Subtotal (excl. by-weight)';
+    confTotal.textContent = `${fmtMoney(data.total_cents)} + weight`;
+  } else {
+    if (confTotalLabel) confTotalLabel.textContent = 'Order total';
+    confTotal.textContent = fmtMoney(data.total_cents);
+  }
+
+  const weightNote = document.getElementById('conf-weight-note');
+  if (weightNote) {
+    if (hasWeight) {
+      weightNote.textContent = 'By-weight items are priced per pound. Final total will be confirmed at pickup based on actual weight.';
+      weightNote.hidden = false;
+    } else {
+      weightNote.hidden = true;
+    }
+  }
 
   const itemsBox = document.getElementById('conf-items');
   itemsBox.innerHTML = (data.items || []).map(it => {
     const nm = it.name_snapshot || it.name || it.label || 'Item';
+    if (it.priced_by_weight) {
+      return `<div class="shop-order-item"><span><b>${escapeHtml(it.quantity)}×</b> ${escapeHtml(nm)} <small class="inline muted">(${fmtMoney(it.unit_price_cents)}/lb)</small></span><b class="muted">By weight</b></div>`;
+    }
     const sub = it.subtotal_cents != null ? it.subtotal_cents : (Number(it.quantity || 0) * Number(it.unit_price_cents || 0));
     return `<div class="shop-order-item"><span><b>${escapeHtml(it.quantity)}×</b> ${escapeHtml(nm)}</span><b>${fmtMoney(sub)}</b></div>`;
   }).join('');
@@ -327,7 +414,10 @@ function renderConfirmation(data) {
   const amtDollars = data.total_dollars != null ? Number(data.total_dollars) : (Number(data.total_cents || 0) / 100);
   const note = `Farm Stand ${data.order_code || ''}`.trim();
 
-  if ((pm === 'venmo' || pm === 'paypal') && window.PayQR) {
+  if (hasWeight) {
+    const label = pm === 'cash' ? 'cash' : pm.toUpperCase();
+    payArea.innerHTML = `<b>Pay via ${escapeHtml(label)} after final weight is confirmed</b><small class="muted">Reference order code <b>${escapeHtml(data.order_code)}</b> at pickup. Your final total will include the actual weight of reserved items.</small>`;
+  } else if ((pm === 'venmo' || pm === 'paypal') && window.PayQR) {
     const handle = pm === 'venmo' ? data.venmo_handle : data.paypal_handle;
     const info = window.PayQR.buildPaymentInfo(pm, handle, amtDollars, note);
     if (info && info.payUrl) {
@@ -409,6 +499,18 @@ async function submitShopOrder(ev) {
     showToast('Network error. Please try again.', true);
     renderCart();
   }
+}
+
+function syncShopCatsScrollCue() {
+  const el = document.getElementById('shop-cats');
+  if (!el) return;
+  el.classList.toggle('has-scroll-right', el.scrollWidth > el.clientWidth + el.scrollLeft + 2);
+}
+const shopCatsEl = document.getElementById('shop-cats');
+if (shopCatsEl) {
+  shopCatsEl.addEventListener('scroll', syncShopCatsScrollCue, { passive: true });
+  window.addEventListener('resize', syncShopCatsScrollCue);
+  syncShopCatsScrollCue();
 }
 
 renderCart();

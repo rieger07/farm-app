@@ -52,11 +52,17 @@
   <!-- Desktop table view -->
   <table class="stock desktop-table">
     <thead><tr><th>Product</th><th>Category</th><th>Price</th><th>On hand</th><th>Status</th><th></th></tr></thead>
+    {% set has_any_photos = rows | selectattr('photo_version') | list | length > 0 %}
     <tbody id="rows-table">
     {% for r in rows %}
       {% set desktop_meta = [r.sku_code, r.variant_name]|select|join(' · ') %}
       <tr data-item data-text="{{ (r.name ~ ' ' ~ r.variant_name ~ ' ' ~ r.sku_code)|lower }}" data-cat="{{ r.category }}" data-st="{{ r.status }}" data-val-cents="{{ r.stock_value_cents }}" data-cost-cents="{{ r.stock_cost_cents }}" data-in-stock="{{ 1 if r.on_hand > 0 else 0 }}" data-valued="{{ 1 if r.is_valued else 0 }}" data-has-cost="{{ 1 if r.cost_cents is not none else 0 }}">
-        <td class="c-prod"><b>{{ r.name }}</b>{% if r.listed_on_shop %} <span class="pill green shop-inline-pill">Farm Stand</span>{% endif %}{% if desktop_meta %}<small>{{ desktop_meta }}</small>{% endif %}{% if not r.show_in_quick_sale %}<small class="muted">Hidden from Quick Sale</small>{% endif %}</td>
+        <td class="c-prod">
+          <div class="sku-prod-cell">
+            {% if r.photo_version %}<img src="/sku-photo/{{ r.id }}?v={{ r.photo_version }}" alt="" class="sku-thumb" loading="lazy">{% elif has_any_photos %}<span class="sku-thumb sku-thumb-empty" aria-hidden="true"></span>{% endif %}
+            <div><b>{{ r.name }}</b>{% if r.listed_on_shop %} <span class="pill green shop-inline-pill">Farm Stand</span>{% endif %}{% if desktop_meta %}<small>{{ desktop_meta }}</small>{% endif %}{% if not r.show_in_quick_sale %}<small class="muted">Hidden from Quick Sale</small>{% endif %}</div>
+          </div>
+        </td>
         <td class="c-cat">{{ r.category }}</td>
         <td class="c-price"><b>{{ r.price_cents|money }}</b>{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small class="inline">/lb</small>{% endif %}{% if cogs_enabled and r.cost_source == 'recipe' %}<small class="muted">Cost {{ r.unit_cost_display }}{% if r.sell_mode == 'lb_stock_unit' %}/unit{% elif r.sell_mode == 'lb_stock_lb' %}/lb{% endif %}{% if r.recipe_margin_pct is not none %} · <span class="{{ 'text-green' if r.recipe_margin_pct >= 50 else ('text-amber' if r.recipe_margin_pct >= 25 else 'text-red') }}">{{ r.recipe_margin_pct }}%</span>{% endif %}</small>{% elif r.cost_cents is not none %}<small class="muted">Cost {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>{% endif %}</td>
         <td class="c-onhand"><b>{{ r.on_hand }}</b> <small class="inline">{{ r.stock_unit }}</small></td>
@@ -67,7 +73,7 @@
           {% else %}<span class="pill red">Count needed</span>{% endif %}
         </td>
         <td class="c-act" style="text-align:right">
-          <button type="button" class="btn sm" data-sku-id="{{ r.id }}" data-listed-on-shop="{{ 1 if r.listed_on_shop else 0 }}"
+          <button type="button" class="btn sm" data-sku-id="{{ r.id }}" data-listed-on-shop="{{ 1 if r.listed_on_shop else 0 }}" data-photo-version="{{ r.photo_version or '' }}"
             onclick='openStockModal({{ r.id }}, {{ (r.name ~ (" · " ~ r.variant_name if r.variant_name else ""))|tojson }}, {{ r.on_hand }}, {{ r.low_stock_threshold }}, {{ 1 if r.show_in_quick_sale else 0 }}, {{ r.sell_mode|tojson }}, {{ r.cost_override_cents|tojson }}, {{ r.zettle_cost_cents|tojson }})'>
             Update
           </button>
@@ -85,10 +91,13 @@
       {% set mobile_meta = [r.sku_code, r.variant_name, r.category]|select|join(' · ') %}
       <div class="inv-card" data-item data-text="{{ (r.name ~ ' ' ~ r.variant_name ~ ' ' ~ r.sku_code)|lower }}" data-cat="{{ r.category }}" data-st="{{ r.status }}">
         <div class="inv-card-head">
-          <div>
-            <b class="inv-name">{{ r.name }}{% if r.listed_on_shop %} <span class="pill green shop-inline-pill">Farm Stand</span>{% endif %}</b>
-            {% if mobile_meta %}<small class="muted">{{ mobile_meta }}</small>{% endif %}
-            {% if not r.show_in_quick_sale %}<small class="muted">Hidden from Quick Sale</small>{% endif %}
+          <div class="sku-prod-cell">
+            {% if r.photo_version %}<img src="/sku-photo/{{ r.id }}?v={{ r.photo_version }}" alt="" class="sku-thumb" loading="lazy">{% endif %}
+            <div>
+              <b class="inv-name">{{ r.name }}{% if r.listed_on_shop %} <span class="pill green shop-inline-pill">Farm Stand</span>{% endif %}</b>
+              {% if mobile_meta %}<small class="muted">{{ mobile_meta }}</small>{% endif %}
+              {% if not r.show_in_quick_sale %}<small class="muted">Hidden from Quick Sale</small>{% endif %}
+            </div>
           </div>
           <div class="inv-status">
             {% if r.status == 'in_stock' %}<span class="pill green">In stock</span>
@@ -107,7 +116,7 @@
             <span class="inv-price-val">{{ r.price_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small class="inline">/lb</small>{% endif %}</span>
             {% if cogs_enabled and r.cost_source == 'recipe' %}<small class="muted">Cost {{ r.unit_cost_display }}{% if r.sell_mode == 'lb_stock_unit' %}/unit{% elif r.sell_mode == 'lb_stock_lb' %}/lb{% endif %}{% if r.recipe_margin_pct is not none %} · {{ r.recipe_margin_pct }}%{% endif %}</small>{% elif r.cost_cents is not none %}<small class="muted">Cost {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>{% endif %}
           </div>
-          <button type="button" class="btn inv-adjust-btn" data-sku-id="{{ r.id }}" data-listed-on-shop="{{ 1 if r.listed_on_shop else 0 }}"
+          <button type="button" class="btn inv-adjust-btn" data-sku-id="{{ r.id }}" data-listed-on-shop="{{ 1 if r.listed_on_shop else 0 }}" data-photo-version="{{ r.photo_version or '' }}"
             onclick='openStockModal({{ r.id }}, {{ (r.name ~ (" · " ~ r.variant_name if r.variant_name else ""))|tojson }}, {{ r.on_hand }}, {{ r.low_stock_threshold }}, {{ 1 if r.show_in_quick_sale else 0 }}, {{ r.sell_mode|tojson }}, {{ r.cost_override_cents|tojson }}, {{ r.zettle_cost_cents|tojson }})'>
             Update
           </button>
@@ -130,35 +139,40 @@
   <form method="dialog"><button class="btn primary">Got it</button></form>
 </dialog>
 
-<dialog id="stockm" class="card" style="width:100%;max-width:420px">
+<dialog id="stockm" class="card" style="width:100%;max-width:520px">
   <h2 id="sm-title" style="margin-bottom:4px">Update stock</h2>
-  <small id="sm-current" style="margin-bottom:14px"></small>
-  <form method="post" action="/inventory/stock" style="display:flex;flex-direction:column;gap:12px">
+  <small id="sm-current" style="margin-bottom:10px"></small>
+  <form method="post" action="/inventory/stock" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:10px">
     <input type="hidden" name="sku_id" id="sm-sku">
-    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Action
-      <select name="mode" id="sm-mode" onchange="syncModeLabel()">
-        <option value="restock"{{ ' selected' if default_stock_mode == 'restock' }}>Add restock / production (+ units)</option>
-        <option value="set"{{ ' selected' if default_stock_mode == 'set' }}>Set exact on-hand count</option>
-        <option value="adjust"{{ ' selected' if default_stock_mode == 'adjust' }}>Relative adjustment (+ or − units)</option>
-      </select>
-    </label>
-    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span id="sm-qlabel">Units to add</span>
-      <input type="number" name="quantity" id="sm-qty" style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
-    </label>
-    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span>Low-stock alert threshold (<span id="sm-tunit">units</span>)</span>
-      <input type="number" name="low_stock_threshold" id="sm-thresh" min="0" step="1" required style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
-    </label>
+    <div class="fgrid" style="align-items:end">
+      <label>Action
+        <select name="mode" id="sm-mode" onchange="syncModeLabel()">
+          <option value="restock"{{ ' selected' if default_stock_mode == 'restock' }}>Restock (+ units)</option>
+          <option value="set"{{ ' selected' if default_stock_mode == 'set' }}>Set exact count</option>
+          <option value="adjust"{{ ' selected' if default_stock_mode == 'adjust' }}>Adjust (+/−)</option>
+        </select>
+      </label>
+      <label><span id="sm-qlabel">Units to add</span>
+        <input type="number" name="quantity" id="sm-qty">
+      </label>
+    </div>
+    <input type="hidden" name="cost_present" value="1">
+    <div class="fgrid">
+      <label><span>Low-stock alert (<span id="sm-tunit">units</span>)</span>
+        <input type="number" name="low_stock_threshold" id="sm-thresh" min="0" step="1" required>
+      </label>
+      <label><span><span id="sm-clabel">Unit cost ($)</span> <small class="inline muted">(optional)</small></span>
+        <input type="number" name="cost_dollars" id="sm-cost" min="0" step="0.01" placeholder="e.g. 4.50">
+      </label>
+      <small id="sm-cost-hint" class="muted full"></small>
+    </div>
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">How it's sold &amp; stocked
       <select name="sell_mode" id="sm-sellmode" onchange="syncSellMode()">
         <option value="unit">By unit (e.g. jars, candles)</option>
         <option value="lb_stock_unit">Sold by lb · stock by unit (e.g. whole chicken)</option>
         <option value="lb_stock_lb">Sold by lb · stock by lb (e.g. bulk meat/produce)</option>
       </select>
-    </label>
-    <input type="hidden" name="cost_present" value="1">
-    <label style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span><span id="sm-clabel">Unit cost ($)</span> <small class="inline muted">(optional)</small></span>
-      <input type="number" name="cost_dollars" id="sm-cost" min="0" step="0.01" placeholder="e.g. 4.50" style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
-      <small id="sm-cost-hint" class="muted"></small>
+      <small id="sm-sellmode-hint" class="muted" hidden>On Farm Stand, shows $/lb and marks the final total as TBD at pickup.</small>
     </label>
     <label style="display:flex;flex-direction:column;gap:4px;font-size:13px">Note (optional)
       <input type="text" name="note" placeholder="e.g. Initial count, Jarred batch #4, Broken jar" style="padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit">
@@ -182,6 +196,20 @@
       <input type="checkbox" name="listed_on_shop" id="sm-shop" value="1" style="width:16px;height:16px;accent-color:var(--green)">
       Listed on Farm Stand
     </label>
+    <div class="sm-photo-box">
+      <small class="muted"><b>Product photo</b> (optional · JPEG, PNG, WebP)</small>
+      <div class="sm-photo-row">
+        <img id="sm-photo-preview" class="sm-photo-preview" alt="" hidden>
+        <div class="stack" style="gap:6px;flex:1;min-width:0">
+          <input type="file" name="photo_file" id="sm-photo-input" accept="image/jpeg,image/png,image/webp,image/*">
+          <label class="check-row" id="sm-photo-rm-wrap" style="font-size:12px" hidden>
+            <input type="checkbox" name="remove_photo" id="sm-photo-rm" value="1">
+            Remove current photo
+          </label>
+          <small id="sm-photo-hint" class="muted" hidden></small>
+        </div>
+      </div>
+    </div>
     <div class="row" style="justify-content:flex-end;margin-top:6px">
       <button type="button" class="btn" onclick="document.getElementById('stockm').close()">Cancel</button>
       <button type="submit" class="btn primary">Save stock</button>
@@ -303,6 +331,23 @@ function openStockModal(skuId, title, onHand, threshold, showQs, sellMode, costO
   document.getElementById('sm-shop').checked = Boolean(skuBtn && skuBtn.dataset.listedOnShop === '1');
   document.getElementById('sm-sellmode').value = sellMode || 'unit';
 
+  const photoVer = skuBtn ? (skuBtn.dataset.photoVersion || '') : '';
+  const pPrev = document.getElementById('sm-photo-preview');
+  const pIn = document.getElementById('sm-photo-input');
+  const pRmWrap = document.getElementById('sm-photo-rm-wrap');
+  const pRm = document.getElementById('sm-photo-rm');
+  const pHint = document.getElementById('sm-photo-hint');
+  if (pIn) pIn.value = '';
+  if (pRm) pRm.checked = false;
+  if (pHint) { pHint.hidden = true; pHint.textContent = ''; }
+  if (photoVer) {
+    if (pPrev) { pPrev.src = `/sku-photo/${skuId}?v=${encodeURIComponent(photoVer)}`; pPrev.hidden = false; }
+    if (pRmWrap) pRmWrap.hidden = false;
+  } else {
+    if (pPrev) { pPrev.removeAttribute('src'); pPrev.hidden = true; }
+    if (pRmWrap) pRmWrap.hidden = true;
+  }
+
   const costIn = document.getElementById('sm-cost');
   const costHint = document.getElementById('sm-cost-hint');
   const hasOverride = costOverrideCents !== null && costOverrideCents !== undefined;
@@ -360,6 +405,53 @@ function syncDeductPreview() {
   });
 }
 document.getElementById('sm-qty').addEventListener('input', syncDeductPreview);
+(function initPhotoPicker() {
+  const input = document.getElementById('sm-photo-input');
+  const preview = document.getElementById('sm-photo-preview');
+  const rm = document.getElementById('sm-photo-rm');
+  const hint = document.getElementById('sm-photo-hint');
+  if (!input || !preview) return;
+  input.addEventListener('change', () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (rm) rm.checked = false;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 640;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (w > maxSide || h > maxSide) {
+          if (w >= h) { h = Math.round(h * maxSide / w); w = maxSide; }
+          else { w = Math.round(w * maxSide / h); h = maxSide; }
+        }
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          canvas.toBlob(blob => {
+            if (blob && typeof DataTransfer !== 'undefined') {
+              const dt = new DataTransfer();
+              dt.items.add(new File([blob], 'photo.jpg', { type: 'image/jpeg' }));
+              input.files = dt.files;
+              preview.src = URL.createObjectURL(blob);
+              preview.hidden = false;
+              if (hint) { hint.textContent = `Resized to ${w}×${h} (${Math.max(1, Math.round(blob.size / 1024))} KB)`; hint.hidden = false; }
+            }
+          }, 'image/jpeg', 0.82);
+        } catch (_) {
+          preview.src = String(ev.target.result || '');
+          preview.hidden = false;
+        }
+      };
+      img.src = String(ev.target.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+})();
 function syncSellMode() {
   const sellMode = document.getElementById('sm-sellmode').value;
   const isLbStock = sellMode === 'lb_stock_lb';
@@ -369,6 +461,8 @@ function syncSellMode() {
   document.getElementById('sm-clabel').textContent = (sellMode === 'lb_stock_lb' || sellMode === 'lb_stock_unit') ? 'Cost per lb ($)' : 'Unit cost ($)';
   document.getElementById('sm-qty').step = isLbStock ? 'any' : '1';
   document.getElementById('sm-thresh').step = isLbStock ? 'any' : '1';
+  const modeHint = document.getElementById('sm-sellmode-hint');
+  if (modeHint) modeHint.hidden = sellMode !== 'lb_stock_unit';
   syncModeLabel();
 }
 async function loadStockHistory(skuId) {
@@ -425,16 +519,16 @@ function syncModeLabel() {
   const qty = document.getElementById('sm-qty');
   const unit = document.getElementById('sm-sellmode').value === 'lb_stock_lb' ? 'lb' : 'units';
   if (mode === 'set') {
-    lbl.textContent = 'New exact on-hand count (' + unit + ')';
+    lbl.textContent = 'New exact count (' + unit + ')';
     qty.placeholder = '';
     qty.value = currentOnHand;
   } else if (mode === 'restock') {
     lbl.textContent = (unit === 'lb' ? 'Pounds' : 'Units') + ' to add';
-    qty.placeholder = 'Leave blank to keep current stock';
+    qty.placeholder = 'Blank keeps current';
     qty.value = '';
   } else {
-    lbl.textContent = 'Change in ' + unit + ' (e.g. -2 for spoilage)';
-    qty.placeholder = 'Leave blank to keep current stock';
+    lbl.textContent = 'Change (' + unit + ', e.g. -2)';
+    qty.placeholder = 'Blank keeps current';
     qty.value = '';
   }
   syncDeductPreview();

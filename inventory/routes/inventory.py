@@ -3,8 +3,8 @@
 import math
 from urllib.parse import quote_plus
 
-from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import RedirectResponse, Response
 
 from inventory.cogs import (
     deduct_recipe_supplies_for_restock,
@@ -14,9 +14,12 @@ from inventory.cogs import (
 from inventory.db import get_connection
 from inventory.merchants import get_cogs_enabled, get_default_stock_mode
 from inventory.stock import (
+    MAX_PHOTO_BYTES,
     add_ledger_entry,
     delete_manual_stock_entry,
+    delete_sku_photo,
     fmt_qty,
+    get_sku_photo,
     list_sku_history,
     list_stock,
     set_cost_override,
@@ -24,10 +27,11 @@ from inventory.stock import (
     set_quick_sale_visibility,
     set_sell_mode,
     set_shop_listing,
+    set_sku_photo,
     set_stock_count,
     summarize_stock_valuation,
 )
-from inventory.web import Ctx, render, require, to_local
+from inventory.web import Ctx, NeedsLogin, _resolve_ctx, render, require, to_local
 
 router = APIRouter()
 
@@ -96,7 +100,7 @@ def inventory_page(
 
 
 @router.post("/inventory/stock")
-def inventory_update_stock(
+async def inventory_update_stock(
     sku_id: int = Form(...),
     mode: str = Form("restock"),
     quantity: str = Form(""),
@@ -109,6 +113,8 @@ def inventory_update_stock(
     shop_listing_present: str = Form(""),
     listed_on_shop: bool = Form(False),
     deduct_supplies: bool = Form(False),
+    remove_photo: bool = Form(False),
+    photo_file: UploadFile | None = File(None),
     note: str = Form(""),
     ctx: Ctx = Depends(require("inventory")),
 ):
@@ -133,6 +139,11 @@ def inventory_update_stock(
             set_shop_listing(ctx.merchant_id, sku_id, bool(listed_on_shop))
         if cost_present:
             set_cost_override(ctx.merchant_id, sku_id, parsed_cost)
+        if remove_photo:
+            delete_sku_photo(ctx.merchant_id, sku_id)
+        elif photo_file is not None and photo_file.filename:
+            raw_photo = await photo_file.read(MAX_PHOTO_BYTES + 1)
+            set_sku_photo(ctx.merchant_id, sku_id, raw_photo)
 
         if qty is not None:
             unit_lbl = "lb" if sell_mode == "lb_stock_lb" else "units"
@@ -196,6 +207,35 @@ def inventory_update_stock(
     except ValueError as exc:
         msg = f"Error: {exc}"
     return RedirectResponse(f"/inventory?msg={quote_plus(msg)}", status_code=303)
+
+
+@router.get("/sku-photo/{sku_id}")
+def sku_photo_get(request: Request, sku_id: int):
+    photo = get_sku_photo(sku_id)
+    if not photo:
+        raise HTTPException(status_code=404, detail="Photo not found.")
+    is_public = bool(
+        int(photo.get("active") or 0)
+        and int(photo.get("listed_on_shop") or 0)
+        and int(photo.get("shop_enabled") or 0)
+    )
+    if not is_public:
+        try:
+            ctx = _resolve_ctx(request)
+        except NeedsLogin:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+        if not ctx.is_admin and int(ctx.merchant_id) != int(photo["merchant_id"]):
+            raise HTTPException(status_code=404, detail="Photo not found.")
+    version = str(photo.get("photo_version") or "")
+    cache_scope = "public" if is_public else "private"
+    headers = {"Cache-Control": f"{cache_scope}, max-age=31536000, immutable"}
+    if version:
+        headers["ETag"] = f'"{version}"'
+    return Response(
+        content=bytes(photo["data"]),
+        media_type=str(photo["content_type"]),
+        headers=headers,
+    )
 
 
 @router.get("/api/stock/{sku_id}/history")

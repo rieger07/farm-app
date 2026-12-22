@@ -212,11 +212,13 @@ def _hydrate_orders(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[d
     marks = ",".join("?" * len(ids))
     item_rows = conn.execute(
         f"""
-        SELECT id, order_id, sku_id, name_snapshot, unit_label,
-               quantity, unit_price_cents, subtotal_cents, stock_ledger_id
-        FROM shop_order_items
-        WHERE order_id IN ({marks})
-        ORDER BY id ASC
+        SELECT i.id, i.order_id, i.sku_id, i.name_snapshot, i.unit_label,
+               i.quantity, i.unit_price_cents, i.subtotal_cents, i.stock_ledger_id,
+               COALESCE(s.sell_mode, 'unit') AS sell_mode
+        FROM shop_order_items i
+        LEFT JOIN skus s ON s.id = i.sku_id
+        WHERE i.order_id IN ({marks})
+        ORDER BY i.id ASC
         """,
         ids,
     ).fetchall()
@@ -226,6 +228,8 @@ def _hydrate_orders(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[d
         d["quantity"] = fmt_qty(d["quantity"])
         d["unit_price_cents"] = int(d["unit_price_cents"] or 0)
         d["subtotal_cents"] = int(d["subtotal_cents"] or 0)
+        d["sell_mode"] = str(d.get("sell_mode") or "unit")
+        d["priced_by_weight"] = d["sell_mode"] == "lb_stock_unit"
         by_order.setdefault(int(d["order_id"]), []).append(d)
     for o in orders:
         oid = int(o["id"])
@@ -234,6 +238,8 @@ def _hydrate_orders(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[d
         o["item_count"] = len(items)
         o["total_cents"] = int(o["total_cents"] or 0)
         o["total_dollars"] = round(o["total_cents"] / 100.0, 2)
+        o["has_weight_items"] = any(it["priced_by_weight"] for it in items)
+        o["all_weight_items"] = bool(items) and all(it["priced_by_weight"] for it in items)
     return orders
 
 
@@ -428,6 +434,7 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
             """
             SELECT s.id, s.name, s.variant_name, s.category, s.price_cents,
                    COALESCE(s.sell_mode, 'unit') AS sell_mode,
+                   COALESCE(s.photo_version, '') AS photo_version,
                    COALESCE(SUM(l.delta), 0) AS on_hand
             FROM skus s
             LEFT JOIN stock_ledger l ON l.sku_id = s.id
@@ -457,6 +464,7 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
         if category and category not in seen_cats:
             seen_cats.add(category)
             categories.append(category)
+        is_by_weight = sell_mode == "lb_stock_unit"
         products.append(
             {
                 "id": int(sr["id"]),
@@ -467,7 +475,9 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
                 "price_cents": price_cents,
                 "price_dollars": round(price_cents / 100.0, 2),
                 "sell_mode": sell_mode,
-                "unit_label": "lb" if sell_mode == "lb_stock_lb" else "each",
+                "unit_label": "lb" if sell_mode in ("lb_stock_lb", "lb_stock_unit") else "each",
+                "priced_by_weight": is_by_weight,
+                "photo_version": str(sr["photo_version"] or ""),
                 "on_hand": on_hand,
                 "max_order_qty": max_qty,
                 "in_stock": max_qty >= 1,
@@ -650,10 +660,11 @@ def create_public_shop_order_atomic(
                 raise ValueError("One of the requested items is no longer listed for sale.")
 
             sell_mode = str(sku_row["sell_mode"] or "unit")
+            is_by_weight = sell_mode == "lb_stock_unit"
             name = str(sku_row["name"] or "").strip()
             variant = str(sku_row["variant_name"] or "").strip()
             label = name + (f" · {variant}" if variant else "")
-            unit_label = "lb" if sell_mode == "lb_stock_lb" else "each"
+            unit_label = "lb" if sell_mode in ("lb_stock_lb", "lb_stock_unit") else "each"
 
             if sell_mode == "lb_stock_lb":
                 qty = fmt_qty(raw_qty)
@@ -671,20 +682,21 @@ def create_public_shop_order_atomic(
                 (sku_id,),
             ).fetchone()
             on_hand = float(stock_row["on_hand"] or 0.0)
-            needed = 1.0 if sell_mode == "lb_stock_unit" else float(qty)
+            needed = float(qty)
             if on_hand + 1e-6 < needed:
                 avail = fmt_qty(max(0.0, on_hand))
                 raise ValueError(f"Only {avail} left in stock for {label}.")
 
             unit_price_cents = int(sku_row["price_cents"] or 0)
-            subtotal_cents = round(float(qty) * unit_price_cents)
-            stock_delta = -1 if sell_mode == "lb_stock_unit" else -qty
+            subtotal_cents = 0 if is_by_weight else round(float(qty) * unit_price_cents)
+            stock_delta = -qty
             total_cents += subtotal_cents
             validated_items.append(
                 {
                     "sku_id": sku_id,
                     "name_snapshot": label,
                     "unit_label": unit_label,
+                    "priced_by_weight": is_by_weight,
                     "quantity": qty,
                     "unit_price_cents": unit_price_cents,
                     "subtotal_cents": subtotal_cents,
@@ -760,6 +772,7 @@ def create_public_shop_order_atomic(
                     "sku_id": it["sku_id"],
                     "name_snapshot": it["name_snapshot"],
                     "unit_label": it["unit_label"],
+                    "priced_by_weight": bool(it["priced_by_weight"]),
                     "quantity": it["quantity"],
                     "unit_price_cents": it["unit_price_cents"],
                     "subtotal_cents": it["subtotal_cents"],
@@ -779,6 +792,14 @@ def create_public_shop_order_atomic(
         conn.close()
 
     total_dollars = round(total_cents / 100.0, 2)
+    has_weight_items = any(it["priced_by_weight"] for it in out_items)
+    all_weight_items = bool(out_items) and all(it["priced_by_weight"] for it in out_items)
+    if all_weight_items:
+        ntfy_total = "TBD by weight"
+    elif has_weight_items:
+        ntfy_total = f"${total_dollars:.2f} + weight items"
+    else:
+        ntfy_total = f"${total_dollars:.2f}"
     try:
         item_summary = ", ".join(f"{it['quantity']}× {it['name_snapshot']}" for it in out_items[:4])
         if len(out_items) > 4:
@@ -786,7 +807,7 @@ def create_public_shop_order_atomic(
         notify_merchant_ntfy_async(
             merchant_id,
             f"New Farm Stand Hold #{order_code}",
-            f"{clean_customer} · ${total_dollars:.2f} · {fulfillment_label}\n{item_summary}",
+            f"{clean_customer} · {ntfy_total} · {fulfillment_label}\n{item_summary}",
             click_url=shop_manage_url,
             tags="shopping_cart,package",
         )
@@ -804,6 +825,8 @@ def create_public_shop_order_atomic(
         "payment_method": clean_payment,
         "total_cents": total_cents,
         "total_dollars": total_dollars,
+        "has_weight_items": has_weight_items,
+        "all_weight_items": all_weight_items,
         "venmo_handle": settings["venmo_handle"],
         "paypal_handle": settings["paypal_handle"],
         "merchant_name": settings["merchant_name"],
