@@ -110,11 +110,14 @@
           <span class="pill gray">Prefers {{ (o.payment_method or 'venmo')|title }}</span>
           {% if o.created_at %}<span>{{ o.created_at[:16].replace('T', ' ') }}</span>{% endif %}
           {% if o.status == 'held' and o.expires_at %}<span class="pill amber">Expires {{ o.expires_at[:16].replace('T', ' ') }}</span>{% endif %}
+          {% if o.has_weight_items and o.status in ('held', 'packed') %}<span class="pill amber">Weigh at pickup</span>{% endif %}
         </div>
       </div>
       <div class="text-right">
-        <div class="shop-order-total">{{ o.total_cents|money }}</div>
-        <small>{{ 'Paid' if o.payment_status == 'paid' else 'Unpaid hold' }}</small>
+        <div class="shop-order-total">
+          {% if o.all_weight_items %}TBD{% elif o.has_weight_items %}{{ o.total_cents|money }} + wt{% else %}{{ o.total_cents|money }}{% endif %}
+        </div>
+        <small>{{ 'Paid' if o.payment_status == 'paid' else ('Confirm weight at pickup' if o.has_weight_items else 'Unpaid hold') }}</small>
       </div>
     </div>
 
@@ -125,8 +128,13 @@
     <div class="shop-order-items">
       {% for it in o["items"] %}
       <div class="shop-order-item">
+        {% if it.priced_by_weight %}
+        <span><b>{{ it.quantity }}×</b> {{ it.name_snapshot or it.name }} <small class="inline">({{ it.unit_price_cents|money }}/lb)</small></span>
+        <b class="muted">By weight</b>
+        {% else %}
         <span><b>{{ it.quantity }}×</b> {{ it.name_snapshot or it.name }}{% if it.unit_label %} <small class="inline">({{ it.unit_label }})</small>{% endif %}</span>
         <b>{{ it.subtotal_cents|money }}</b>
+        {% endif %}
       </div>
       {% else %}
       <small class="muted">No item lines recorded.</small>
@@ -258,16 +266,19 @@
       </div>
       <form method="post" action="/farm-stand/listings" class="stack">
         {% if products %}
+        {% set has_any_photos = products | selectattr('photo_version') | list | length > 0 %}
         <div class="shop-listing-grid">
           {% for p in products %}
           <label class="shop-listing-item">
             <input type="checkbox" name="listed_sku_ids" value="{{ p.id }}" class="shop-listing-cb"{{ ' checked' if p.listed_on_shop }}>
+            {% if p.photo_version %}<img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="" class="sku-thumb-sm" loading="lazy">{% elif has_any_photos %}<span class="sku-thumb-sm sku-thumb-empty" aria-hidden="true"></span>{% endif %}
             <div class="shop-listing-info">
               <b>{{ p.name }}{% if p.variant_name %} · {{ p.variant_name }}{% endif %}</b>
               <small>
                 {{ p.price_cents|money }}{% if p.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}
                 · {{ p.on_hand }} {{ p.stock_unit }}
               </small>
+              {% if p.sell_mode == 'lb_stock_unit' %}<small class="muted">Priced by weight at pickup</small>{% endif %}
               {% if p.category %}<small class="muted">{{ p.category }}</small>{% endif %}
             </div>
           </label>

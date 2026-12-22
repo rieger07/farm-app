@@ -709,6 +709,220 @@ class ShopStorefrontTest(unittest.TestCase):
             )
             self.assertEqual(r_known_email.status_code, 200, r_known_email.text)
 
+    def test_by_weight_unit_stock_pricing_and_hold_quantity(self):
+        chicken_id = _insert_sku(
+            self.mid,
+            name="Whole Chicken",
+            sku_code="POULT-CHK",
+            price_cents=500,
+            on_hand=6,
+            category="Poultry",
+            sell_mode="lb_stock_unit",
+            listed_on_shop=1,
+        )
+        turkey_id = _insert_sku(
+            self.mid,
+            name="Whole Turkey",
+            sku_code="POULT-TRK",
+            price_cents=500,
+            on_hand=3,
+            category="Poultry",
+            sell_mode="lb_stock_unit",
+            listed_on_shop=1,
+        )
+        save_shop_settings(
+            self.mid,
+            shop_enabled=True,
+            shop_slug="poultry-stand",
+            shop_porch_enabled=True,
+            shop_market_hold_enabled=False,
+        )
+
+        # Public shop metadata and HTML show $/lb and by-weight note
+        shop = get_public_shop_by_slug("poultry-stand")
+        self.assertIsNotNone(shop)
+        by_id = {p["id"]: p for p in shop["products"]}
+        self.assertEqual(by_id[chicken_id]["unit_label"], "lb")
+        self.assertTrue(by_id[chicken_id]["priced_by_weight"])
+        self.assertEqual(by_id[turkey_id]["unit_label"], "lb")
+        self.assertTrue(by_id[turkey_id]["priced_by_weight"])
+
+        r_pub = self.anon_il.get("/shop/poultry-stand")
+        self.assertEqual(r_pub.status_code, 200)
+        self.assertIn("$5.00", r_pub.text)
+        self.assertIn("/lb", r_pub.text)
+        self.assertIn("Sold per bird by weight · price varies by available stock", r_pub.text)
+
+        # Over-reserving more birds than on hand is rejected (409)
+        r_over = self.anon_il.post(
+            "/api/shop/poultry-stand/order",
+            json={
+                "customer_name": "Too Many",
+                "customer_phone": "555-222-3333",
+                "fulfillment_type": "porch",
+                "payment_method": "cash",
+                "items": [{"sku_id": turkey_id, "quantity": 4}],
+            },
+        )
+        self.assertEqual(r_over.status_code, 409)
+
+        # Mixed order (fixed eggs + 5 whole chickens): deducts 5 chickens, excludes chicken from fixed total
+        with patch("inventory.shop.notify_merchant_ntfy_async"):
+            r_mixed = self.anon_il.post(
+                "/api/shop/poultry-stand/order",
+                headers={"x-forwarded-for": "203.0.113.80"},
+                json={
+                    "customer_name": "Chris Bird",
+                    "customer_phone": "555-444-5555",
+                    "fulfillment_type": "porch",
+                    "payment_method": "venmo",
+                    "items": [
+                        {"sku_id": self.eggs_id, "quantity": 2},
+                        {"sku_id": chicken_id, "quantity": 5},
+                    ],
+                },
+            )
+        self.assertEqual(r_mixed.status_code, 200, r_mixed.text)
+        mixed = r_mixed.json()
+        self.assertEqual(mixed["total_cents"], 1200)
+        self.assertTrue(mixed["has_weight_items"])
+        self.assertFalse(mixed["all_weight_items"])
+        chicken_line = next(it for it in mixed["items"] if it["sku_id"] == chicken_id)
+        self.assertEqual(chicken_line["unit_label"], "lb")
+        self.assertTrue(chicken_line["priced_by_weight"])
+        self.assertEqual(chicken_line["subtotal_cents"], 0)
+        self.assertEqual(chicken_line["quantity"], 5)
+
+        # Verify all 5 whole chickens were deducted from stock_ledger (6 - 5 = 1 left)
+        self.assertEqual(_on_hand_for(self.mid, chicken_id), 1.0)
+
+        # Weight-only order
+        with patch("inventory.shop.notify_merchant_ntfy_async"):
+            r_wt = self.anon_il.post(
+                "/api/shop/poultry-stand/order",
+                headers={"x-forwarded-for": "203.0.113.81"},
+                json={
+                    "customer_name": "Pat Turkey",
+                    "customer_email": "pat.turkey@example.com",
+                    "fulfillment_type": "porch",
+                    "payment_method": "cash",
+                    "items": [{"sku_id": turkey_id, "quantity": 2}],
+                },
+            )
+        self.assertEqual(r_wt.status_code, 200, r_wt.text)
+        wt = r_wt.json()
+        self.assertEqual(wt["total_cents"], 0)
+        self.assertTrue(wt["has_weight_items"])
+        self.assertTrue(wt["all_weight_items"])
+
+        self.assertEqual(_on_hand_for(self.mid, turkey_id), 1.0)
+
+        # Merchant Farm Stand page shows Weigh at pickup badge, By weight line, and TBD total
+        r_admin = self.owner_il.get("/farm-stand")
+        self.assertEqual(r_admin.status_code, 200)
+        self.assertIn("Weigh at pickup", r_admin.text)
+        self.assertIn("By weight", r_admin.text)
+        self.assertIn("+ wt", r_admin.text)
+        self.assertIn("TBD", r_admin.text)
+
+    def test_sku_photo_upload_visibility_and_delete(self):
+        # Minimal valid 1x1 PNG
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+            b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        # Reject non-image payload
+        r_bad = self.owner_il.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(self.honey_id),
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+            },
+            files={"photo_file": ("bad.txt", b"not an image", "text/plain")},
+        )
+        self.assertEqual(r_bad.status_code, 303)
+        self.assertIn("Unsupported+image+format", r_bad.headers.get("location", ""))
+
+        # Upload valid PNG to unlisted SKU (self.honey_id)
+        r_up = self.owner_il.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(self.honey_id),
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+            },
+            files={"photo_file": ("honey.png", png_bytes, "image/png")},
+        )
+        self.assertEqual(r_up.status_code, 303)
+        self.assertNotIn("Error", r_up.headers.get("location", ""))
+
+        honey_row = next(r for r in list_stock(self.mid) if r["id"] == self.honey_id)
+        self.assertTrue(honey_row["photo_version"])
+
+        # Owner sees photo (private cache since unlisted)
+        r_owner = self.owner_il.get(f"/sku-photo/{self.honey_id}?v={honey_row['photo_version']}")
+        self.assertEqual(r_owner.status_code, 200)
+        self.assertEqual(r_owner.headers.get("content-type"), "image/png")
+        self.assertIn("private", r_owner.headers.get("cache-control", ""))
+
+        # Anonymous user cannot view unlisted SKU photo
+        r_anon_hidden = self.anon_il.get(f"/sku-photo/{self.honey_id}")
+        self.assertEqual(r_anon_hidden.status_code, 404)
+
+        # Other workspace cannot view unlisted SKU photo
+        other_il = TestClient(inventory_app, follow_redirects=False)
+        self.assertEqual(
+            other_il.post("/login", data={"username": "owner2", "password": "secret123"}).status_code,
+            303,
+        )
+        self.assertEqual(other_il.get(f"/sku-photo/{self.honey_id}").status_code, 404)
+
+        # List on enabled shop -> public photo works & thumbnails render
+        save_shop_settings(
+            self.mid,
+            shop_enabled=True,
+            shop_slug="photo-stand",
+            shop_porch_enabled=True,
+            shop_market_hold_enabled=False,
+        )
+        r_pub_upload = self.owner_il.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(self.eggs_id),
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+                "shop_listing_present": "1",
+                "listed_on_shop": "1",
+            },
+            files={"photo_file": ("eggs.png", png_bytes, "image/png")},
+        )
+        self.assertEqual(r_pub_upload.status_code, 303)
+        eggs_row = next(r for r in list_stock(self.mid) if r["id"] == self.eggs_id)
+        r_anon_pub = self.anon_il.get(f"/sku-photo/{self.eggs_id}?v={eggs_row['photo_version']}")
+        self.assertEqual(r_anon_pub.status_code, 200)
+        self.assertIn("public", r_anon_pub.headers.get("cache-control", ""))
+
+        self.assertIn(f"/sku-photo/{self.eggs_id}?v={eggs_row['photo_version']}", self.owner_il.get("/inventory").text)
+        self.assertIn(f"/sku-photo/{self.eggs_id}?v={eggs_row['photo_version']}", self.owner_il.get("/farm-stand").text)
+        self.assertIn(f"/sku-photo/{self.eggs_id}?v={eggs_row['photo_version']}", self.anon_il.get("/shop/photo-stand").text)
+
+        # Remove photo
+        r_rm = self.owner_il.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(self.eggs_id),
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+                "remove_photo": "1",
+            },
+        )
+        self.assertEqual(r_rm.status_code, 303)
+        eggs_after = next(r for r in list_stock(self.mid) if r["id"] == self.eggs_id)
+        self.assertEqual(eggs_after["photo_version"], "")
+        self.assertEqual(self.owner_il.get(f"/sku-photo/{self.eggs_id}").status_code, 404)
+
 
 class UnifiedTaxPacketTest(unittest.TestCase):
     def setUp(self):
