@@ -783,6 +783,87 @@ class MerchantSitesTest(unittest.TestCase):
             404,
         )
 
+    def test_hero_style_options_and_rendering(self):
+        # Migration 0024 adds merchant_sites.hero_style defaulting to 'banner'
+        conn = get_connection()
+        try:
+            cols = {
+                str(r["name"]): r
+                for r in conn.execute("PRAGMA table_info(merchant_sites)").fetchall()
+            }
+            self.assertIn("hero_style", cols)
+            self.assertEqual(str(cols["hero_style"]["dflt_value"]).strip("'\""), "banner")
+        finally:
+            conn.close()
+
+        slug = self._enable_site(slug="hero-farm")
+
+        # Upload both logo and hero so we can verify no duplicate hero logo is rendered
+        self.assertEqual(
+            self.owner_il.post(
+                "/website/media",
+                data={"slot": "logo", "caption": "Farm logo"},
+                files={"photo_file": ("logo.png", _TINY_PNG, "image/png")},
+            ).status_code,
+            303,
+        )
+        self.assertEqual(
+            self.owner_il.post(
+                "/website/media",
+                data={"slot": "hero", "caption": "Farm banner"},
+                files={"photo_file": ("hero.png", _TINY_PNG, "image/png")},
+            ).status_code,
+            303,
+        )
+
+        # /website renders the hero_style selector with all three choices
+        r_admin = self.owner_il.get("/website")
+        self.assertEqual(r_admin.status_code, 200)
+        self.assertIn('name="hero_style"', r_admin.text)
+        for opt in ("banner", "above", "split"):
+            self.assertIn(f'value="{opt}"', r_admin.text)
+
+        # Default and explicit valid styles render the corresponding hero class without duplicate logo
+        expected_classes = (
+            ("banner", "fsite-hero-banner"),
+            ("above", "fsite-hero-above"),
+            ("split", "fsite-hero-split"),
+        )
+        for style_key, expected_cls in expected_classes:
+            r_save = self.owner_il.post(
+                "/website/settings",
+                data={
+                    "site_enabled": "1",
+                    "shop_slug": slug,
+                    "theme_key": "meadow",
+                    "hero_style": style_key,
+                    "display_name": "Hero Farm",
+                },
+            )
+            self.assertEqual(r_save.status_code, 303)
+            self.assertNotIn("Error", r_save.headers.get("location", ""))
+
+            r_pub = self.anon_il.get(f"/f/{slug}")
+            self.assertEqual(r_pub.status_code, 200)
+            self.assertIn(expected_cls, r_pub.text)
+            self.assertNotIn("fsite-hero-logo", r_pub.text)
+            # Logo remains present in the header bar
+            self.assertIn('class="fsite-logo"', r_pub.text)
+
+        # Invalid hero_style is rejected with an error notice
+        r_bad = self.owner_il.post(
+            "/website/settings",
+            data={
+                "site_enabled": "1",
+                "shop_slug": slug,
+                "theme_key": "meadow",
+                "hero_style": "bogus",
+                "display_name": "Hero Farm",
+            },
+        )
+        self.assertEqual(r_bad.status_code, 303)
+        self.assertIn("Error", r_bad.headers.get("location", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

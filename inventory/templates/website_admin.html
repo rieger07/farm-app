@@ -93,6 +93,14 @@
           {% endfor %}
         </div>
       </label>
+      <label>Hero banner style
+        <select name="hero_style" id="fsite-hero-style-select">
+          {% for h_key, h_label in hero_styles.items() %}
+          <option value="{{ h_key }}"{{ ' selected' if (site.hero_style or 'banner') == h_key }}>{{ h_label }}</option>
+          {% endfor %}
+        </select>
+        <small class="muted">Controls how your Hero Banner image displays at the top of your site.</small>
+      </label>
       <label>Farm display name
         <input type="text" name="display_name" value="{{ site.display_name }}" placeholder="{{ site.merchant_name }}" maxlength="120">
       </label>

@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from inventory.sites import (
     InquiryRateLimitError,
+    SITE_HERO_STYLES,
     SITE_THEMES,
     count_listed_skus,
     count_new_site_inquiries,
@@ -83,6 +84,7 @@ def website_admin_page(
         "website",
         site=site,
         themes=SITE_THEMES,
+        hero_styles=SITE_HERO_STYLES,
         site_url=f"{base}/f/{slug}" if slug else "",
         shop_url=f"{base}/shop/{slug}" if slug else "",
         logo_media=media["logo"],
@@ -108,6 +110,7 @@ async def website_save_settings(
             site_enabled=_form_checked(form.get("site_enabled")),
             shop_slug=str(form.get("shop_slug") or ""),
             theme_key=str(form.get("theme_key") or "meadow"),
+            hero_style=str(form.get("hero_style") or "banner"),
             display_name=str(form.get("display_name") or ""),
             tagline=str(form.get("tagline") or ""),
             about_title=str(form.get("about_title") or "About Our Farm"),
