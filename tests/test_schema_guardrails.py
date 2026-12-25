@@ -281,7 +281,7 @@ class SchemaGuardrailsTest(unittest.TestCase):
             self.assertTrue({"farm_notes", "farm_note_comments"}.issubset(tables))
             self.assertIn("animal_health_events", tables)
             self.assertTrue(
-                {"consumables", "consumable_ledger", "sku_cost_profiles", "sku_recipe_items"}.issubset(tables)
+                {"consumables", "consumable_ledger", "sku_cost_profiles", "sku_recipe_items", "sku_component_items"}.issubset(tables)
             )
             si_cols = {r["name"] for r in c2.execute("PRAGMA table_info(sale_items)").fetchall()}
             self.assertIn("unit_cost_mills", si_cols)
@@ -290,6 +290,8 @@ class SchemaGuardrailsTest(unittest.TestCase):
             self.assertTrue({"shop_orders", "shop_order_items"}.issubset(tables))
             so_cols = {r["name"] for r in c2.execute("PRAGMA table_info(shop_orders)").fetchall()}
             self.assertTrue({"client_ip", "expires_at", "cancel_reason"}.issubset(so_cols))
+            sl_cols = {r["name"] for r in c2.execute("PRAGMA table_info(stock_ledger)").fetchall()}
+            self.assertIn("parent_ledger_id", sl_cols)
 
             ha_cols = {r["name"] for r in c2.execute("PRAGMA table_info(herd_animals)").fetchall()}
             self.assertTrue(
