@@ -22,6 +22,11 @@ SITE_THEMES: dict[str, str] = {
     "slate": "Slate & Cream",
     "harvest": "Harvest Amber",
 }
+SITE_HERO_STYLES: dict[str, str] = {
+    "banner": "Full-bleed banner (text over image)",
+    "above": "Wide banner above intro",
+    "split": "Split side-by-side",
+}
 SITE_MEDIA_SLOTS = ("logo", "hero", "gallery")
 MAX_GALLERY_MEDIA = 6
 MAX_HIGHLIGHTS = 12
@@ -110,6 +115,7 @@ def _site_select_sql(where_clause: str) -> str:
             COALESCE(m.shop_enabled, 0) AS shop_enabled,
             COALESCE(s.site_enabled, 0) AS site_enabled,
             COALESCE(NULLIF(s.theme_key, ''), 'meadow') AS theme_key,
+            COALESCE(NULLIF(s.hero_style, ''), 'banner') AS hero_style,
             COALESCE(s.display_name, '') AS display_name,
             COALESCE(s.tagline, '') AS tagline,
             COALESCE(NULLIF(s.about_title, ''), 'About Our Farm') AS about_title,
@@ -138,6 +144,8 @@ def _site_select_sql(where_clause: str) -> str:
 def _build_site_dict(row: sqlite3.Row | dict, *, public_view: bool = False) -> dict:
     raw_theme = str(row["theme_key"] or "meadow").strip().lower()
     theme_key = raw_theme if raw_theme in SITE_THEMES else "meadow"
+    raw_hero_style = str(row["hero_style"] or "banner").strip().lower()
+    hero_style = raw_hero_style if raw_hero_style in SITE_HERO_STYLES else "banner"
     merchant_name = str(row["merchant_name"] or "").strip()
     raw_display_name = str(row["display_name"] or "").strip()
     display_name = (raw_display_name or merchant_name) if public_view else raw_display_name
@@ -166,6 +174,7 @@ def _build_site_dict(row: sqlite3.Row | dict, *, public_view: bool = False) -> d
         "shop_enabled": bool(int(row["shop_enabled"] or 0)),
         "site_enabled": bool(int(row["site_enabled"] or 0)),
         "theme_key": theme_key,
+        "hero_style": hero_style,
         "display_name": display_name,
         "effective_name": raw_display_name or merchant_name,
         "tagline": str(row["tagline"] or "").strip(),
@@ -228,6 +237,7 @@ def save_site_settings(
     site_enabled: bool,
     shop_slug: str = "",
     theme_key: str = "meadow",
+    hero_style: str = "banner",
     display_name: str = "",
     tagline: str = "",
     about_title: str = "About Our Farm",
@@ -253,6 +263,9 @@ def save_site_settings(
     clean_theme = str(theme_key or "meadow").strip().lower()
     if clean_theme not in SITE_THEMES:
         raise ValueError("Please choose a valid website theme.")
+    clean_hero_style = str(hero_style or "banner").strip().lower()
+    if clean_hero_style not in SITE_HERO_STYLES:
+        raise ValueError("Please choose a valid hero layout.")
 
     clean_display_name = str(display_name or "").strip()[:120]
     clean_tagline = str(tagline or "").strip()[:240]
@@ -314,15 +327,16 @@ def save_site_settings(
             conn.execute(
                 """
                 INSERT INTO merchant_sites (
-                    merchant_id, site_enabled, theme_key, display_name, tagline,
+                    merchant_id, site_enabled, theme_key, hero_style, display_name, tagline,
                     about_title, about_body, highlights_json, announcement_text, announcement_url,
                     show_shop_preview, show_markets, farm_address, farm_hours, maps_url,
                     contact_email, contact_phone, contact_form_enabled,
                     social_instagram, social_facebook, faq_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(merchant_id) DO UPDATE SET
                     site_enabled = excluded.site_enabled,
                     theme_key = excluded.theme_key,
+                    hero_style = excluded.hero_style,
                     display_name = excluded.display_name,
                     tagline = excluded.tagline,
                     about_title = excluded.about_title,
@@ -347,6 +361,7 @@ def save_site_settings(
                     int(merchant_id),
                     1 if enabled else 0,
                     clean_theme,
+                    clean_hero_style,
                     clean_display_name,
                     clean_tagline,
                     clean_about_title,

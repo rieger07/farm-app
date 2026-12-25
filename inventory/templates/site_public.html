@@ -54,12 +54,57 @@
 
   <main id="top">
     <!-- Hero -->
+    {% set _hero_style = site.hero_style or 'banner' %}
+    {% if hero_media and _hero_style == 'banner' %}
+    <section class="fsite-hero fsite-hero-banner">
+      <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.caption or _farm_name }}" class="fsite-hero-bg">
+      <div class="fsite-container fsite-hero-inner">
+        <div class="fsite-hero-copy">
+          <h1 class="fsite-hero-title">{{ _farm_name }}</h1>
+          {% if site.tagline %}
+          <p class="fsite-hero-tagline">{{ site.tagline }}</p>
+          {% endif %}
+          <div class="fsite-hero-actions">
+            {% if site.shop_enabled and shop_url %}
+            <a href="{{ shop_url }}" class="fsite-btn-primary">Shop Farm Stand →</a>
+            {% endif %}
+            {% if _has_contact %}
+            <a href="#contact" class="fsite-btn-secondary">Get in Touch</a>
+            {% elif _has_markets %}
+            <a href="#markets" class="fsite-btn-secondary">Find Us</a>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </section>
+    {% elif hero_media and _hero_style == 'above' %}
+    <section class="fsite-hero fsite-hero-above">
+      <div class="fsite-hero-strip">
+        <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.caption or _farm_name }}" class="fsite-hero-strip-img">
+      </div>
+      <div class="fsite-container fsite-hero-inner fsite-hero-above-copy">
+        <div class="fsite-hero-copy">
+          <h1 class="fsite-hero-title">{{ _farm_name }}</h1>
+          {% if site.tagline %}
+          <p class="fsite-hero-tagline">{{ site.tagline }}</p>
+          {% endif %}
+          <div class="fsite-hero-actions">
+            {% if site.shop_enabled and shop_url %}
+            <a href="{{ shop_url }}" class="fsite-btn-primary">Shop Farm Stand →</a>
+            {% endif %}
+            {% if _has_contact %}
+            <a href="#contact" class="fsite-btn-secondary">Get in Touch</a>
+            {% elif _has_markets %}
+            <a href="#markets" class="fsite-btn-secondary">Find Us</a>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+    </section>
+    {% else %}
     <section class="fsite-hero">
       <div class="fsite-container fsite-hero-inner{{ ' fsite-hero-split' if hero_media else '' }}">
         <div class="fsite-hero-copy">
-          {% if logo_media %}
-          <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="{{ _farm_name }}" class="fsite-hero-logo">
-          {% endif %}
           <h1 class="fsite-hero-title">{{ _farm_name }}</h1>
           {% if site.tagline %}
           <p class="fsite-hero-tagline">{{ site.tagline }}</p>
@@ -82,6 +127,7 @@
         {% endif %}
       </div>
     </section>
+    {% endif %}
 
     <!-- About Us -->
     {% if _has_about %}
