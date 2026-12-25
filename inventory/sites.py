@@ -1,0 +1,861 @@
+"""Merchant public farm websites (/f/{slug}), media, marketplace schedule, and contact inquiries."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+from urllib.parse import urlsplit
+
+from inventory.db import get_connection
+from inventory.shop import _SLUG_RE, _generate_unique_slug, _is_valid_email
+from inventory.stock import MAX_PHOTO_BYTES, _detect_image_mime, fmt_qty
+from shared.bridge import notify_merchant_ntfy_async
+from shared.db import is_demo_request
+
+SITE_THEMES: dict[str, str] = {
+    "meadow": "Meadow Green",
+    "barnwood": "Barnwood Warm",
+    "slate": "Slate & Cream",
+    "harvest": "Harvest Amber",
+}
+SITE_MEDIA_SLOTS = ("logo", "hero", "gallery")
+MAX_GALLERY_MEDIA = 6
+MAX_HIGHLIGHTS = 12
+MAX_FAQ_ITEMS = 12
+INQUIRY_STATUSES = ("new", "read", "archived")
+CONTACT_RATE_LIMIT = 5
+CONTACT_RATE_WINDOW_SECONDS = 600
+
+
+class InquiryRateLimitError(ValueError):
+    """Raised when a client IP exceeds the contact form rate limit."""
+
+
+def _now() -> str:
+    return datetime.utcnow().isoformat(timespec="seconds")
+
+
+def _validate_http_url(raw: str | None, field_label: str) -> str:
+    """Allow blank values or strict http:// / https:// URLs only."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > 500:
+        raise ValueError(f"{field_label} must be 500 characters or fewer.")
+    if any(ord(ch) < 32 for ch in cleaned) or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"{field_label} must be a valid http:// or https:// URL.")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{field_label} must start with http:// or https://.")
+    return cleaned
+
+
+def _parse_highlights(raw_text: str | None) -> list[str]:
+    """Split comma/newline separated highlights into up to 12 clean entries."""
+    items: list[str] = []
+    for part in re.split(r"[\r\n,]+", str(raw_text or "")):
+        txt = part.strip()[:80]
+        if txt:
+            items.append(txt)
+        if len(items) >= MAX_HIGHLIGHTS:
+            break
+    return items
+
+
+def _parse_faq_pairs(questions: list[str], answers: list[str]) -> list[dict[str, str]]:
+    """Pair faq_q / faq_a inputs, keeping up to 12 non-empty Q&A items."""
+    out: list[dict[str, str]] = []
+    for raw_q, raw_a in zip(questions, answers):
+        q = str(raw_q or "").strip()[:200]
+        a = str(raw_a or "").strip()[:1000]
+        if q and a:
+            out.append({"q": q, "a": a})
+        if len(out) >= MAX_FAQ_ITEMS:
+            break
+    return out
+
+
+def _safe_json_list(raw: str | None) -> list:
+    try:
+        parsed = json.loads(str(raw or "[]"))
+        return parsed if isinstance(parsed, list) else []
+    except (TypeError, ValueError):
+        return []
+
+
+def _split_paragraphs(body: str) -> list[str]:
+    txt = str(body or "").strip()
+    if not txt:
+        return []
+    return [p.strip() for p in re.split(r"(?:\r?\n\s*){2,}", txt) if p.strip()]
+
+
+def _bump_site_updated_at(conn: sqlite3.Connection, merchant_id: int, now_iso: str) -> None:
+    conn.execute(
+        "UPDATE merchant_sites SET updated_at = ? WHERE merchant_id = ?",
+        (now_iso, int(merchant_id)),
+    )
+
+
+def _site_select_sql(where_clause: str) -> str:
+    return f"""
+        SELECT
+            m.id AS merchant_id,
+            m.name AS merchant_name,
+            COALESCE(m.shop_slug, '') AS shop_slug,
+            COALESCE(m.shop_enabled, 0) AS shop_enabled,
+            COALESCE(s.site_enabled, 0) AS site_enabled,
+            COALESCE(NULLIF(s.theme_key, ''), 'meadow') AS theme_key,
+            COALESCE(s.display_name, '') AS display_name,
+            COALESCE(s.tagline, '') AS tagline,
+            COALESCE(NULLIF(s.about_title, ''), 'About Our Farm') AS about_title,
+            COALESCE(s.about_body, '') AS about_body,
+            COALESCE(s.highlights_json, '[]') AS highlights_json,
+            COALESCE(s.announcement_text, '') AS announcement_text,
+            COALESCE(s.announcement_url, '') AS announcement_url,
+            COALESCE(s.show_shop_preview, 1) AS show_shop_preview,
+            COALESCE(s.show_markets, 1) AS show_markets,
+            COALESCE(s.farm_address, '') AS farm_address,
+            COALESCE(s.farm_hours, '') AS farm_hours,
+            COALESCE(s.maps_url, '') AS maps_url,
+            COALESCE(s.contact_email, '') AS contact_email,
+            COALESCE(s.contact_phone, '') AS contact_phone,
+            COALESCE(s.contact_form_enabled, 1) AS contact_form_enabled,
+            COALESCE(s.social_instagram, '') AS social_instagram,
+            COALESCE(s.social_facebook, '') AS social_facebook,
+            COALESCE(s.faq_json, '[]') AS faq_json,
+            COALESCE(s.updated_at, '') AS updated_at
+        FROM merchants m
+        LEFT JOIN merchant_sites s ON s.merchant_id = m.id
+        {where_clause}
+    """
+
+
+def _build_site_dict(row: sqlite3.Row | dict, *, public_view: bool = False) -> dict:
+    raw_theme = str(row["theme_key"] or "meadow").strip().lower()
+    theme_key = raw_theme if raw_theme in SITE_THEMES else "meadow"
+    merchant_name = str(row["merchant_name"] or "").strip()
+    raw_display_name = str(row["display_name"] or "").strip()
+    display_name = (raw_display_name or merchant_name) if public_view else raw_display_name
+    about_body = str(row["about_body"] or "").strip()
+
+    highlights = [
+        str(item).strip()
+        for item in _safe_json_list(row["highlights_json"])
+        if str(item).strip()
+    ][:MAX_HIGHLIGHTS]
+
+    faq: list[dict[str, str]] = []
+    for entry in _safe_json_list(row["faq_json"]):
+        if isinstance(entry, dict):
+            q = str(entry.get("q") or "").strip()
+            a = str(entry.get("a") or "").strip()
+            if q and a:
+                faq.append({"q": q, "a": a})
+        if len(faq) >= MAX_FAQ_ITEMS:
+            break
+
+    return {
+        "merchant_id": int(row["merchant_id"]),
+        "merchant_name": merchant_name,
+        "shop_slug": str(row["shop_slug"] or "").strip(),
+        "shop_enabled": bool(int(row["shop_enabled"] or 0)),
+        "site_enabled": bool(int(row["site_enabled"] or 0)),
+        "theme_key": theme_key,
+        "display_name": display_name,
+        "effective_name": raw_display_name or merchant_name,
+        "tagline": str(row["tagline"] or "").strip(),
+        "about_title": str(row["about_title"] or "About Our Farm").strip() or "About Our Farm",
+        "about_body": about_body,
+        "about_paragraphs": _split_paragraphs(about_body),
+        "highlights": highlights,
+        "highlights_text": "\n".join(highlights),
+        "announcement_text": str(row["announcement_text"] or "").strip(),
+        "announcement_url": str(row["announcement_url"] or "").strip(),
+        "show_shop_preview": bool(int(row["show_shop_preview"])),
+        "show_markets": bool(int(row["show_markets"])),
+        "farm_address": str(row["farm_address"] or "").strip(),
+        "farm_hours": str(row["farm_hours"] or "").strip(),
+        "maps_url": str(row["maps_url"] or "").strip(),
+        "contact_email": str(row["contact_email"] or "").strip(),
+        "contact_phone": str(row["contact_phone"] or "").strip(),
+        "contact_form_enabled": bool(int(row["contact_form_enabled"])),
+        "social_instagram": str(row["social_instagram"] or "").strip(),
+        "social_facebook": str(row["social_facebook"] or "").strip(),
+        "faq": faq,
+        "updated_at": str(row["updated_at"] or "").strip(),
+    }
+
+
+def _media_meta_from_row(row: sqlite3.Row | dict) -> dict:
+    mid = int(row["id"])
+    version = str(row["version"] or "")
+    return {
+        "id": mid,
+        "merchant_id": int(row["merchant_id"]),
+        "slot": str(row["slot"] or ""),
+        "caption": str(row["caption"] or "").strip(),
+        "sort_order": int(row["sort_order"] or 0),
+        "content_type": str(row["content_type"] or ""),
+        "version": version,
+        "updated_at": str(row["updated_at"] or ""),
+        "url": f"/site-media/{mid}?v={version}",
+    }
+
+
+def get_site_settings(merchant_id: int) -> dict:
+    """Return farm website settings joined with shared merchant slug and shop state."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            _site_select_sql("WHERE m.id = ?"),
+            (int(merchant_id),),
+        ).fetchone()
+        if not row:
+            raise ValueError("Merchant workspace not found.")
+        return _build_site_dict(row, public_view=False)
+    finally:
+        conn.close()
+
+
+def save_site_settings(
+    merchant_id: int,
+    *,
+    site_enabled: bool,
+    shop_slug: str = "",
+    theme_key: str = "meadow",
+    display_name: str = "",
+    tagline: str = "",
+    about_title: str = "About Our Farm",
+    about_body: str = "",
+    highlights_text: str = "",
+    announcement_text: str = "",
+    announcement_url: str = "",
+    show_shop_preview: bool = True,
+    show_markets: bool = True,
+    farm_address: str = "",
+    farm_hours: str = "",
+    maps_url: str = "",
+    contact_email: str = "",
+    contact_phone: str = "",
+    contact_form_enabled: bool = True,
+    social_instagram: str = "",
+    social_facebook: str = "",
+    faq_questions: list[str] | None = None,
+    faq_answers: list[str] | None = None,
+) -> dict:
+    """Validate and save merchant_sites settings alongside shared merchants.shop_slug."""
+    enabled = bool(site_enabled)
+    clean_theme = str(theme_key or "meadow").strip().lower()
+    if clean_theme not in SITE_THEMES:
+        raise ValueError("Please choose a valid website theme.")
+
+    clean_display_name = str(display_name or "").strip()[:120]
+    clean_tagline = str(tagline or "").strip()[:240]
+    clean_about_title = str(about_title or "").strip()[:120] or "About Our Farm"
+    clean_about_body = str(about_body or "").strip()[:8000]
+    clean_announcement_text = str(announcement_text or "").strip()[:280]
+    clean_announcement_url = _validate_http_url(announcement_url, "Announcement URL")
+    clean_farm_address = str(farm_address or "").strip()[:300]
+    clean_farm_hours = str(farm_hours or "").strip()[:300]
+    clean_maps_url = _validate_http_url(maps_url, "Maps URL")
+    clean_contact_email = str(contact_email or "").strip()[:120]
+    if clean_contact_email and not _is_valid_email(clean_contact_email):
+        raise ValueError("Please enter a valid contact email address.")
+    clean_contact_phone = str(contact_phone or "").strip()[:40]
+    clean_instagram = _validate_http_url(social_instagram, "Instagram URL")
+    clean_facebook = _validate_http_url(social_facebook, "Facebook URL")
+
+    highlights = _parse_highlights(highlights_text)
+    faq = _parse_faq_pairs(faq_questions or [], faq_answers or [])
+    now = _now()
+
+    conn = get_connection()
+    try:
+        m_row = conn.execute(
+            "SELECT id, name, shop_slug FROM merchants WHERE id = ?",
+            (int(merchant_id),),
+        ).fetchone()
+        if not m_row:
+            raise ValueError("Merchant workspace not found.")
+
+        existing_slug = str(m_row["shop_slug"] or "").strip().lower()
+        clean_slug = str(shop_slug or "").strip().lower()
+        if not clean_slug:
+            if existing_slug:
+                clean_slug = existing_slug
+            elif enabled:
+                clean_slug = _generate_unique_slug(conn, int(merchant_id), str(m_row["name"] or ""))
+        else:
+            if not _SLUG_RE.fullmatch(clean_slug) or clean_slug.startswith("-") or clean_slug.endswith("-"):
+                raise ValueError(
+                    "Farm link may only use lowercase letters, numbers, and hyphens (no leading or trailing hyphen)."
+                )
+            if len(clean_slug) > 64:
+                raise ValueError("Farm link must be 64 characters or fewer.")
+            if clean_slug.startswith("demo-") and not is_demo_request() and clean_slug != existing_slug:
+                raise ValueError("The 'demo-' prefix is reserved for the public demo.")
+            dup = conn.execute(
+                "SELECT id FROM merchants WHERE LOWER(shop_slug) = LOWER(?) AND id != ?",
+                (clean_slug, int(merchant_id)),
+            ).fetchone()
+            if dup:
+                raise ValueError(f"The link '{clean_slug}' is already taken. Try another slug.")
+
+        try:
+            conn.execute(
+                "UPDATE merchants SET shop_slug = ? WHERE id = ?",
+                (clean_slug, int(merchant_id)),
+            )
+            conn.execute(
+                """
+                INSERT INTO merchant_sites (
+                    merchant_id, site_enabled, theme_key, display_name, tagline,
+                    about_title, about_body, highlights_json, announcement_text, announcement_url,
+                    show_shop_preview, show_markets, farm_address, farm_hours, maps_url,
+                    contact_email, contact_phone, contact_form_enabled,
+                    social_instagram, social_facebook, faq_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(merchant_id) DO UPDATE SET
+                    site_enabled = excluded.site_enabled,
+                    theme_key = excluded.theme_key,
+                    display_name = excluded.display_name,
+                    tagline = excluded.tagline,
+                    about_title = excluded.about_title,
+                    about_body = excluded.about_body,
+                    highlights_json = excluded.highlights_json,
+                    announcement_text = excluded.announcement_text,
+                    announcement_url = excluded.announcement_url,
+                    show_shop_preview = excluded.show_shop_preview,
+                    show_markets = excluded.show_markets,
+                    farm_address = excluded.farm_address,
+                    farm_hours = excluded.farm_hours,
+                    maps_url = excluded.maps_url,
+                    contact_email = excluded.contact_email,
+                    contact_phone = excluded.contact_phone,
+                    contact_form_enabled = excluded.contact_form_enabled,
+                    social_instagram = excluded.social_instagram,
+                    social_facebook = excluded.social_facebook,
+                    faq_json = excluded.faq_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    int(merchant_id),
+                    1 if enabled else 0,
+                    clean_theme,
+                    clean_display_name,
+                    clean_tagline,
+                    clean_about_title,
+                    clean_about_body,
+                    json.dumps(highlights),
+                    clean_announcement_text,
+                    clean_announcement_url,
+                    1 if show_shop_preview else 0,
+                    1 if show_markets else 0,
+                    clean_farm_address,
+                    clean_farm_hours,
+                    clean_maps_url,
+                    clean_contact_email,
+                    clean_contact_phone,
+                    1 if contact_form_enabled else 0,
+                    clean_instagram,
+                    clean_facebook,
+                    json.dumps(faq),
+                    now,
+                ),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"The link '{clean_slug}' is already taken. Try another slug.") from exc
+    finally:
+        conn.close()
+    return get_site_settings(merchant_id)
+
+
+def list_site_media(merchant_id: int) -> dict:
+    """Return logo, hero, and gallery media metadata (without BLOB data)."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, merchant_id, slot, caption, sort_order, content_type, version, updated_at
+            FROM merchant_site_media
+            WHERE merchant_id = ?
+            ORDER BY slot ASC, sort_order ASC, id ASC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    logo: dict | None = None
+    hero: dict | None = None
+    gallery: list[dict] = []
+    for row in rows:
+        item = _media_meta_from_row(row)
+        if item["slot"] == "logo":
+            logo = item
+        elif item["slot"] == "hero":
+            hero = item
+        elif item["slot"] == "gallery":
+            gallery.append(item)
+    return {"logo": logo, "hero": hero, "gallery": gallery}
+
+
+def save_site_media(
+    merchant_id: int, slot: str, data: bytes, caption: str = ""
+) -> dict:
+    """Validate and store a website image (logo/hero replace existing; gallery max 6)."""
+    clean_slot = str(slot or "").strip().lower()
+    if clean_slot not in SITE_MEDIA_SLOTS:
+        raise ValueError("Invalid media slot. Choose logo, hero, or gallery.")
+    if not data:
+        raise ValueError("Uploaded image file is empty.")
+    if len(data) > MAX_PHOTO_BYTES:
+        raise ValueError("Image is too large (max 2 MB).")
+    mime = _detect_image_mime(data)
+    if not mime:
+        raise ValueError("Unsupported image format. Please upload a JPEG, PNG, or WebP photo.")
+
+    clean_caption = str(caption or "").strip()[:180]
+    version = secrets.token_hex(4)
+    now = _now()
+
+    conn = get_connection()
+    try:
+        if clean_slot in ("logo", "hero"):
+            conn.execute(
+                "DELETE FROM merchant_site_media WHERE merchant_id = ? AND slot = ?",
+                (int(merchant_id), clean_slot),
+            )
+            sort_order = 0
+        else:
+            count_row = conn.execute(
+                "SELECT COUNT(*) AS cnt, COALESCE(MAX(sort_order), -1) AS max_ord"
+                " FROM merchant_site_media WHERE merchant_id = ? AND slot = 'gallery'",
+                (int(merchant_id),),
+            ).fetchone()
+            if int(count_row["cnt"] or 0) >= MAX_GALLERY_MEDIA:
+                raise ValueError(
+                    f"Gallery limit reached (max {MAX_GALLERY_MEDIA} photos). Delete one before uploading another."
+                )
+            sort_order = int(count_row["max_ord"]) + 1
+
+        cur = conn.execute(
+            """
+            INSERT INTO merchant_site_media (
+                merchant_id, slot, caption, sort_order, content_type, data, version, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(merchant_id),
+                clean_slot,
+                clean_caption,
+                sort_order,
+                mime,
+                data,
+                version,
+                now,
+            ),
+        )
+        media_id = int(cur.lastrowid)
+        _bump_site_updated_at(conn, merchant_id, now)
+        conn.commit()
+        return {
+            "id": media_id,
+            "merchant_id": int(merchant_id),
+            "slot": clean_slot,
+            "caption": clean_caption,
+            "sort_order": sort_order,
+            "content_type": mime,
+            "version": version,
+            "updated_at": now,
+            "url": f"/site-media/{media_id}?v={version}",
+        }
+    finally:
+        conn.close()
+
+
+def delete_site_media(merchant_id: int, media_id: int) -> None:
+    """Delete a website media asset scoped to merchant_id."""
+    now = _now()
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            "DELETE FROM merchant_site_media WHERE id = ? AND merchant_id = ?",
+            (int(media_id), int(merchant_id)),
+        )
+        if not cur.rowcount:
+            raise ValueError("Media item not found.")
+        _bump_site_updated_at(conn, merchant_id, now)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_site_media_blob(media_id: int) -> dict | None:
+    """Return site media bytes and visibility flag for GET /site-media/{media_id}."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT m.id, m.merchant_id, m.slot, m.caption, m.content_type, m.data,
+                   m.version, m.updated_at, COALESCE(s.site_enabled, 0) AS site_enabled
+            FROM merchant_site_media m
+            LEFT JOIN merchant_sites s ON s.merchant_id = m.merchant_id
+            WHERE m.id = ?
+            """,
+            (int(media_id),),
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def list_site_marketplaces(merchant_id: int, *, public_only: bool = False) -> list[dict]:
+    """List active marketplaces with public site visibility and schedule text."""
+    extra = " AND COALESCE(show_on_site, 0) = 1" if public_only else ""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT id, name, location,
+                   COALESCE(show_on_site, 0) AS show_on_site,
+                   COALESCE(public_schedule, '') AS public_schedule
+            FROM marketplaces
+            WHERE merchant_id = ? AND active = 1{extra}
+            ORDER BY name ASC, id ASC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "name": str(r["name"] or "").strip(),
+                "location": str(r["location"] or "").strip(),
+                "show_on_site": bool(int(r["show_on_site"] or 0)),
+                "public_schedule": str(r["public_schedule"] or "").strip(),
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def save_site_marketplaces(
+    merchant_id: int, updates: dict[int, tuple[bool, str]]
+) -> int:
+    """Persist show_on_site and public_schedule for active marketplaces of merchant_id."""
+    now = _now()
+    conn = get_connection()
+    updated = 0
+    try:
+        for mp_id, (show_on_site, schedule_text) in updates.items():
+            clean_sched = str(schedule_text or "").strip()[:300]
+            cur = conn.execute(
+                """
+                UPDATE marketplaces
+                SET show_on_site = ?, public_schedule = ?
+                WHERE id = ? AND merchant_id = ? AND active = 1
+                """,
+                (1 if show_on_site else 0, clean_sched, int(mp_id), int(merchant_id)),
+            )
+            updated += int(cur.rowcount or 0)
+        _bump_site_updated_at(conn, merchant_id, now)
+        conn.commit()
+        return updated
+    finally:
+        conn.close()
+
+
+def list_site_inquiries(merchant_id: int, *, limit: int = 100) -> list[dict]:
+    """List contact form submissions for a merchant, newest first."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, merchant_id, sender_name, sender_email, sender_phone,
+                   message, status, created_at
+            FROM merchant_site_inquiries
+            WHERE merchant_id = ?
+            ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'read' THEN 1 ELSE 2 END,
+                     created_at DESC, id DESC
+            LIMIT ?
+            """,
+            (int(merchant_id), max(1, min(500, int(limit)))),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def count_new_site_inquiries(merchant_id: int) -> int:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM merchant_site_inquiries"
+            " WHERE merchant_id = ? AND status = 'new'",
+            (int(merchant_id),),
+        ).fetchone()
+        return int(row["cnt"] or 0) if row else 0
+    finally:
+        conn.close()
+
+
+def update_site_inquiry_status(
+    merchant_id: int, inquiry_id: int, status: str
+) -> dict:
+    clean_status = str(status or "").strip().lower()
+    if clean_status not in INQUIRY_STATUSES:
+        raise ValueError("Invalid inquiry status.")
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            "UPDATE merchant_site_inquiries SET status = ? WHERE id = ? AND merchant_id = ?",
+            (clean_status, int(inquiry_id), int(merchant_id)),
+        )
+        if not cur.rowcount:
+            raise ValueError("Inquiry not found.")
+        conn.commit()
+        row = conn.execute(
+            "SELECT id, merchant_id, sender_name, sender_email, sender_phone, message, status, created_at"
+            " FROM merchant_site_inquiries WHERE id = ? AND merchant_id = ?",
+            (int(inquiry_id), int(merchant_id)),
+        ).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+def count_listed_skus(merchant_id: int) -> int:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM skus
+            WHERE merchant_id = ?
+              AND active = 1
+              AND COALESCE(listed_on_shop, 0) = 1
+              AND COALESCE(item_type, 'product') != 'fee'
+            """,
+            (int(merchant_id),),
+        ).fetchone()
+        return int(row["cnt"] or 0) if row else 0
+    finally:
+        conn.close()
+
+
+def _list_shop_preview_products(merchant_id: int, limit: int = 6) -> list[dict]:
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.name, s.variant_name, s.category, s.price_cents,
+                   COALESCE(s.sell_mode, 'unit') AS sell_mode,
+                   COALESCE(s.photo_version, '') AS photo_version,
+                   COALESCE(SUM(l.delta), 0) AS on_hand
+            FROM skus s
+            LEFT JOIN stock_ledger l ON l.sku_id = s.id
+            WHERE s.merchant_id = ?
+              AND s.active = 1
+              AND COALESCE(s.listed_on_shop, 0) = 1
+              AND COALESCE(s.item_type, 'product') != 'fee'
+            GROUP BY s.id
+            HAVING COALESCE(SUM(l.delta), 0) >= 1
+            ORDER BY s.category ASC, s.name ASC, s.variant_name ASC
+            LIMIT ?
+            """,
+            (int(merchant_id), int(limit)),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    products: list[dict] = []
+    for sr in rows:
+        sell_mode = str(sr["sell_mode"] or "unit")
+        on_hand = fmt_qty(sr["on_hand"])
+        price_cents = int(sr["price_cents"] or 0)
+        name = str(sr["name"] or "").strip()
+        variant = str(sr["variant_name"] or "").strip()
+        products.append(
+            {
+                "id": int(sr["id"]),
+                "name": name,
+                "variant_name": variant,
+                "label": name + (f" · {variant}" if variant else ""),
+                "category": str(sr["category"] or "").strip(),
+                "price_cents": price_cents,
+                "price_dollars": round(price_cents / 100.0, 2),
+                "sell_mode": sell_mode,
+                "unit_label": "lb" if sell_mode in ("lb_stock_lb", "lb_stock_unit") else "each",
+                "priced_by_weight": sell_mode == "lb_stock_unit",
+                "photo_version": str(sr["photo_version"] or ""),
+                "on_hand": on_hand,
+                "in_stock": True,
+            }
+        )
+    return products
+
+
+def _compute_public_site_etag(
+    site: dict,
+    media: dict,
+    shop_products: list[dict],
+    public_markets: list[dict],
+) -> str:
+    payload = {
+        "site": site,
+        "media": {
+            "logo": media["logo"]["version"] if media["logo"] else "",
+            "hero": media["hero"]["version"] if media["hero"] else "",
+            "gallery": [(g["id"], g["version"], g["caption"]) for g in media["gallery"]],
+        },
+        "products": [
+            (p["id"], p["label"], p["price_cents"], p["photo_version"], p["on_hand"])
+            for p in shop_products
+        ],
+        "markets": [
+            (m["id"], m["name"], m["location"], m["public_schedule"])
+            for m in public_markets
+        ],
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:20]
+    return f'"{digest}"'
+
+
+def get_public_site_by_slug(slug: str) -> dict | None:
+    """Return full public website payload and ETag for an enabled farm site."""
+    clean_slug = str(slug or "").strip().lower()
+    if not clean_slug:
+        return None
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            _site_select_sql("WHERE LOWER(m.shop_slug) = ? AND COALESCE(s.site_enabled, 0) = 1"),
+            (clean_slug,),
+        ).fetchone()
+        if not row:
+            return None
+        site = _build_site_dict(row, public_view=True)
+    finally:
+        conn.close()
+
+    merchant_id = site["merchant_id"]
+    media = list_site_media(merchant_id)
+    shop_products = _list_shop_preview_products(merchant_id, limit=6) if site["show_shop_preview"] else []
+    public_markets = list_site_marketplaces(merchant_id, public_only=True) if site["show_markets"] else []
+    etag = _compute_public_site_etag(site, media, shop_products, public_markets)
+
+    return {
+        "site": site,
+        "logo_media": media["logo"],
+        "hero_media": media["hero"],
+        "gallery_media": media["gallery"],
+        "shop_products": shop_products,
+        "public_markets": public_markets,
+        "etag": etag,
+    }
+
+
+def submit_site_inquiry(
+    slug: str,
+    *,
+    name: str,
+    email: str,
+    phone: str = "",
+    message: str,
+    client_ip: str = "",
+    manage_url: str = "",
+) -> dict:
+    """Validate, rate-limit, and store a public contact inquiry."""
+    clean_slug = str(slug or "").strip().lower()
+    if not clean_slug:
+        raise LookupError("Farm website not found.")
+
+    clean_ip = str(client_ip or "").strip()[:64]
+    clean_name = str(name or "").strip()[:120]
+    clean_email = str(email or "").strip()[:120]
+    clean_phone = str(phone or "").strip()[:40]
+    clean_message = str(message or "").strip()[:4000]
+
+    now_dt = datetime.utcnow().replace(microsecond=0)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    window_start = (now_dt - timedelta(seconds=CONTACT_RATE_WINDOW_SECONDS)).isoformat(
+        timespec="seconds"
+    )
+
+    conn = get_connection()
+    try:
+        site_row = conn.execute(
+            """
+            SELECT m.id AS merchant_id,
+                   COALESCE(s.site_enabled, 0) AS site_enabled,
+                   COALESCE(s.contact_form_enabled, 1) AS contact_form_enabled
+            FROM merchants m
+            LEFT JOIN merchant_sites s ON s.merchant_id = m.id
+            WHERE LOWER(m.shop_slug) = ?
+            """,
+            (clean_slug,),
+        ).fetchone()
+        if not site_row or not int(site_row["site_enabled"] or 0):
+            raise LookupError("Farm website not found.")
+        if not int(site_row["contact_form_enabled"]):
+            raise ValueError("Contact form is disabled for this farm.")
+
+        merchant_id = int(site_row["merchant_id"])
+
+        if clean_ip:
+            rl_row = conn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM merchant_site_inquiries
+                WHERE client_ip = ? AND created_at >= ?
+                """,
+                (clean_ip, window_start),
+            ).fetchone()
+            if int(rl_row["cnt"] or 0) >= CONTACT_RATE_LIMIT:
+                raise InquiryRateLimitError(
+                    "Too many inquiries sent from this connection. Please wait a few minutes and try again."
+                )
+
+        if not clean_name:
+            raise ValueError("Please enter your name.")
+        if not clean_email or "@" not in clean_email or not _is_valid_email(clean_email):
+            raise ValueError("Please enter a valid email address.")
+        if not clean_message:
+            raise ValueError("Please enter a message.")
+
+        conn.execute(
+            """
+            INSERT INTO merchant_site_inquiries (
+                merchant_id, sender_name, sender_email, sender_phone,
+                message, status, client_ip, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'new', ?, ?)
+            """,
+            (merchant_id, clean_name, clean_email, clean_phone, clean_message, clean_ip, now_iso),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    if not is_demo_request():
+        try:
+            preview = clean_message if len(clean_message) <= 180 else clean_message[:177] + "..."
+            notify_merchant_ntfy_async(
+                merchant_id,
+                f"New Website Inquiry from {clean_name}",
+                f"{clean_email}" + (f" · {clean_phone}" if clean_phone else "") + f"\n{preview}",
+                click_url=manage_url,
+                tags="envelope,seedling",
+            )
+        except Exception:
+            pass
+
+    return {"ok": True}

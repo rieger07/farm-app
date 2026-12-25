@@ -389,6 +389,7 @@ def render(request: Request, name: str, ctx: Ctx, active: str, **extra):
                 ("costs", "Costs", "/costs"),
                 ("market_day", "Market day", "/market-day"),
                 ("farm_stand", "Farm stand", "/farm-stand"),
+                ("website", "Website", "/website"),
                 ("quick_sale", "Quick sale", "/quick-sale"),
                 ("settings", "Settings", "/settings"),
             )

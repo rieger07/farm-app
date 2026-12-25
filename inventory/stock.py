@@ -87,10 +87,12 @@ def get_sku_photo(sku_id: int) -> dict | None:
             """
             SELECT p.sku_id, p.merchant_id, p.content_type, p.data,
                    s.photo_version, s.active, COALESCE(s.listed_on_shop, 0) AS listed_on_shop,
-                   COALESCE(m.shop_enabled, 0) AS shop_enabled
+                   COALESCE(m.shop_enabled, 0) AS shop_enabled,
+                   COALESCE(ms.site_enabled, 0) AS site_enabled
             FROM sku_photos p
             JOIN skus s ON s.id = p.sku_id
             JOIN merchants m ON m.id = p.merchant_id
+            LEFT JOIN merchant_sites ms ON ms.merchant_id = p.merchant_id
             WHERE p.sku_id = ?
             """,
             (int(sku_id),),

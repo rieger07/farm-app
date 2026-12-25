@@ -1,0 +1,343 @@
+"""Merchant farm website admin (/website) and public (/f/{slug}) routes."""
+
+from __future__ import annotations
+
+from xml.sax.saxutils import escape as xml_escape
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
+
+from inventory.sites import (
+    InquiryRateLimitError,
+    SITE_THEMES,
+    count_listed_skus,
+    count_new_site_inquiries,
+    delete_site_media,
+    get_public_site_by_slug,
+    get_site_media_blob,
+    get_site_settings,
+    list_site_inquiries,
+    list_site_marketplaces,
+    list_site_media,
+    save_site_marketplaces,
+    save_site_media,
+    save_site_settings,
+    submit_site_inquiry,
+    update_site_inquiry_status,
+)
+from inventory.stock import MAX_PHOTO_BYTES
+from inventory.web import Ctx, NeedsLogin, _resolve_ctx, render, require, templates
+from shared.web import safe_redirect
+
+router = APIRouter()
+
+
+def _base_url(request: Request) -> str:
+    return str(request.base_url).rstrip("/")
+
+
+def _client_ip(request: Request) -> str:
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        return xff.split(",")[0].strip()[:64]
+    if request.client and request.client.host:
+        return str(request.client.host).strip()[:64]
+    return ""
+
+
+def _form_checked(value: object) -> bool:
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _etag_matches(if_none_match: str, etag: str) -> bool:
+    if not if_none_match or not etag:
+        return False
+    target = etag.strip().removeprefix("W/").strip()
+    for token in if_none_match.split(","):
+        cand = token.strip()
+        if cand == "*":
+            return True
+        if cand.removeprefix("W/").strip() == target:
+            return True
+    return False
+
+
+def _redirect_website(msg: str):
+    return safe_redirect("/website", fallback="/website", msg=msg)
+
+
+@router.get("/website")
+def website_admin_page(
+    request: Request,
+    msg: str = "",
+    ctx: Ctx = Depends(require("website")),
+):
+    site = get_site_settings(ctx.merchant_id)
+    slug = (site.get("shop_slug") or "").strip()
+    base = _base_url(request)
+    media = list_site_media(ctx.merchant_id)
+    return render(
+        request,
+        "website_admin.html",
+        ctx,
+        "website",
+        site=site,
+        themes=SITE_THEMES,
+        site_url=f"{base}/f/{slug}" if slug else "",
+        shop_url=f"{base}/shop/{slug}" if slug else "",
+        logo_media=media["logo"],
+        hero_media=media["hero"],
+        gallery_media=media["gallery"],
+        marketplaces=list_site_marketplaces(ctx.merchant_id),
+        inquiries=list_site_inquiries(ctx.merchant_id),
+        new_inquiry_count=count_new_site_inquiries(ctx.merchant_id),
+        listed_sku_count=count_listed_skus(ctx.merchant_id),
+        msg=msg,
+    )
+
+
+@router.post("/website/settings")
+async def website_save_settings(
+    request: Request,
+    ctx: Ctx = Depends(require("website")),
+):
+    form = await request.form()
+    try:
+        saved = save_site_settings(
+            ctx.merchant_id,
+            site_enabled=_form_checked(form.get("site_enabled")),
+            shop_slug=str(form.get("shop_slug") or ""),
+            theme_key=str(form.get("theme_key") or "meadow"),
+            display_name=str(form.get("display_name") or ""),
+            tagline=str(form.get("tagline") or ""),
+            about_title=str(form.get("about_title") or "About Our Farm"),
+            about_body=str(form.get("about_body") or ""),
+            highlights_text=str(form.get("highlights_text") or ""),
+            announcement_text=str(form.get("announcement_text") or ""),
+            announcement_url=str(form.get("announcement_url") or ""),
+            show_shop_preview=_form_checked(form.get("show_shop_preview")),
+            show_markets=_form_checked(form.get("show_markets")),
+            farm_address=str(form.get("farm_address") or ""),
+            farm_hours=str(form.get("farm_hours") or ""),
+            maps_url=str(form.get("maps_url") or ""),
+            contact_email=str(form.get("contact_email") or ""),
+            contact_phone=str(form.get("contact_phone") or ""),
+            contact_form_enabled=_form_checked(form.get("contact_form_enabled")),
+            social_instagram=str(form.get("social_instagram") or ""),
+            social_facebook=str(form.get("social_facebook") or ""),
+            faq_questions=[str(v) for v in form.getlist("faq_q")],
+            faq_answers=[str(v) for v in form.getlist("faq_a")],
+        )
+        if saved.get("site_enabled") and saved.get("shop_slug"):
+            msg = f"Website settings saved. Live at /f/{saved['shop_slug']}."
+        else:
+            msg = "Website settings saved (site unpublished)."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.post("/website/media")
+async def website_upload_media(
+    slot: str = Form(""),
+    caption: str = Form(""),
+    photo_file: UploadFile | None = File(None),
+    ctx: Ctx = Depends(require("website")),
+):
+    try:
+        if photo_file is None or not photo_file.filename:
+            raise ValueError("Please choose an image file to upload.")
+        raw_bytes = await photo_file.read(MAX_PHOTO_BYTES + 1)
+        saved = save_site_media(ctx.merchant_id, slot, raw_bytes, caption=caption)
+        msg = f"Uploaded {saved['slot']} image."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.post("/website/media/{media_id}/delete")
+def website_delete_media(
+    media_id: int,
+    ctx: Ctx = Depends(require("website")),
+):
+    try:
+        delete_site_media(ctx.merchant_id, media_id)
+        msg = "Deleted website image."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.post("/website/markets")
+async def website_save_markets(
+    request: Request,
+    ctx: Ctx = Depends(require("website")),
+):
+    form = await request.form()
+    active_markets = list_site_marketplaces(ctx.merchant_id)
+    updates: dict[int, tuple[bool, str]] = {}
+    for mp in active_markets:
+        mp_id = mp["id"]
+        show_on_site = _form_checked(form.get(f"show_on_site_{mp_id}"))
+        schedule = str(form.get(f"schedule_{mp_id}") or "")
+        updates[mp_id] = (show_on_site, schedule)
+    try:
+        count = save_site_marketplaces(ctx.merchant_id, updates)
+        msg = f"Updated public market schedule ({count} venue{'s' if count != 1 else ''})."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.post("/website/inquiries/{inquiry_id}/status")
+def website_update_inquiry_status(
+    inquiry_id: int,
+    status: str = Form(""),
+    ctx: Ctx = Depends(require("website")),
+):
+    try:
+        updated = update_site_inquiry_status(ctx.merchant_id, inquiry_id, status)
+        msg = f"Inquiry marked {updated['status']}."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.get("/f/{slug}")
+def public_farm_site(request: Request, slug: str):
+    data = get_public_site_by_slug(slug)
+    if not data:
+        raise HTTPException(status_code=404, detail="Farm website not found.")
+    etag = data["etag"]
+    cache_ctrl = "public, max-age=60, stale-while-revalidate=300"
+    if _etag_matches(request.headers.get("if-none-match") or "", etag):
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cache_ctrl})
+
+    site = data["site"]
+    canonical_slug = site["shop_slug"]
+    base = _base_url(request)
+    resp = templates.TemplateResponse(
+        request,
+        "site_public.html",
+        {
+            "site": site,
+            "logo_media": data["logo_media"],
+            "hero_media": data["hero_media"],
+            "gallery_media": data["gallery_media"],
+            "shop_products": data["shop_products"],
+            "public_markets": data["public_markets"],
+            "site_url": f"{base}/f/{canonical_slug}",
+            "shop_url": f"{base}/shop/{canonical_slug}",
+        },
+    )
+    resp.headers["ETag"] = etag
+    resp.headers["Cache-Control"] = cache_ctrl
+    return resp
+
+
+@router.get("/site-media/{media_id}")
+def site_media_get(request: Request, media_id: int, v: str = ""):
+    media = get_site_media_blob(media_id)
+    if not media:
+        raise HTTPException(status_code=404, detail="Media not found.")
+    is_public = bool(int(media.get("site_enabled") or 0))
+    if not is_public:
+        try:
+            ctx = _resolve_ctx(request)
+        except NeedsLogin:
+            raise HTTPException(status_code=404, detail="Media not found.")
+        if not ctx.is_admin and int(ctx.merchant_id) != int(media["merchant_id"]):
+            raise HTTPException(status_code=404, detail="Media not found.")
+
+    version = str(media.get("version") or "")
+    if is_public:
+        cache_ctrl = (
+            "public, max-age=31536000, immutable"
+            if v and version and v == version
+            else "public, max-age=300"
+        )
+    else:
+        cache_ctrl = "private, no-cache"
+    headers = {"Cache-Control": cache_ctrl}
+    if version:
+        headers["ETag"] = f'"{version}"'
+    return Response(
+        content=bytes(media["data"]),
+        media_type=str(media["content_type"]),
+        headers=headers,
+    )
+
+
+@router.post("/api/site/{slug}/contact")
+async def public_site_contact(request: Request, slug: str):
+    data = get_public_site_by_slug(slug)
+    if not data:
+        return JSONResponse({"error": "Farm website not found."}, status_code=404)
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON request body."}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Invalid contact payload."}, status_code=400)
+
+    # Honeypot trap: pretend success without persisting or sending alerts.
+    if str(payload.get("website") or "").strip():
+        return JSONResponse({"ok": True}, status_code=200)
+
+    try:
+        result = submit_site_inquiry(
+            slug,
+            name=str(payload.get("name") or ""),
+            email=str(payload.get("email") or ""),
+            phone=str(payload.get("phone") or ""),
+            message=str(payload.get("message") or ""),
+            client_ip=_client_ip(request),
+            manage_url=f"{_base_url(request)}/website",
+        )
+    except InquiryRateLimitError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=429)
+    except LookupError:
+        return JSONResponse({"error": "Farm website not found."}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    return JSONResponse(result, status_code=200)
+
+
+@router.get("/f/{slug}/robots.txt")
+def public_site_robots(request: Request, slug: str):
+    data = get_public_site_by_slug(slug)
+    if not data:
+        raise HTTPException(status_code=404, detail="Farm website not found.")
+    canonical_slug = data["site"]["shop_slug"]
+    base = _base_url(request)
+    body = (
+        "User-agent: *\n"
+        f"Allow: /f/{canonical_slug}\n"
+        f"Sitemap: {base}/f/{canonical_slug}/sitemap.xml\n"
+    )
+    return PlainTextResponse(body, headers={"Cache-Control": "public, max-age=300"})
+
+
+@router.get("/f/{slug}/sitemap.xml")
+def public_site_sitemap(request: Request, slug: str):
+    data = get_public_site_by_slug(slug)
+    if not data:
+        raise HTTPException(status_code=404, detail="Farm website not found.")
+    site = data["site"]
+    canonical_slug = site["shop_slug"]
+    base = _base_url(request)
+    loc = xml_escape(f"{base}/f/{canonical_slug}")
+    lastmod_raw = str(site.get("updated_at") or "").strip()[:10]
+    lastmod_xml = f"<lastmod>{xml_escape(lastmod_raw)}</lastmod>" if len(lastmod_raw) == 10 else ""
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"  <url><loc>{loc}</loc>{lastmod_xml}</url>\n"
+        "</urlset>\n"
+    )
+    return Response(
+        content=body,
+        media_type="application/xml",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
