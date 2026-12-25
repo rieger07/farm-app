@@ -82,6 +82,8 @@ def farm_stand_page(
     products = [
         p for p in list_stock(ctx.merchant_id) if (p.get("item_type") or "product") != "fee"
     ]
+    categories = sorted({p["category"] for p in products if p.get("category")})
+    has_uncategorized = any(not (p.get("category") or "").strip() for p in products)
     listed_count = sum(1 for p in products if p.get("listed_on_shop"))
     return render(
         request,
@@ -94,6 +96,8 @@ def farm_stand_page(
         open_count=count_open_shop_orders(ctx.merchant_id),
         recent_orders=recent_orders,
         products=products,
+        categories=categories,
+        has_uncategorized=has_uncategorized,
         listed_count=listed_count,
         status_filter=status_filter,
         can_manage=ctx.role in ("owner", "manager"),

@@ -923,6 +923,41 @@ class ShopStorefrontTest(unittest.TestCase):
         self.assertEqual(eggs_after["photo_version"], "")
         self.assertEqual(self.owner_il.get(f"/sku-photo/{self.eggs_id}").status_code, 404)
 
+    def test_farm_stand_listing_search_and_category_filter(self):
+        # Add an uncategorized product to verify the Uncategorized option appears
+        _insert_sku(
+            self.mid,
+            name="Porch Tote Bag",
+            sku_code="TOTE-1",
+            price_cents=1200,
+            on_hand=4,
+            category="",
+            listed_on_shop=0,
+        )
+        r = self.owner_il.get("/farm-stand")
+        self.assertEqual(r.status_code, 200)
+        html = r.text
+        self.assertIn('id="fs-listing-search"', html)
+        self.assertIn('id="fs-listing-cat"', html)
+        self.assertIn('id="fs-listing-only"', html)
+        self.assertIn('id="fs-listing-count"', html)
+        self.assertIn('<option value="Eggs">Eggs</option>', html)
+        self.assertIn('<option value="Pantry">Pantry</option>', html)
+        self.assertIn('<option value="__uncategorized__">Uncategorized</option>', html)
+        # Fee items and their categories must be excluded from listing setup filters
+        self.assertNotIn('<option value="Fees">Fees</option>', html)
+        # Listing items carry lowercase search text (incl. SKU code & category) and category
+        self.assertIn('data-cat="Eggs"', html)
+        self.assertIn('data-cat="Pantry"', html)
+        self.assertIn('data-cat=""', html)
+        self.assertIn('data-text="farm eggs  egg-dz eggs"', html)
+        self.assertIn('data-text="wildflower honey  hon-16 pantry"', html)
+        self.assertIn('data-text="porch tote bag  tote-1 "', html)
+        # Filter-aware Select/Clear buttons and empty state are present
+        self.assertIn('id="fs-select-all-btn"', html)
+        self.assertIn('id="fs-clear-all-btn"', html)
+        self.assertIn('id="fs-listing-empty"', html)
+
 
 class UnifiedTaxPacketTest(unittest.TestCase):
     def setUp(self):

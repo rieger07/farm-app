@@ -58,6 +58,8 @@ _PUBLIC_SLUG_PREFIXES = (
     "/api/reserve/",
     "/shop/",
     "/api/shop/",
+    "/f/",
+    "/api/site/",
 )
 
 # (methods_or_None, match_type 'exact'|'prefix', path, redirect_target, user_message)

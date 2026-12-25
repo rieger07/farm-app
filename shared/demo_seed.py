@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+import json
 import random
 import secrets
 import sqlite3
@@ -225,15 +226,90 @@ def seed_demo_database(
 
     mp_market = int(
         conn.execute(
-            "INSERT INTO marketplaces (merchant_id, name, location, booth_fee_cents, travel_cost_cents, active, created_at)"
-            " VALUES (?, 'Riverfront Farmers Market', 'Downtown Pavilion', 4500, 1800, 1, ?)",
+            "INSERT INTO marketplaces (merchant_id, name, location, booth_fee_cents, travel_cost_cents, active, show_on_site, public_schedule, created_at)"
+            " VALUES (?, 'Riverfront Farmers Market', 'Downtown Pavilion', 4500, 1800, 1, 1, 'Saturdays, 8:00 AM - 1:00 PM (May - Oct)', ?)",
             (mid, now_utc),
         ).lastrowid
     )
     conn.execute(
-        "INSERT INTO marketplaces (merchant_id, name, location, booth_fee_cents, travel_cost_cents, active, created_at)"
-        " VALUES (?, 'Meadowbrook Farm Stand', 'On-Farm Self-Serve', 0, 0, 1, ?)",
+        "INSERT INTO marketplaces (merchant_id, name, location, booth_fee_cents, travel_cost_cents, active, show_on_site, public_schedule, created_at)"
+        " VALUES (?, 'Meadowbrook Farm Stand', 'On-Farm Self-Serve', 0, 0, 1, 0, '', ?)",
         (mid, now_utc),
+    )
+
+    demo_highlights = [
+        "Pasture-Raised Eggs",
+        "Woodland Kunekune Pork",
+        "Raw Wildflower Honey",
+        "Small-Batch Alpaca Yarn",
+    ]
+    demo_faq = [
+        {
+            "q": "How does porch pickup work?",
+            "a": "Reserve items online through our Farm Stand link. We pack your order into the insulated porch cooler and send pickup confirmation.",
+        },
+        {
+            "q": "Do you use antibiotics or synthetic sprays?",
+            "a": "No. Our flocks and herds graze rotated pastures year-round and our apiary and hay fields are managed without synthetic sprays.",
+        },
+        {
+            "q": "When is the Riverfront Farmers Market open?",
+            "a": "Find us at the Downtown Pavilion every Saturday from 8:00 AM to 1:00 PM, May through October.",
+        },
+    ]
+    conn.execute(
+        """
+        INSERT INTO merchant_sites (
+            merchant_id, site_enabled, theme_key, display_name, tagline,
+            about_title, about_body, highlights_json, announcement_text, announcement_url,
+            show_shop_preview, show_markets, farm_address, farm_hours, maps_url,
+            contact_email, contact_phone, contact_form_enabled,
+            social_instagram, social_facebook, faq_json, updated_at
+        ) VALUES (?, 1, 'meadow', 'Meadowbrook Heritage Farm',
+                  'Pasture-raised eggs, woodland pork, raw honey, and small-batch fiber.',
+                  'About Our Farm', ?, ?,
+                  'Spring broiler pre-orders and Saturday market holds are now open!', '',
+                  1, 1,
+                  '418 Meadowbrook Lane, Greenfield, OH 45123',
+                  'Porch Farm Stand: Daily 8:00 AM - 7:00 PM',
+                  '',
+                  'hello@meadowbrook-demo.example', '555-0199', 1,
+                  '', '', ?, ?)
+        ON CONFLICT(merchant_id) DO UPDATE SET
+            site_enabled = excluded.site_enabled,
+            theme_key = excluded.theme_key,
+            display_name = excluded.display_name,
+            tagline = excluded.tagline,
+            about_title = excluded.about_title,
+            about_body = excluded.about_body,
+            highlights_json = excluded.highlights_json,
+            announcement_text = excluded.announcement_text,
+            announcement_url = excluded.announcement_url,
+            show_shop_preview = excluded.show_shop_preview,
+            show_markets = excluded.show_markets,
+            farm_address = excluded.farm_address,
+            farm_hours = excluded.farm_hours,
+            maps_url = excluded.maps_url,
+            contact_email = excluded.contact_email,
+            contact_phone = excluded.contact_phone,
+            contact_form_enabled = excluded.contact_form_enabled,
+            social_instagram = excluded.social_instagram,
+            social_facebook = excluded.social_facebook,
+            faq_json = excluded.faq_json,
+            updated_at = excluded.updated_at
+        """,
+        (
+            mid,
+            "Meadowbrook Heritage Farm is a family-run pasture farm focused on soil health, "
+            "heritage breeds, and transparent direct-to-neighbor food.\n\n"
+            "Every morning our heritage hens and Khaki Campbell ducks forage on fresh grass, "
+            "our Kunekune pigs rotate through oak woodlots, and our fiber flock produces soft "
+            "natural-color yarn milled in small runs. Stop by our porch cooler or visit us "
+            "Saturday mornings at the Riverfront Farmers Market.",
+            json.dumps(demo_highlights),
+            json.dumps(demo_faq),
+            now_utc,
+        ),
     )
 
     # 5. Perennial Herds & Fiber (Pigs & Alpacas)

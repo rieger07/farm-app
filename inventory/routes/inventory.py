@@ -217,7 +217,7 @@ def sku_photo_get(request: Request, sku_id: int):
     is_public = bool(
         int(photo.get("active") or 0)
         and int(photo.get("listed_on_shop") or 0)
-        and int(photo.get("shop_enabled") or 0)
+        and (int(photo.get("shop_enabled") or 0) or int(photo.get("site_enabled") or 0))
     )
     if not is_public:
         try:

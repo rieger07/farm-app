@@ -260,16 +260,28 @@
           <small>Choose which in-inventory SKUs customers can reserve online.</small>
         </div>
         <div class="row">
-          <button type="button" class="btn sm" onclick="toggleAllListings(true)">Select all</button>
-          <button type="button" class="btn sm" onclick="toggleAllListings(false)">Clear</button>
+          <button type="button" class="btn sm" id="fs-select-all-btn" onclick="toggleAllListings(true)">Select all</button>
+          <button type="button" class="btn sm" id="fs-clear-all-btn" onclick="toggleAllListings(false)">Clear</button>
         </div>
       </div>
       <form method="post" action="/farm-stand/listings" class="stack">
         {% if products %}
         {% set has_any_photos = products | selectattr('photo_version') | list | length > 0 %}
+        <div class="filters shop-listing-filters">
+          <input type="search" id="fs-listing-search" placeholder="Search by name, SKU, or category..." aria-label="Search listed products">
+          {% if categories %}
+          <select id="fs-listing-cat" aria-label="Filter listed products by category">
+            <option value="">All categories</option>
+            {% for c in categories %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+            {% if has_uncategorized %}<option value="__uncategorized__">Uncategorized</option>{% endif %}
+          </select>
+          {% endif %}
+          <button type="button" id="fs-listing-only" class="chip-toggle" aria-pressed="false" onclick="toggleListedOnly()">Listed only</button>
+          <span class="count" id="fs-listing-count">{{ products|length }} products · {{ listed_count }} selected</span>
+        </div>
         <div class="shop-listing-grid">
           {% for p in products %}
-          <label class="shop-listing-item">
+          <label class="shop-listing-item" data-text="{{ (p.name ~ ' ' ~ (p.variant_name or '') ~ ' ' ~ (p.sku_code or '') ~ ' ' ~ (p.category or ''))|lower }}" data-cat="{{ p.category or '' }}">
             <input type="checkbox" name="listed_sku_ids" value="{{ p.id }}" class="shop-listing-cb"{{ ' checked' if p.listed_on_shop }}>
             {% if p.photo_version %}<img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="" class="sku-thumb-sm" loading="lazy">{% elif has_any_photos %}<span class="sku-thumb-sm sku-thumb-empty" aria-hidden="true"></span>{% endif %}
             <div class="shop-listing-info">
@@ -284,6 +296,7 @@
           </label>
           {% endfor %}
         </div>
+        <div class="empty" id="fs-listing-empty" hidden>No products match your search or category filter.</div>
         <div class="flex-between">
           <small class="muted">Out-of-stock listed items show as sold out automatically.</small>
           <button type="submit" class="btn primary">Save listed SKUs</button>
@@ -316,9 +329,65 @@ async function copyShopUrl() {
     input.select();
   }
 }
-function toggleAllListings(checked) {
-  document.querySelectorAll('.shop-listing-cb').forEach(cb => { cb.checked = checked; });
+let listedOnly = false;
+function applyListingFilters() {
+  const searchEl = document.getElementById('fs-listing-search');
+  const catEl = document.getElementById('fs-listing-cat');
+  const countEl = document.getElementById('fs-listing-count');
+  const emptyEl = document.getElementById('fs-listing-empty');
+  const selectAllBtn = document.getElementById('fs-select-all-btn');
+  const clearAllBtn = document.getElementById('fs-clear-all-btn');
+  const items = document.querySelectorAll('.shop-listing-item');
+  if (!items.length) return;
+  const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+  const cat = catEl ? catEl.value : '';
+  const hasFilter = Boolean(q || cat || listedOnly);
+  let total = 0;
+  let visibleCount = 0;
+  let selectedCount = 0;
+  items.forEach(item => {
+    total += 1;
+    const cb = item.querySelector('.shop-listing-cb');
+    if (cb && cb.checked) selectedCount += 1;
+    const matchesQuery = !q || (item.dataset.text || '').includes(q);
+    const itemCat = (item.dataset.cat || '').trim();
+    const matchesCat = !cat || (cat === '__uncategorized__' ? !itemCat : itemCat === cat);
+    const matchesListed = !listedOnly || Boolean(cb && cb.checked);
+    const visible = matchesQuery && matchesCat && matchesListed;
+    item.hidden = !visible;
+    if (visible) visibleCount += 1;
+  });
+  if (countEl) {
+    if (hasFilter) {
+      countEl.textContent = `${visibleCount} of ${total} shown · ${selectedCount} selected`;
+    } else {
+      countEl.textContent = `${total} product${total === 1 ? '' : 's'} · ${selectedCount} selected`;
+    }
+  }
+  if (emptyEl) emptyEl.hidden = visibleCount > 0;
+  if (selectAllBtn) selectAllBtn.textContent = hasFilter ? 'Select shown' : 'Select all';
+  if (clearAllBtn) clearAllBtn.textContent = hasFilter ? 'Clear shown' : 'Clear';
 }
+function toggleListedOnly() {
+  listedOnly = !listedOnly;
+  const btn = document.getElementById('fs-listing-only');
+  if (btn) {
+    btn.classList.toggle('on', listedOnly);
+    btn.setAttribute('aria-pressed', listedOnly ? 'true' : 'false');
+  }
+  applyListingFilters();
+}
+function toggleAllListings(checked) {
+  document.querySelectorAll('.shop-listing-item:not([hidden]) .shop-listing-cb').forEach(cb => { cb.checked = checked; });
+  applyListingFilters();
+}
+const fsSearchInput = document.getElementById('fs-listing-search');
+if (fsSearchInput) fsSearchInput.addEventListener('input', applyListingFilters);
+const fsCatSelect = document.getElementById('fs-listing-cat');
+if (fsCatSelect) fsCatSelect.addEventListener('change', applyListingFilters);
+const fsListingGrid = document.querySelector('.shop-listing-grid');
+if (fsListingGrid) fsListingGrid.addEventListener('change', applyListingFilters);
+applyListingFilters();
 function syncAccessMode() {
   const sel = document.getElementById('fs-access-mode');
   const wrap = document.getElementById('fs-pin-wrap');

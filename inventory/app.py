@@ -20,6 +20,7 @@ from inventory.routes import (
     sales,
     settings,
     shop,
+    sites,
 )
 from inventory.web import (
     BASE,
@@ -90,6 +91,7 @@ for _router in (
     quick_sale.router,
     settings.router,
     shop.router,
+    sites.router,
     admin.router,
     billing.router,
 ):

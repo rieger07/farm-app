@@ -10,6 +10,7 @@ from inventory.routes import (
     sales,
     settings,
     shop,
+    sites,
 )
 
 __all__ = [
@@ -22,4 +23,5 @@ __all__ = [
     "sales",
     "settings",
     "shop",
+    "sites",
 ]

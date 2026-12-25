@@ -1,0 +1,492 @@
+{% extends "base.html" %}
+{% block title %}Website · iron ledger{% endblock %}
+{% block content %}
+<div class="eyebrow">PUBLIC FARM WEBSITE</div>
+<div class="pagehead">
+  <div>
+    <div class="row">
+      <h1 class="mb-0">Website</h1>
+      {% if site.site_enabled %}
+        <span class="pill green">● Live</span>
+      {% else %}
+        <span class="pill gray">Paused</span>
+      {% endif %}
+    </div>
+    <p class="sub">Share your farm story, photos, market schedule, and contact form at one clean link.</p>
+  </div>
+  <div class="row">
+    <a href="#inquiries" class="pill {{ 'amber' if new_inquiry_count else 'gray' }}">
+      {{ new_inquiry_count }} unread inquir{{ 'y' if new_inquiry_count == 1 else 'ies' }}
+    </a>
+    <span class="pill gray">{{ listed_sku_count }} listed SKU{{ '' if listed_sku_count == 1 else 's' }}</span>
+  </div>
+</div>
+
+{% if msg %}<div class="notice{{ ' err' if msg.startswith('Error:') else '' }}">{{ msg }}</div>{% endif %}
+
+<!-- Public Website Link Card -->
+<div class="card shop-link-card{{ '' if site.site_enabled else ' shop-paused' }}">
+  <div class="flex-between">
+    <div>
+      <b>Public Website Link</b>
+      <small>
+        {% if site.site_enabled and site_url %}
+          Visitors can view your story, available items, markets, and contact form with no account required.
+        {% elif site_url %}
+          Your website is paused. Enable it below to publish this link.
+        {% else %}
+          Choose a short URL slug and enable your website below to get a shareable link.
+        {% endif %}
+      </small>
+    </div>
+    {% if site_url %}
+      <a href="{{ site_url }}" target="_blank" rel="noopener" class="btn sm{{ ' primary' if site.site_enabled else '' }}">Open ↗</a>
+    {% endif %}
+  </div>
+  {% if site_url %}
+  <div class="copy-row">
+    <input type="text" id="site-share-url" value="{{ site_url }}" readonly aria-label="Public Website URL">
+    <button type="button" class="btn sm" id="site-copy-btn" onclick="copySiteUrl()">Copy link</button>
+  </div>
+  {% endif %}
+  <div class="row mt-sm">
+    <small class="muted">
+      Slug is shared with your Farm Stand link{% if site.shop_slug %} (<code>/shop/{{ site.shop_slug }}</code>){% endif %}.
+    </small>
+    {% if shop_url %}
+      <a href="{{ shop_url }}" target="_blank" rel="noopener" class="btn sm">Open Farm Stand ↗</a>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Main Website Settings Form -->
+<form method="post" action="/website/settings" class="card stack" id="fsite-settings-form">
+  <div class="flex-between">
+    <div>
+      <h2 class="mb-0">Site Settings &amp; Content</h2>
+      <small>Customize your farm story, theme colors, location details, and FAQs.</small>
+    </div>
+    <button type="submit" class="btn primary">Save website</button>
+  </div>
+
+  <div class="fsite-admin-section">
+    <label class="check-row">
+      <input type="checkbox" name="site_enabled" value="1"{{ ' checked' if site.site_enabled }}>
+      <span><b>Publish public farm website</b></span>
+    </label>
+    <div class="fgrid mt-sm">
+      <label>Public URL slug
+        <input type="text" name="shop_slug" value="{{ site.shop_slug }}" placeholder="meadowbrook-farm" pattern="[a-z0-9-]*" autocapitalize="none">
+        <small class="muted">Lowercase letters, numbers, and hyphens. Shared with <code>/shop/&lt;slug&gt;</code>. Leave blank to auto-generate.</small>
+      </label>
+      <label>Theme palette
+        <select name="theme_key" id="fsite-theme-select">
+          {% for t_key, t_label in themes.items() %}
+          <option value="{{ t_key }}"{{ ' selected' if (site.theme_key or 'meadow') == t_key }}>{{ t_label }}</option>
+          {% endfor %}
+        </select>
+        <div class="fsite-swatch-row" aria-hidden="true">
+          {% for t_key, t_label in themes.items() %}
+          <button type="button" class="fsite-swatch-btn{{ ' on' if (site.theme_key or 'meadow') == t_key }}" data-theme="{{ t_key }}" title="{{ t_label }}">
+            <span class="fsite-swatch-dot fsite-dot-{{ t_key }}"></span>{{ t_label }}
+          </button>
+          {% endfor %}
+        </div>
+      </label>
+      <label>Farm display name
+        <input type="text" name="display_name" value="{{ site.display_name }}" placeholder="{{ site.merchant_name }}" maxlength="120">
+      </label>
+      <label>Tagline
+        <input type="text" name="tagline" value="{{ site.tagline }}" placeholder="Pasture-raised poultry, heritage pork &amp; farm eggs" maxlength="200">
+      </label>
+      <label>Announcement banner (optional)
+        <input type="text" name="announcement_text" value="{{ site.announcement_text }}" placeholder="e.g. Spring broiler pre-orders are open!" maxlength="200">
+      </label>
+      <label>Announcement link URL (optional)
+        <input type="url" name="announcement_url" value="{{ site.announcement_url }}" placeholder="https://...">
+        <small class="muted">Must start with <code>http://</code> or <code>https://</code>.</small>
+      </label>
+    </div>
+  </div>
+
+  <div class="fsite-admin-section">
+    <h3>About Your Farm</h3>
+    <div class="fgrid">
+      <label class="full">Section heading
+        <input type="text" name="about_title" value="{{ site.about_title or 'About Our Farm' }}" placeholder="About Our Farm" maxlength="120">
+      </label>
+      <label class="full">Farm story
+        <textarea name="about_body" rows="5" placeholder="Tell visitors how you farm, what you raise, and what makes your food special. Use blank lines to separate paragraphs.">{{ site.about_body }}</textarea>
+      </label>
+      <label class="full">Highlights (comma or newline separated, up to 12)
+        <textarea name="highlights_text" rows="2" placeholder="Pasture-raised, Non-GMO feed, Certified organic practices, Local family farm">{{ site.highlights_text }}</textarea>
+      </label>
+    </div>
+  </div>
+
+  <div class="fsite-admin-section">
+    <h3>Sections &amp; Storefront Preview</h3>
+    <div class="fgrid">
+      <label class="check-row">
+        <input type="checkbox" name="show_shop_preview" value="1"{{ ' checked' if site.show_shop_preview }}>
+        <span>Show "Available Now" Farm Stand preview ({{ listed_sku_count }} listed SKU{{ '' if listed_sku_count == 1 else 's' }})</span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" name="show_markets" value="1"{{ ' checked' if site.show_markets }}>
+        <span>Show opt-in Farmers Markets section</span>
+      </label>
+    </div>
+    <small class="muted mt-sm">Manage which products appear in Farm Stand preview from the <a href="/farm-stand">Farm stand</a> tab.</small>
+  </div>
+
+  <div class="fsite-admin-section">
+    <h3>Location, Hours &amp; Contact</h3>
+    <div class="fgrid">
+      <label class="full">Farm Stand address
+        <input type="text" name="farm_address" value="{{ site.farm_address }}" placeholder="1420 Cedar Creek Rd, Millbrook, VT 05401" maxlength="240">
+      </label>
+      <label>Farm Stand hours
+        <input type="text" name="farm_hours" value="{{ site.farm_hours }}" placeholder="Daily 8 AM – 7 PM (self-serve porch cooler)" maxlength="200">
+      </label>
+      <label>Directions / Maps URL
+        <input type="url" name="maps_url" value="{{ site.maps_url }}" placeholder="https://maps.google.com/...">
+      </label>
+      <label>Contact phone
+        <input type="tel" name="contact_phone" value="{{ site.contact_phone }}" placeholder="(555) 234-5678" maxlength="60">
+      </label>
+      <label>Contact email
+        <input type="email" name="contact_email" value="{{ site.contact_email }}" placeholder="hello@yourfarm.com" maxlength="160">
+      </label>
+      <label>Instagram URL
+        <input type="url" name="social_instagram" value="{{ site.social_instagram }}" placeholder="https://instagram.com/yourfarm">
+      </label>
+      <label>Facebook URL
+        <input type="url" name="social_facebook" value="{{ site.social_facebook }}" placeholder="https://facebook.com/yourfarm">
+      </label>
+      <label class="check-row full">
+        <input type="checkbox" name="contact_form_enabled" value="1"{{ ' checked' if site.contact_form_enabled }}>
+        <span>Enable public contact form (messages appear in your Inquiries Inbox below)</span>
+      </label>
+    </div>
+  </div>
+
+  <div class="fsite-admin-section">
+    <div class="flex-between mb-sm">
+      <div>
+        <h3 class="mb-0">Frequently Asked Questions</h3>
+        <small>Add up to 12 Q&amp;A pairs displayed as expandable accordions.</small>
+      </div>
+      <button type="button" class="btn sm" id="fsite-add-faq-btn">+ Add FAQ</button>
+    </div>
+    <div id="fsite-faq-list" class="fsite-faq-editor">
+      {% for item in site.faq %}
+      <div class="fsite-faq-row">
+        <div class="fsite-faq-fields">
+          <input type="text" name="faq_q" value="{{ item.q }}" placeholder="Question" maxlength="200" aria-label="FAQ question">
+          <textarea name="faq_a" rows="2" placeholder="Answer" maxlength="1000" aria-label="FAQ answer">{{ item.a }}</textarea>
+        </div>
+        <button type="button" class="btn sm danger fsite-faq-remove" aria-label="Remove FAQ">Remove</button>
+      </div>
+      {% else %}
+      <div class="fsite-faq-row">
+        <div class="fsite-faq-fields">
+          <input type="text" name="faq_q" value="" placeholder="Question (e.g. Do I need to bring a cooler?)" maxlength="200" aria-label="FAQ question">
+          <textarea name="faq_a" rows="2" placeholder="Answer" maxlength="1000" aria-label="FAQ answer"></textarea>
+        </div>
+        <button type="button" class="btn sm danger fsite-faq-remove" aria-label="Remove FAQ">Remove</button>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="flex-between">
+    <small class="muted">Changes appear immediately on your public website once saved.</small>
+    <button type="submit" class="btn primary">Save website</button>
+  </div>
+</form>
+
+<!-- Photos Card -->
+<div class="card">
+  <div class="mb-md">
+    <h2 class="mb-0">Photos</h2>
+    <small>Upload a logo, hero banner, and up to 6 gallery photos (JPEG, PNG, or WebP, max 2 MB each).</small>
+  </div>
+
+  <div class="cards two mb-md">
+    <!-- Logo -->
+    <div class="fsite-media-slot">
+      <h3>Farm Logo</h3>
+      {% if logo_media %}
+      <div class="fsite-media-preview-row mb-sm">
+        <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="Farm logo" class="fsite-admin-logo">
+        <form method="post" action="/website/media/{{ logo_media.id }}/delete" class="inline-form">
+          <button type="submit" class="btn sm danger">Remove logo</button>
+        </form>
+      </div>
+      {% else %}
+      <small class="muted mb-sm">No logo uploaded yet.</small>
+      {% endif %}
+      <form method="post" action="/website/media" enctype="multipart/form-data" class="stack">
+        <input type="hidden" name="slot" value="logo">
+        <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp" required class="fsite-file-input" aria-label="Upload farm logo">
+        <button type="submit" class="btn sm">{{ 'Replace logo' if logo_media else 'Upload logo' }}</button>
+      </form>
+    </div>
+
+    <!-- Hero -->
+    <div class="fsite-media-slot">
+      <h3>Hero Banner</h3>
+      {% if hero_media %}
+      <div class="fsite-media-preview-col mb-sm">
+        <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="Hero banner" class="fsite-admin-hero">
+        <form method="post" action="/website/media/{{ hero_media.id }}/delete" class="inline-form">
+          <button type="submit" class="btn sm danger">Remove banner</button>
+        </form>
+      </div>
+      {% else %}
+      <small class="muted mb-sm">No hero banner uploaded yet. Wide landscape photos look best.</small>
+      {% endif %}
+      <form method="post" action="/website/media" enctype="multipart/form-data" class="stack">
+        <input type="hidden" name="slot" value="hero">
+        <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp" required class="fsite-file-input" aria-label="Upload hero banner">
+        <input type="text" name="caption" placeholder="Optional alt text / caption" maxlength="160">
+        <button type="submit" class="btn sm">{{ 'Replace banner' if hero_media else 'Upload banner' }}</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Gallery -->
+  <div class="fsite-admin-section">
+    <div class="flex-between mb-sm">
+      <div>
+        <h3 class="mb-0">Photo Gallery</h3>
+        <small>{{ gallery_media|length }} of 6 photos used.</small>
+      </div>
+    </div>
+
+    {% if gallery_media %}
+    <div class="fsite-admin-gallery mb-md">
+      {% for item in gallery_media %}
+      <div class="fsite-admin-gallery-card">
+        <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.caption or 'Farm gallery photo' }}" loading="lazy">
+        <div class="fsite-admin-gallery-foot">
+          <small class="muted">{{ item.caption or 'No caption' }}</small>
+          <form method="post" action="/website/media/{{ item.id }}/delete" class="inline-form">
+            <button type="submit" class="btn sm danger">Delete</button>
+          </form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if gallery_media|length >= 6 %}
+    <div class="notice warn mb-0">Gallery limit reached (6 of 6 photos). Delete an existing photo to upload another.</div>
+    {% else %}
+    <form method="post" action="/website/media" enctype="multipart/form-data" class="fsite-gallery-upload">
+      <input type="hidden" name="slot" value="gallery">
+      <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp" required class="fsite-file-input" aria-label="Upload gallery photo">
+      <input type="text" name="caption" placeholder="Optional caption (e.g. Morning pasture check)" maxlength="160">
+      <button type="submit" class="btn sm primary">Add gallery photo</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Public Markets Form -->
+<form method="post" action="/website/markets" class="card stack">
+  <div class="flex-between">
+    <div>
+      <h2 class="mb-0">Public Markets</h2>
+      <small>Choose which active marketplaces appear on your website and add a public schedule.</small>
+    </div>
+    {% if marketplaces %}
+    <button type="submit" class="btn primary">Save markets</button>
+    {% endif %}
+  </div>
+  {% if marketplaces %}
+  <div class="fsite-market-admin-list">
+    {% for m in marketplaces %}
+    <div class="fsite-market-admin-row">
+      <label class="check-row">
+        <input type="checkbox" name="show_on_site_{{ m.id }}" value="1"{{ ' checked' if m.show_on_site }}>
+        <span>
+          <b>{{ m.name }}</b>
+          {% if m.location %}<small class="muted">{{ m.location }}</small>{% endif %}
+        </span>
+      </label>
+      <input type="text" name="schedule_{{ m.id }}" value="{{ m.public_schedule or '' }}" placeholder="e.g. Saturdays 8 AM – 1 PM (May – Oct)" maxlength="300" aria-label="Public schedule for {{ m.name }}">
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">No active marketplaces yet. Add venues under <a href="/settings">Settings</a> to display them here.</div>
+  {% endif %}
+</form>
+
+<!-- Inquiries Inbox -->
+<div class="card" id="inquiries">
+  <div class="flex-between mb-md">
+    <div>
+      <h2 class="mb-0">Inquiries Inbox</h2>
+      <small>Messages submitted through your website contact form.</small>
+    </div>
+    <span class="pill {{ 'amber' if new_inquiry_count else 'gray' }}">
+      {{ new_inquiry_count }} new
+    </span>
+  </div>
+  {% if inquiries %}
+  <div class="fsite-inq-list">
+    {% for inq in inquiries %}
+    <div class="fsite-inq-card{{ ' fsite-inq-new' if inq.status == 'new' else '' }}">
+      <div class="flex-between">
+        <div class="row">
+          <b>{{ inq.sender_name }}</b>
+          {% if inq.status == 'new' %}
+            <span class="pill amber">New</span>
+          {% elif inq.status == 'read' %}
+            <span class="pill green">Read</span>
+          {% else %}
+            <span class="pill gray">Archived</span>
+          {% endif %}
+        </div>
+        <small class="muted">{{ (inq.created_at or '')[:16].replace('T', ' ') }}</small>
+      </div>
+      <div class="shop-order-meta">
+        {% if inq.sender_email %}<a href="mailto:{{ inq.sender_email }}">{{ inq.sender_email }}</a>{% endif %}
+        {% if inq.sender_phone %}<a href="tel:{{ inq.sender_phone }}">{{ inq.sender_phone }}</a>{% endif %}
+      </div>
+      <p class="fsite-inq-msg">{{ inq.message }}</p>
+      <div class="row">
+        {% if inq.status != 'read' %}
+        <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form">
+          <input type="hidden" name="status" value="read">
+          <button type="submit" class="btn sm">Mark read</button>
+        </form>
+        {% endif %}
+        {% if inq.status != 'new' %}
+        <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form">
+          <input type="hidden" name="status" value="new">
+          <button type="submit" class="btn sm">Mark new</button>
+        </form>
+        {% endif %}
+        {% if inq.status != 'archived' %}
+        <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form">
+          <input type="hidden" name="status" value="archived">
+          <button type="submit" class="btn sm">Archive</button>
+        </form>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">No inquiries yet. Messages from your website contact form will appear here.</div>
+  {% endif %}
+</div>
+
+<script>
+async function copySiteUrl() {
+  const input = document.getElementById('site-share-url');
+  const btn = document.getElementById('site-copy-btn');
+  if (!input || !btn) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(input.value);
+    } else {
+      input.select();
+      document.execCommand('copy');
+    }
+    const orig = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = orig; }, 1800);
+  } catch (_) {
+    input.select();
+  }
+}
+
+(function() {
+  const sel = document.getElementById('fsite-theme-select');
+  const btns = document.querySelectorAll('.fsite-swatch-btn');
+  function syncSwatches() {
+    if (!sel) return;
+    btns.forEach(b => b.classList.toggle('on', b.dataset.theme === sel.value));
+  }
+  if (sel) sel.addEventListener('change', syncSwatches);
+  btns.forEach(b => {
+    b.addEventListener('click', () => {
+      if (!sel) return;
+      sel.value = b.dataset.theme || 'meadow';
+      syncSwatches();
+    });
+  });
+
+  const faqList = document.getElementById('fsite-faq-list');
+  const addBtn = document.getElementById('fsite-add-faq-btn');
+
+  function bindRemove(btn, row) {
+    btn.addEventListener('click', () => {
+      if (faqList && faqList.querySelectorAll('.fsite-faq-row').length > 1) {
+        row.remove();
+      } else {
+        const q = row.querySelector('input[name="faq_q"]');
+        const a = row.querySelector('textarea[name="faq_a"]');
+        if (q) q.value = '';
+        if (a) a.value = '';
+      }
+    });
+  }
+
+  function createFaqRow() {
+    const row = document.createElement('div');
+    row.className = 'fsite-faq-row';
+
+    const fields = document.createElement('div');
+    fields.className = 'fsite-faq-fields';
+
+    const qInput = document.createElement('input');
+    qInput.type = 'text';
+    qInput.name = 'faq_q';
+    qInput.placeholder = 'Question';
+    qInput.maxLength = 200;
+    qInput.setAttribute('aria-label', 'FAQ question');
+
+    const aInput = document.createElement('textarea');
+    aInput.name = 'faq_a';
+    aInput.rows = 2;
+    aInput.placeholder = 'Answer';
+    aInput.maxLength = 1000;
+    aInput.setAttribute('aria-label', 'FAQ answer');
+
+    fields.append(qInput, aInput);
+
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.className = 'btn sm danger fsite-faq-remove';
+    rmBtn.setAttribute('aria-label', 'Remove FAQ');
+    rmBtn.textContent = 'Remove';
+    bindRemove(rmBtn, row);
+
+    row.append(fields, rmBtn);
+    return row;
+  }
+
+  if (faqList) {
+    faqList.querySelectorAll('.fsite-faq-row').forEach(row => {
+      const rmBtn = row.querySelector('.fsite-faq-remove');
+      if (rmBtn) bindRemove(rmBtn, row);
+    });
+  }
+
+  if (addBtn && faqList) {
+    addBtn.addEventListener('click', () => {
+      if (faqList.querySelectorAll('.fsite-faq-row').length >= 12) return;
+      const row = createFaqRow();
+      faqList.appendChild(row);
+      const q = row.querySelector('input[name="faq_q"]');
+      if (q) q.focus();
+    });
+  }
+})();
+</script>
+{% endblock %}

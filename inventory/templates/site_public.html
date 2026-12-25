@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  {% set _farm_name = site.display_name or site.merchant_name %}
+  {% set _og_desc = site.tagline or site.about_title or _farm_name %}
+  {% set _og_media = hero_media or logo_media %}
+  {% set _origin = site_url.split('/f/')[0] if (site_url and '/f/' in site_url) else '' %}
+  <title>{{ _farm_name }}{% if site.tagline %} · {{ site.tagline }}{% endif %}</title>
+  <meta name="description" content="{{ _og_desc }}">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="{{ _farm_name }}">
+  <meta property="og:description" content="{{ _og_desc }}">
+  {% if site_url %}<meta property="og:url" content="{{ site_url }}">{% endif %}
+  {% if _og_media %}<meta property="og:image" content="{{ _origin }}/site-media/{{ _og_media.id }}?v={{ _og_media.version }}">{% endif %}
+  <link rel="stylesheet" href="{{ shared_asset('theme.css') }}">
+  <link rel="stylesheet" href="{{ asset('style.css') }}">
+</head>
+<body class="fsite-body">
+{% set _has_about = (site.about_paragraphs or site.about_body or site.highlights) %}
+{% set _has_shop = (site.show_shop_preview and shop_products) %}
+{% set _has_markets = (site.farm_address or site.farm_hours or site.maps_url or (site.show_markets and public_markets)) %}
+{% set _has_faq = (site.faq and site.faq|length > 0) %}
+{% set _has_contact = (site.contact_phone or site.contact_email or site.social_instagram or site.social_facebook or site.contact_form_enabled) %}
+<div class="fsite-page fsite-theme-{{ site.theme_key or 'meadow' }}">
+  {% if site.announcement_text %}
+  <div class="fsite-announcement">
+    {% if site.announcement_url %}
+    <a href="{{ site.announcement_url }}" target="_blank" rel="noopener noreferrer">{{ site.announcement_text }} →</a>
+    {% else %}
+    <span>{{ site.announcement_text }}</span>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <header class="fsite-header">
+    <div class="fsite-container fsite-header-inner">
+      <a href="#top" class="fsite-brand">
+        {% if logo_media %}
+        <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="{{ _farm_name }}" class="fsite-logo">
+        {% endif %}
+        <span class="fsite-brand-name">{{ _farm_name }}</span>
+      </a>
+      <nav class="fsite-nav" aria-label="Page sections">
+        {% if _has_about %}<a href="#about">About</a>{% endif %}
+        {% if _has_shop %}<a href="#shop">Shop</a>{% endif %}
+        {% if _has_markets %}<a href="#markets">Markets</a>{% endif %}
+        {% if _has_faq %}<a href="#faq">FAQ</a>{% endif %}
+        {% if _has_contact %}<a href="#contact">Contact</a>{% endif %}
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="fsite-hero">
+      <div class="fsite-container fsite-hero-inner{{ ' fsite-hero-split' if hero_media else '' }}">
+        <div class="fsite-hero-copy">
+          {% if logo_media %}
+          <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="{{ _farm_name }}" class="fsite-hero-logo">
+          {% endif %}
+          <h1 class="fsite-hero-title">{{ _farm_name }}</h1>
+          {% if site.tagline %}
+          <p class="fsite-hero-tagline">{{ site.tagline }}</p>
+          {% endif %}
+          <div class="fsite-hero-actions">
+            {% if site.shop_enabled and shop_url %}
+            <a href="{{ shop_url }}" class="fsite-btn-primary">Shop Farm Stand →</a>
+            {% endif %}
+            {% if _has_contact %}
+            <a href="#contact" class="fsite-btn-secondary">Get in Touch</a>
+            {% elif _has_markets %}
+            <a href="#markets" class="fsite-btn-secondary">Find Us</a>
+            {% endif %}
+          </div>
+        </div>
+        {% if hero_media %}
+        <div class="fsite-hero-media">
+          <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.caption or _farm_name }}" class="fsite-hero-img">
+        </div>
+        {% endif %}
+      </div>
+    </section>
+
+    <!-- About Us -->
+    {% if _has_about %}
+    <section id="about" class="fsite-section">
+      <div class="fsite-container fsite-narrow">
+        <h2 class="fsite-section-title">{{ site.about_title or 'About Our Farm' }}</h2>
+        <div class="fsite-prose">
+          {% if site.about_paragraphs %}
+            {% for para in site.about_paragraphs %}
+            <p>{{ para }}</p>
+            {% endfor %}
+          {% elif site.about_body %}
+            <p>{{ site.about_body }}</p>
+          {% endif %}
+        </div>
+        {% if site.highlights %}
+        <div class="fsite-highlights">
+          {% for h in site.highlights %}
+          <span class="fsite-tag">{{ h }}</span>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- Available Now (Farm Stand Preview) -->
+    {% if _has_shop %}
+    <section id="shop" class="fsite-section fsite-section-alt">
+      <div class="fsite-container">
+        <div class="fsite-section-head">
+          <div>
+            <h2 class="fsite-section-title mb-0">Available Now</h2>
+            <p class="fsite-section-sub">Fresh in-stock items from our farm stand.</p>
+          </div>
+          {% if site.shop_enabled and shop_url %}
+          <a href="{{ shop_url }}" class="fsite-btn-primary">View Full Farm Stand →</a>
+          {% endif %}
+        </div>
+        <div class="fsite-shop-grid">
+          {% for p in shop_products[:6] %}
+          <article class="fsite-prod-card">
+            {% if p.photo_version %}
+            <div class="fsite-prod-media">
+              <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.name }}" loading="lazy">
+            </div>
+            {% endif %}
+            <div class="fsite-prod-body">
+              {% if p.category %}<span class="fsite-prod-cat">{{ p.category }}</span>{% endif %}
+              <h3 class="fsite-prod-name">{{ p.name }}{% if p.variant_name %} · {{ p.variant_name }}{% endif %}</h3>
+              <div class="fsite-prod-price">
+                {{ p.price_cents|money }}{% if p.priced_by_weight or p.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small>/lb</small>{% elif p.unit_label %}<small>/{{ p.unit_label }}</small>{% endif %}
+              </div>
+            </div>
+          </article>
+          {% endfor %}
+        </div>
+        {% if site.shop_enabled and shop_url %}
+        <div class="fsite-center-cta">
+          <a href="{{ shop_url }}" class="fsite-btn-primary">View Full Farm Stand →</a>
+        </div>
+        {% endif %}
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- Gallery -->
+    {% if gallery_media %}
+    <section id="gallery" class="fsite-section">
+      <div class="fsite-container">
+        <h2 class="fsite-section-title">From the Farm</h2>
+        <div class="fsite-gallery-grid">
+          {% for item in gallery_media %}
+          <figure class="fsite-gallery-item">
+            <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.caption or _farm_name }}" loading="lazy">
+            {% if item.caption %}
+            <figcaption>{{ item.caption }}</figcaption>
+            {% endif %}
+          </figure>
+          {% endfor %}
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- Where to Find Us -->
+    {% if _has_markets %}
+    <section id="markets" class="fsite-section fsite-section-alt">
+      <div class="fsite-container">
+        <h2 class="fsite-section-title">Where to Find Us</h2>
+        <div class="fsite-markets-grid">
+          {% if site.farm_address or site.farm_hours or site.maps_url %}
+          <div class="fsite-info-card">
+            <span class="fsite-info-eyebrow">FARM STAND</span>
+            <h3>{{ _farm_name }}</h3>
+            {% if site.farm_address %}<p class="fsite-info-line">{{ site.farm_address }}</p>{% endif %}
+            {% if site.farm_hours %}<p class="fsite-info-line fsite-muted">{{ site.farm_hours }}</p>{% endif %}
+            {% if site.maps_url %}
+            <a href="{{ site.maps_url }}" target="_blank" rel="noopener noreferrer" class="fsite-text-link">Get Directions ↗</a>
+            {% endif %}
+          </div>
+          {% endif %}
+          {% if site.show_markets and public_markets %}
+            {% for m in public_markets %}
+            <div class="fsite-info-card">
+              <span class="fsite-info-eyebrow">FARMERS MARKET</span>
+              <h3>{{ m.name }}</h3>
+              {% if m.location %}<p class="fsite-info-line">{{ m.location }}</p>{% endif %}
+              {% if m.public_schedule %}<p class="fsite-info-line fsite-muted">{{ m.public_schedule }}</p>{% endif %}
+            </div>
+            {% endfor %}
+          {% endif %}
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- FAQ -->
+    {% if _has_faq %}
+    <section id="faq" class="fsite-section">
+      <div class="fsite-container fsite-narrow">
+        <h2 class="fsite-section-title">Frequently Asked Questions</h2>
+        <div class="fsite-faq-list">
+          {% for item in site.faq %}
+          <details class="fsite-faq-item">
+            <summary>{{ item.q }}</summary>
+            <p>{{ item.a }}</p>
+          </details>
+          {% endfor %}
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- Contact -->
+    {% if _has_contact %}
+    <section id="contact" class="fsite-section fsite-section-alt">
+      <div class="fsite-container">
+        <div class="fsite-contact-grid">
+          <div class="fsite-contact-info">
+            <h2 class="fsite-section-title">Get in Touch</h2>
+            <p class="fsite-section-sub">Questions about seasonal availability, pre-orders, or market pickups? Reach out anytime.</p>
+            <div class="fsite-contact-details">
+              {% if site.contact_phone %}
+              <div class="fsite-contact-item">
+                <small>Phone</small>
+                <a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>
+              </div>
+              {% endif %}
+              {% if site.contact_email %}
+              <div class="fsite-contact-item">
+                <small>Email</small>
+                <a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>
+              </div>
+              {% endif %}
+              {% if site.social_instagram or site.social_facebook %}
+              <div class="fsite-social-row">
+                {% if site.social_instagram %}
+                <a href="{{ site.social_instagram }}" target="_blank" rel="noopener noreferrer" class="fsite-social-link">Instagram ↗</a>
+                {% endif %}
+                {% if site.social_facebook %}
+                <a href="{{ site.social_facebook }}" target="_blank" rel="noopener noreferrer" class="fsite-social-link">Facebook ↗</a>
+                {% endif %}
+              </div>
+              {% endif %}
+            </div>
+          </div>
+
+          {% if site.contact_form_enabled %}
+          <div class="fsite-contact-form-card">
+            <h3>Send a Message</h3>
+            <div id="fsite-contact-status" class="notice" hidden role="status" aria-live="polite"></div>
+            <form id="fsite-contact-form" class="stack">
+              <div class="fgrid">
+                <label>Name *
+                  <input type="text" name="name" id="fc-name" required maxlength="120" placeholder="Your name">
+                </label>
+                <label>Email *
+                  <input type="email" name="email" id="fc-email" required maxlength="120" placeholder="you@example.com">
+                </label>
+                <label class="full">Phone (optional)
+                  <input type="tel" name="phone" id="fc-phone" maxlength="40" placeholder="(555) 123-4567">
+                </label>
+                <label class="full">Message *
+                  <textarea name="message" id="fc-message" required rows="4" maxlength="2000" placeholder="How can we help?"></textarea>
+                </label>
+              </div>
+              <div class="fsite-hp" aria-hidden="true">
+                <label for="fc-website">Website</label>
+                <input type="text" name="website" id="fc-website" tabindex="-1" autocomplete="off">
+              </div>
+              <button type="submit" class="fsite-btn-primary fsite-btn-wide" id="fc-submit">Send Message</button>
+            </form>
+          </div>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+    {% endif %}
+  </main>
+
+  <footer class="fsite-footer">
+    <div class="fsite-container fsite-footer-inner">
+      <span>© {{ _farm_name }}</span>
+      <a href="/" class="fsite-powered">Powered by Iron Ledger</a>
+    </div>
+  </footer>
+</div>
+
+{% if site.contact_form_enabled %}
+<script>
+(function() {
+  const form = document.getElementById('fsite-contact-form');
+  const statusEl = document.getElementById('fsite-contact-status');
+  const btn = document.getElementById('fc-submit');
+  const SLUG = {{ site.shop_slug|tojson }};
+  if (!form || !statusEl || !btn) return;
+
+  function showStatus(text, isErr) {
+    statusEl.textContent = text;
+    statusEl.className = 'notice' + (isErr ? ' err' : '');
+    statusEl.hidden = false;
+  }
+
+  form.addEventListener('submit', async function(ev) {
+    ev.preventDefault();
+    statusEl.hidden = true;
+    const payload = {
+      name: (document.getElementById('fc-name').value || '').trim(),
+      email: (document.getElementById('fc-email').value || '').trim(),
+      phone: (document.getElementById('fc-phone').value || '').trim(),
+      message: (document.getElementById('fc-message').value || '').trim(),
+      website: (document.getElementById('fc-website').value || '').trim(),
+    };
+    if (!payload.name || !payload.email || !payload.message) {
+      showStatus('Please enter your name, email address, and message.', true);
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Sending…';
+    try {
+      const resp = await fetch(`/api/site/${encodeURIComponent(SLUG)}/contact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showStatus(data.error || data.detail || 'Could not send your message. Please try again.', true);
+      } else {
+        showStatus('Thanks! Your message has been sent to the farm.', false);
+        form.reset();
+      }
+    } catch (_) {
+      showStatus('Network error. Please try again shortly.', true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Send Message';
+    }
+  });
+})();
+</script>
+{% endif %}
+</body>
+</html>
