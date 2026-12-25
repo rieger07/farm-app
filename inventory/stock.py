@@ -390,7 +390,7 @@ def list_sku_history(merchant_id: int, sku_id: int, limit: int = 8) -> list[dict
     try:
         rows = conn.execute(
             """
-            SELECT l.id, l.delta, l.reason, l.note, l.sale_item_id, l.created_at,
+            SELECT l.id, l.delta, l.reason, l.note, l.sale_item_id, l.parent_ledger_id, l.created_at,
                    COALESCE(u.display_name, u.username, 'Zettle sync') AS actor
             FROM stock_ledger l
             LEFT JOIN users u ON u.id = l.created_by
@@ -404,7 +404,7 @@ def list_sku_history(merchant_id: int, sku_id: int, limit: int = 8) -> list[dict
         for r in rows:
             d = dict(r)
             d["delta"] = fmt_qty(d["delta"])
-            d["can_delete"] = d["sale_item_id"] is None
+            d["can_delete"] = d["sale_item_id"] is None and d["parent_ledger_id"] is None
             out.append(d)
         return out
     finally:
@@ -412,11 +412,11 @@ def list_sku_history(merchant_id: int, sku_id: int, limit: int = 8) -> list[dict
 
 
 def delete_manual_stock_entry(merchant_id: int, entry_id: int) -> dict:
-    """Remove a manual stock_ledger row (never sale-linked deductions)."""
+    """Remove a manual stock_ledger row (never sale-linked or assembly-child deductions)."""
     conn = get_connection()
     try:
         row = conn.execute(
-            "SELECT id, sku_id, delta, reason, sale_item_id, note FROM stock_ledger WHERE id = ? AND merchant_id = ?",
+            "SELECT id, sku_id, delta, reason, sale_item_id, parent_ledger_id, note FROM stock_ledger WHERE id = ? AND merchant_id = ?",
             (int(entry_id), int(merchant_id)),
         ).fetchone()
         if not row:
@@ -424,6 +424,10 @@ def delete_manual_stock_entry(merchant_id: int, entry_id: int) -> dict:
         if row["sale_item_id"] is not None:
             raise ValueError(
                 "Cannot delete a sale stock deduction directly — void or delete the sale on the Sales page instead."
+            )
+        if row["parent_ledger_id"] is not None:
+            raise ValueError(
+                "Cannot delete a component assembly deduction directly — remove the linked restock entry on the assembled product instead."
             )
         conn.execute(
             "UPDATE market_day_items SET closeout_ledger_id = NULL WHERE closeout_ledger_id = ?",
@@ -438,6 +442,11 @@ def delete_manual_stock_entry(merchant_id: int, entry_id: int) -> dict:
             (int(entry_id), int(merchant_id)),
         )
         reversed_supplies = int(cl_cur.rowcount or 0)
+        comp_cur = conn.execute(
+            "DELETE FROM stock_ledger WHERE parent_ledger_id = ? AND merchant_id = ?",
+            (int(entry_id), int(merchant_id)),
+        )
+        reversed_components = int(comp_cur.rowcount or 0)
         conn.execute(
             "DELETE FROM stock_ledger WHERE id = ? AND merchant_id = ?",
             (int(entry_id), int(merchant_id)),
@@ -449,6 +458,7 @@ def delete_manual_stock_entry(merchant_id: int, entry_id: int) -> dict:
             "sku_id": int(row["sku_id"]),
             "delta": fmt_qty(row["delta"]),
             "reversed_supplies": reversed_supplies,
+            "reversed_components": reversed_components,
         }
     finally:
         conn.close()

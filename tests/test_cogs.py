@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from inventory.cogs import (
     convert_unit,
+    copy_sku_recipe,
     create_consumable,
     get_all_sku_costs_map,
     get_consumable,
@@ -20,7 +21,7 @@ from inventory.db import get_connection
 from inventory.marketplaces import save_market_day, save_marketplace
 from inventory.merchants import MANAGER, add_member, get_cogs_enabled
 from inventory.seed import seed
-from inventory.stock import set_cost_override
+from inventory.stock import add_ledger_entry, list_stock, set_cost_override
 from inventory.sync import import_purchase
 from shared.auth import create_user
 from shared.tz import local_today_iso
@@ -477,6 +478,285 @@ class CogsTest(unittest.TestCase):
         self.assertIn("Gross profit", ins_html)
         self.assertIn("Estimated history", ins_html)
         self.assertIn("True Net", ins_html)
+
+    def _create_sku(self, name: str, sku_code: str, price_cents: int, category: str = "Honey") -> int:
+        conn = get_connection()
+        try:
+            now_iso = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+            sid = int(
+                conn.execute(
+                    "INSERT INTO skus (merchant_id, zettle_product_uuid, zettle_variant_uuid,"
+                    " name, variant_name, sku_code, category, price_cents, sell_mode, updated_at)"
+                    " VALUES (?, ?, ?, ?, '16 oz', ?, ?, ?, 'unit', ?)",
+                    (self.mid, f"zp-{sku_code}", f"zv-{sku_code}", name, sku_code, category, price_cents, now_iso),
+                ).lastrowid
+            )
+            conn.commit()
+            return sid
+        finally:
+            conn.close()
+
+    def _on_hand(self, sku_id: int) -> float:
+        rows = {r["id"]: r["on_hand"] for r in list_stock(self.mid)}
+        return rows[sku_id]
+
+    def test_combination_product_build_cost_propagation_and_cycles(self):
+        zach = self.client("zach")
+        zach.post("/settings/cogs", data={"enabled": "1"})
+
+        jar = create_consumable(
+            self.mid, "16oz Honey Jar", base_unit="each", track_stock=True, unit_cost_mills=1000, initial_qty=50
+        )
+        lid = create_consumable(
+            self.mid, "Gold Lid", base_unit="each", track_stock=False, unit_cost_mills=250
+        )
+        box = create_consumable(
+            self.mid, "5-Jar Gift Box", base_unit="each", track_stock=True, unit_cost_mills=1500, initial_qty=10
+        )
+
+        # 5 flavored honey SKUs: 2 recipe-built, 2 manual override, 1 uncosted
+        lav_id = self._create_sku("Lavender Honey", "HNY-LAV", 1400)
+        cin_id = self._create_sku("Cinnamon Honey", "HNY-CIN", 1400)
+        gin_id = self._create_sku("Ginger Honey", "HNY-GIN", 1400)
+        lem_id = self._create_sku("Lemon Honey", "HNY-LEM", 1400)
+        van_id = self._create_sku("Vanilla Honey", "HNY-VAN", 1400)
+        pack_id = self._create_sku("Honey Variety 5-Pack", "HNY-PACK5", 6500)
+        pack_copy_id = self._create_sku("Honey Variety 5-Pack Copy", "HNY-PACK5C", 6500)
+        basket_id = self._create_sku("Ultimate Gift Basket", "GFT-BSK", 8500, category="Bundles")
+
+        # Recipe-built jars: $1.00 jar + $0.25 lid + $3.00 flat = $4.25 each (4250 mills)
+        for sid in (lav_id, cin_id):
+            save_sku_recipe(
+                self.mid,
+                sid,
+                flat_cost_cents=300,
+                items=[
+                    {"consumable_id": jar["id"], "quantity": 1, "unit": "each"},
+                    {"consumable_id": lid["id"], "quantity": 1, "unit": "each"},
+                ],
+            )
+        # Manual cost override jars: $5.00 each
+        set_cost_override(self.mid, gin_id, 500)
+        set_cost_override(self.mid, lem_id, 500)
+        # van_id stays uncosted
+
+        # Save Variety 5-Pack via POST /costs/recipes/{id}
+        r_save = zach.post(
+            f"/costs/recipes/{pack_id}",
+            data={
+                "yield_qty": "1",
+                "flat_cost": "0.50",
+                "notes": "5 flavored 16oz jars in gift box",
+                "items_json": json.dumps([{"consumable_id": box["id"], "quantity": 1, "unit": "each"}]),
+                "components_json": json.dumps(
+                    [
+                        {"component_sku_id": lav_id, "quantity": 1},
+                        {"component_sku_id": cin_id, "quantity": 1},
+                        {"component_sku_id": gin_id, "quantity": 1},
+                        {"component_sku_id": lem_id, "quantity": 1},
+                        {"component_sku_id": van_id, "quantity": 1},
+                    ]
+                ),
+            },
+        )
+        self.assertEqual(r_save.status_code, 303)
+        costs = get_all_sku_costs_map(self.mid)
+        pack_cost = costs[pack_id]
+        # 2*4.25 (8.50) + 2*5.00 (10.00) + 0 (uncosted van) + 1.50 box + 0.50 flat = 20.50
+        self.assertTrue(pack_cost["has_build"])
+        self.assertTrue(pack_cost["has_cost"])
+        self.assertEqual(pack_cost["uncosted_component_count"], 1)
+        self.assertEqual(pack_cost["unit_cost_mills"], 20500)
+        self.assertEqual(pack_cost["profit_cents"], 4450)
+        self.assertEqual(pack_cost["margin_pct"], 68.5)
+
+        # Costs page renders component summary & uncosted warning
+        costs_html = zach.get("/costs").text
+        self.assertIn("5 products + 1 supply", costs_html)
+        self.assertIn("1 component uncosted", costs_html)
+        self.assertIn("Component Products", costs_html)
+
+        # Multi-level nesting: Gift Basket -> Variety 5-Pack + $2.00 flat = $22.50
+        save_sku_recipe(
+            self.mid,
+            basket_id,
+            flat_cost_cents=200,
+            components=[{"component_sku_id": pack_id, "quantity": 1}],
+        )
+        self.assertEqual(get_all_sku_costs_map(self.mid)[basket_id]["unit_cost_mills"], 22500)
+
+        # Supply price update propagates automatically through both levels
+        # Lid jumps from $0.25 -> $1.25 (+$1.00/jar -> +$2.00/pack -> +$2.00/basket)
+        record_consumable_purchase(
+            self.mid, lid["id"], quantity=100, unit="each", item_cost_cents=12500
+        )
+        propagated = get_all_sku_costs_map(self.mid)
+        self.assertEqual(propagated[lav_id]["unit_cost_mills"], 5250)
+        self.assertEqual(propagated[pack_id]["unit_cost_mills"], 22500)
+        self.assertEqual(propagated[basket_id]["unit_cost_mills"], 24500)
+
+        # Copy recipe preserves component products
+        copied = copy_sku_recipe(self.mid, pack_id, pack_copy_id)
+        self.assertEqual(len(copied["components"]), 5)
+        self.assertEqual(copied["unit_cost_mills"], 22500)
+
+        # Cycle rejections: self, 2-hop, 3-hop, and via copy
+        with self.assertRaises(ValueError):
+            save_sku_recipe(self.mid, lav_id, components=[{"component_sku_id": lav_id, "quantity": 1}])
+        with self.assertRaises(ValueError):
+            save_sku_recipe(self.mid, lav_id, components=[{"component_sku_id": pack_id, "quantity": 1}])
+        with self.assertRaises(ValueError):
+            save_sku_recipe(self.mid, lav_id, components=[{"component_sku_id": basket_id, "quantity": 1}])
+        with self.assertRaises(ValueError):
+            copy_sku_recipe(self.mid, basket_id, pack_id)
+
+        # Clearing a build removes both supplies and components
+        cleared = save_sku_recipe(self.mid, pack_copy_id, flat_cost_cents=0, items=[], components=[])
+        self.assertFalse(cleared["has_build"])
+        self.assertFalse(cleared["has_cost"])
+        self.assertEqual(cleared["components"], [])
+
+    def test_combination_product_assembly_deduction_and_reversal(self):
+        zach = self.client("zach")
+        zach.post("/settings/cogs", data={"enabled": "1"})
+
+        jar = create_consumable(
+            self.mid, "16oz Jar", base_unit="each", track_stock=True, unit_cost_mills=1000, initial_qty=50
+        )
+        box = create_consumable(
+            self.mid, "5-Jar Box", base_unit="each", track_stock=True, unit_cost_mills=2000, initial_qty=10
+        )
+
+        # 5 flavored honey SKUs (seed 4 with stock 5, leave 1 at stock 2 so restock drives it negative!)
+        lav_id = self._create_sku("Lavender Honey", "A-LAV", 1400)
+        cin_id = self._create_sku("Cinnamon Honey", "A-CIN", 1400)
+        gin_id = self._create_sku("Ginger Honey", "A-GIN", 1400)
+        lem_id = self._create_sku("Lemon Honey", "A-LEM", 1400)
+        van_id = self._create_sku("Vanilla Honey", "A-VAN", 1400)
+        pack_id = self._create_sku("Variety 5-Pack", "A-PACK5", 6500)
+
+        for sid in (lav_id, cin_id, gin_id, lem_id, van_id):
+            save_sku_recipe(
+                self.mid,
+                sid,
+                flat_cost_cents=400,
+                items=[{"consumable_id": jar["id"], "quantity": 1, "unit": "each"}],
+            )
+            init_qty = 2 if sid == van_id else 5
+            add_ledger_entry(self.mid, sid, init_qty, "initial", "Bottled stock")
+
+        save_sku_recipe(
+            self.mid,
+            pack_id,
+            yield_qty=1,
+            items=[{"consumable_id": box["id"], "quantity": 1, "unit": "each"}],
+            components=[
+                {"component_sku_id": lav_id, "quantity": 1},
+                {"component_sku_id": cin_id, "quantity": 1},
+                {"component_sku_id": gin_id, "quantity": 1},
+                {"component_sku_id": lem_id, "quantity": 1},
+                {"component_sku_id": van_id, "quantity": 1},
+            ],
+        )
+
+        # Restock +3 Variety 5-Packs with deduct_supplies=1
+        r_restock = zach.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(pack_id),
+                "mode": "restock",
+                "quantity": "3",
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+                "deduct_supplies": "1",
+                "note": "Assembled for Saturday market",
+            },
+        )
+        self.assertEqual(r_restock.status_code, 303)
+        self.assertIn("products", r_restock.headers["location"].lower())
+        self.assertEqual(self._on_hand(pack_id), 3)
+        self.assertEqual(self._on_hand(lav_id), 2)
+        self.assertEqual(self._on_hand(cin_id), 2)
+        self.assertEqual(self._on_hand(gin_id), 2)
+        self.assertEqual(self._on_hand(lem_id), 2)
+        self.assertEqual(self._on_hand(van_id), -1)  # negative stock allowed!
+        self.assertEqual(get_consumable(self.mid, box["id"])["on_hand"], 7)
+        # Raw honey jar supplies are NOT double-deducted!
+        self.assertEqual(get_consumable(self.mid, jar["id"])["on_hand"], 50)
+
+        # Direct deletion of a component SKU's assembly deduction row is blocked
+        lav_hist = zach.get(f"/api/stock/{lav_id}/history").json()["entries"]
+        comp_entry = next(e for e in lav_hist if e["delta"] == -3)
+        self.assertFalse(comp_entry["can_delete"])
+        r_blk = zach.post(f"/inventory/stock/ledger/{comp_entry['id']}/delete")
+        self.assertIn("Error", r_blk.headers["location"])
+
+        # Deleting the parent restock entry reverses all 5 component SKU deductions + gift box supply
+        pack_hist = zach.get(f"/api/stock/{pack_id}/history").json()["entries"]
+        parent_entry_id = pack_hist[0]["id"]
+        r_undo = zach.post(f"/inventory/stock/ledger/{parent_entry_id}/delete")
+        self.assertEqual(r_undo.status_code, 303)
+        self.assertIn("5+component", r_undo.headers["location"].lower())
+        self.assertIn("1+supply", r_undo.headers["location"].lower())
+        self.assertEqual(self._on_hand(pack_id), 0)
+        self.assertEqual(self._on_hand(lav_id), 5)
+        self.assertEqual(self._on_hand(van_id), 2)
+        self.assertEqual(get_consumable(self.mid, box["id"])["on_hand"], 10)
+
+        # Pre-assembled packs: restock without deduct_supplies & set exact count do NOT deduct components
+        zach.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(pack_id),
+                "mode": "restock",
+                "quantity": "2",
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+                "note": "Already assembled earlier",
+            },
+        )
+        zach.post(
+            "/inventory/stock",
+            data={
+                "sku_id": str(pack_id),
+                "mode": "set",
+                "quantity": "4",
+                "low_stock_threshold": "5",
+                "sell_mode": "unit",
+                "deduct_supplies": "1",
+            },
+        )
+        self.assertEqual(self._on_hand(lav_id), 5)
+        self.assertEqual(get_consumable(self.mid, box["id"])["on_hand"], 10)
+
+        # Quick Sale snapshots combined unit_cost_mills and stays frozen after later price hike
+        # Current cost: 5 * ($1.00 jar + $4.00 flat) + $2.00 box = $27.00 (27000 mills)
+        r_sale = zach.post(
+            "/api/cash-sale",
+            json={
+                "client_uuid": "combo-snap-1",
+                "items": [{"sku_id": pack_id, "quantity": 1}],
+                "payment_type": "cash",
+                "cash_received_cents": 6500,
+            },
+        )
+        self.assertEqual(r_sale.status_code, 200)
+        sale_id = r_sale.json()["sale_id"]
+
+        # Price hike on box from $2.00 -> $5.00
+        record_consumable_purchase(
+            self.mid, box["id"], quantity=10, unit="each", item_cost_cents=5000
+        )
+        conn = get_connection()
+        try:
+            snap = conn.execute(
+                "SELECT unit_cost_mills FROM sale_items WHERE sale_id = ?", (sale_id,)
+            ).fetchone()["unit_cost_mills"]
+        finally:
+            conn.close()
+        self.assertEqual(snap, 27000)
+        # Live cost reflects new box WAC: (10*2000 + 10*5000)/20 = 3500 -> 25000 + 3500 = 28500
+        self.assertEqual(get_all_sku_costs_map(self.mid)[pack_id]["unit_cost_mills"], 28500)
 
 
 if __name__ == "__main__":
