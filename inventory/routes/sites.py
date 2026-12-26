@@ -22,13 +22,16 @@ from inventory.sites import (
     delete_site_inquiry,
     delete_site_media,
     get_public_site_by_slug,
+    get_site_daily_stats_summary,
     get_site_media_blob,
     get_site_media_usage,
     get_site_settings,
+    is_bot_user_agent,
     list_site_inquiries,
     list_site_marketplaces,
     list_site_media,
     list_site_subscribers,
+    record_site_stat,
     reorder_site_gallery_media,
     save_site_marketplaces,
     save_site_media,
@@ -185,6 +188,7 @@ def website_admin_page(
         new_inquiry_count=count_new_site_inquiries(ctx.merchant_id),
         listed_sku_count=count_listed_skus(ctx.merchant_id),
         subscribers=list_site_subscribers(ctx.merchant_id, active_only=True),
+        site_stats=get_site_daily_stats_summary(ctx.merchant_id, days=30),
         msg=msg,
     )
 
@@ -234,6 +238,7 @@ async def website_save_settings(
             announcement_url=str(form.get("announcement_url") or ""),
             show_shop_preview=_form_checked(form.get("show_shop_preview")),
             show_markets=_form_checked(form.get("show_markets")),
+            show_homestead_drops=_form_checked(form.get("show_homestead_drops")),
             farm_address=str(form.get("farm_address") or ""),
             farm_hours=str(form.get("farm_hours") or ""),
             maps_url=str(form.get("maps_url") or ""),
@@ -536,14 +541,22 @@ def public_farm_site(request: Request, slug: str):
     if not data:
         raise HTTPException(status_code=404, detail="Farm website not found.")
 
+    site = data["site"]
     is_readonly = get_runtime_mode() != "primary"
+    if (
+        not is_preview
+        and not preview_requested
+        and not is_readonly
+        and not is_bot_user_agent(request.headers.get("user-agent"))
+    ):
+        record_site_stat(int(site["merchant_id"]), "site_views")
+
     raw_etag = data["etag"]
     etag = f'"{raw_etag.strip(chr(34))}-ro"' if is_readonly else raw_etag
     cache_ctrl = "public, max-age=60, stale-while-revalidate=300"
     if not is_preview and etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cache_ctrl})
 
-    site = data["site"]
     canonical_slug = site["shop_slug"]
     base = _base_url(request)
     canonical_url = f"{base}/f/{canonical_slug}"
@@ -573,6 +586,7 @@ def public_farm_site(request: Request, slug: str):
             "preview_categories": data["preview_categories"],
             "total_listed_count": data["total_listed_count"],
             "public_markets": data["public_markets"],
+            "homestead_drops": data["homestead_drops"],
             "site_url": canonical_url,
             "canonical_url": canonical_url,
             "shop_url": shop_url,

@@ -1,5 +1,6 @@
 import base64
 import csv
+from datetime import date, timedelta
 import io
 import json
 import os
@@ -13,17 +14,22 @@ from PIL import Image
 from fastapi.testclient import TestClient
 
 from homestead.database import init_db
+from homestead.db.batches import add_batch_harvest, save_batch
 from inventory.app import app as inventory_app
 from inventory.db import get_connection, init_inventory_db
 from inventory.marketplaces import archive_marketplace, save_marketplace
 from inventory.merchants import MANAGER, OWNER, STAFF, add_member
 from inventory.shop import save_shop_settings
 from inventory.sites import (
+    STAT_FIELDS,
     get_public_site_by_slug,
+    get_site_daily_stats_summary,
     get_site_settings,
+    is_bot_user_agent,
     list_merchant_sites_for_admin,
     list_site_media,
     list_site_subscribers,
+    record_site_stat,
     reset_subscribe_rate_limits,
     save_site_settings,
     suspend_merchant_site,
@@ -123,6 +129,7 @@ class MerchantSitesTest(unittest.TestCase):
                 "CONTACT_FROM_EMAIL",
                 "APP_MODE",
                 "APP_MODE_FILE",
+                "FARM_BASE_URL",
             )
         }
         os.environ["FARM_DB_PATH"] = os.path.join(self.tmp.name, "sites.db")
@@ -137,6 +144,7 @@ class MerchantSitesTest(unittest.TestCase):
         os.environ.pop("CONTACT_FROM_EMAIL", None)
         os.environ.pop("APP_MODE", None)
         os.environ.pop("APP_MODE_FILE", None)
+        os.environ.pop("FARM_BASE_URL", None)
         reset_subscribe_rate_limits()
         clear_demo_cache()
         init_db()
@@ -197,6 +205,7 @@ class MerchantSitesTest(unittest.TestCase):
             "highlights_text": "Pasture-raised\nNon-GMO feed\nFamily owned",
             "show_shop_preview": "1",
             "show_markets": "1",
+            "show_homestead_drops": "1",
             "contact_form_enabled": "1",
         }
         if extra:
@@ -2144,6 +2153,375 @@ class MerchantSitesTest(unittest.TestCase):
             self.assertEqual(rows_by_email["fi4@example.com"][1], "'+cmd|calc")
             self.assertEqual(rows_by_email["fi5@example.com"][1], "'-1+1")
             self.assertEqual(rows_by_email["fi6@example.com"][1], "'@evil")
+
+    def test_homestead_drops_toggle_rendering_and_etag_invalidation(self):
+        os.environ["FARM_BASE_URL"] = "https://farm.test.example"
+        slug = self._enable_site(slug="drops-farm")
+
+        owner_uid = int(self.owner["id"])
+        other_uid = int(self.other["id"])
+
+        # Seed 1 pre-order batch + 1 live picking batch for owner, and 1 batch for other tenant
+        preorder_bid = save_batch(
+            {
+                "name": "Spring Cornish Cross",
+                "species": "Cornish Cross Chicken",
+                "quantity": 40,
+                "start_date": "2026-04-01",
+                "end_date": "2026-06-01",
+            },
+            user_id=owner_uid,
+        )
+        picking_bid = save_batch(
+            {
+                "name": "May Pasture Broilers",
+                "species": "Freedom Ranger Chicken",
+                "quantity": 25,
+                "start_date": "2026-03-01",
+                "end_date": "2026-05-10",
+            },
+            user_id=owner_uid,
+        )
+        other_bid = save_batch(
+            {
+                "name": "Other Tenant Turkeys",
+                "species": "Heritage Turkey",
+                "quantity": 15,
+                "start_date": "2026-04-01",
+                "end_date": "2026-11-15",
+            },
+            user_id=other_uid,
+        )
+
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                UPDATE batches
+                SET picking_slug = ?, preorder_enabled = 1, pickup_date = '2026-06-05'
+                WHERE id = ?
+                """,
+                ("spring-cornish", preorder_bid),
+            )
+            conn.execute(
+                """
+                UPDATE batches
+                SET picking_slug = ?, picking_enabled = 1, preorder_enabled = 0, pickup_date = '2026-05-12'
+                WHERE id = ?
+                """,
+                ("may-broilers", picking_bid),
+            )
+            conn.execute(
+                """
+                UPDATE batches
+                SET picking_slug = ?, preorder_enabled = 1, pickup_date = '2026-11-20'
+                WHERE id = ?
+                """,
+                ("other-turkeys", other_bid),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        add_batch_harvest(picking_bid, "2026-05-10", 1, 4.5, 0.0, for_sale=True)
+        add_batch_harvest(picking_bid, "2026-05-10", 1, 5.1, 0.0, for_sale=True)
+
+        # Enabled by default: both owner drops appear on /f/{slug}, other tenant excluded
+        r_on = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_on.status_code, 200)
+        drops = r_on.context["homestead_drops"]
+        drop_slugs = [d["slug"] for d in drops]
+        self.assertIn("may-broilers", drop_slugs)
+        self.assertIn("spring-cornish", drop_slugs)
+        self.assertNotIn("other-turkeys", drop_slugs)
+
+        self.assertIn("Seasonal Pre-Orders", r_on.text)
+        self.assertIn("May Pasture Broilers", r_on.text)
+        self.assertIn("Spring Cornish Cross", r_on.text)
+        self.assertIn("https://farm.test.example/pick/may-broilers", r_on.text)
+        self.assertIn("https://farm.test.example/reserve/spring-cornish", r_on.text)
+        self.assertNotIn("Other Tenant Turkeys", r_on.text)
+        etag_1 = r_on.headers.get("etag")
+        self.assertTrue(etag_1)
+
+        # Adding a new unclaimed bird changes drop available_count and invalidates /f/{slug} ETag
+        add_batch_harvest(picking_bid, "2026-05-10", 1, 4.8, 0.0, for_sale=True)
+        r_after_add = self.anon_il.get(f"/f/{slug}", headers={"If-None-Match": etag_1})
+        self.assertEqual(r_after_add.status_code, 200)
+        etag_2 = r_after_add.headers.get("etag")
+        self.assertNotEqual(etag_2, etag_1)
+
+        # Toggle show_homestead_drops OFF via POST /website/settings
+        self._enable_site(slug=slug, extra={"show_homestead_drops": "0"})
+        self.assertFalse(get_site_settings(self.mid)["show_homestead_drops"])
+
+        r_off = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_off.status_code, 200)
+        self.assertEqual(r_off.context["homestead_drops"], [])
+        self.assertNotIn("May Pasture Broilers", r_off.text)
+        self.assertNotIn("Spring Cornish Cross", r_off.text)
+        self.assertNotIn('id="seasonal-drops"', r_off.text)
+
+        # Toggle show_homestead_drops back ON via POST /website/settings
+        self._enable_site(slug=slug, extra={"show_homestead_drops": "1"})
+        self.assertTrue(get_site_settings(self.mid)["show_homestead_drops"])
+        r_back = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_back.status_code, 200)
+        self.assertEqual(len(r_back.context["homestead_drops"]), 2)
+        self.assertIn("May Pasture Broilers", r_back.text)
+
+    def test_daily_stats_counters_exclusions_and_admin_summary(self):
+        # 1. Bot User-Agent classification
+        self.assertEqual(
+            STAT_FIELDS,
+            frozenset({"site_views", "shop_clicks", "contact_submits", "drop_signups"}),
+        )
+        for bot_ua in (
+            None,
+            "",
+            "   ",
+            "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+            "facebookexternalhit/1.1",
+            "Twitterbot/1.0",
+            "LinkedInBot/1.0",
+            "Slackbot-LinkExpanding 1.0",
+            "WhatsApp/2.23.20.0",
+            "Applebot/0.1",
+            "HeadlessChrome/120.0",
+            "Uptime-Kuma/1.23.0",
+            "Pingdom.com_bot_version_1.4",
+            "curl/8.4.0",
+            "Wget/1.21.4",
+            "Baiduspider/2.0",
+            "Yahoo! Slurp",
+        ):
+            self.assertTrue(is_bot_user_agent(bot_ua), f"Expected bot for {bot_ua!r}")
+
+        for human_ua in (
+            "testclient",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1",
+        ):
+            self.assertFalse(is_bot_user_agent(human_ua), f"Expected non-bot for {human_ua!r}")
+
+        with self.assertRaises(ValueError):
+            record_site_stat(self.mid, "invalid_field")
+
+        # Enable site and Farm Stand
+        slug = self._enable_site(slug="stats-farm")
+        save_shop_settings(
+            self.mid,
+            shop_enabled=True,
+            shop_slug=slug,
+            shop_porch_enabled=True,
+        )
+
+        # 2. site_views: normal view + 304 view count; bots, blank UA, ?preview=1, readonly excluded
+        r_view1 = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_view1.status_code, 200)
+        etag = r_view1.headers.get("etag")
+        self.assertTrue(etag)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["site_views"],
+            1,
+        )
+
+        # 304 Not Modified still counts as a view
+        r_view304 = self.anon_il.get(f"/f/{slug}", headers={"If-None-Match": etag})
+        self.assertEqual(r_view304.status_code, 304)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["site_views"],
+            2,
+        )
+
+        # Googlebot and blank UA excluded
+        self.assertEqual(
+            self.anon_il.get(
+                f"/f/{slug}",
+                headers={"User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1)"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.anon_il.get(f"/f/{slug}", headers={"User-Agent": ""}).status_code,
+            200,
+        )
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["site_views"],
+            2,
+        )
+
+        # ?preview=1 excluded (both on live site and unpublished draft)
+        self.assertEqual(self.owner_il.get(f"/f/{slug}?preview=1").status_code, 200)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["site_views"],
+            2,
+        )
+
+        # Readonly mode excluded for site_views, record_site_stat, and shop_clicks
+        os.environ["APP_MODE"] = "readonly"
+        self.assertEqual(self.anon_il.get(f"/f/{slug}").status_code, 200)
+        self.assertFalse(record_site_stat(self.mid, "site_views"))
+        self.assertFalse(record_site_stat(self.mid, "shop_clicks"))
+        os.environ.pop("APP_MODE", None)
+        with patch("inventory.routes.shop.get_runtime_mode", return_value="readonly"):
+            self.assertEqual(self.anon_il.get(f"/shop/{slug}?from=site").status_code, 200)
+        totals_after_ro = get_site_daily_stats_summary(self.mid, days=30)["totals"]
+        self.assertEqual(totals_after_ro["site_views"], 2)
+        self.assertEqual(totals_after_ro["shop_clicks"], 0)
+
+        # 3. shop_clicks: requires ?from=site and non-bot UA
+        self.assertEqual(self.anon_il.get(f"/shop/{slug}").status_code, 200)
+        self.assertEqual(self.anon_il.get(f"/shop/{slug}?from=email").status_code, 200)
+        self.assertEqual(
+            self.anon_il.get(
+                f"/shop/{slug}?from=site",
+                headers={"User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1)"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["shop_clicks"],
+            0,
+        )
+        self.assertEqual(self.anon_il.get(f"/shop/{slug}?from=site").status_code, 200)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["shop_clicks"],
+            1,
+        )
+
+        # 4. contact_submits: honeypot skipped, valid inquiry counted
+        r_hp_contact = self.anon_il.post(
+            f"/api/site/{slug}/contact",
+            headers={"x-forwarded-for": "198.51.100.201"},
+            json={
+                "name": "Bot",
+                "email": "bot@example.com",
+                "message": "Spam",
+                "website": "http://spam.example",
+            },
+        )
+        self.assertEqual(r_hp_contact.status_code, 200)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["contact_submits"],
+            0,
+        )
+        r_real_contact = self.anon_il.post(
+            f"/api/site/{slug}/contact",
+            headers={"x-forwarded-for": "198.51.100.202"},
+            json={
+                "name": "Hannah Buyer",
+                "email": "hannah@example.com",
+                "message": "When are broilers ready?",
+                "website": "",
+            },
+        )
+        self.assertEqual(r_real_contact.status_code, 200)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["contact_submits"],
+            1,
+        )
+
+        # 5. drop_signups: honeypot and duplicate active submits skipped; new + reactivate counted
+        r_hp_sub = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "198.51.100.203"},
+            json={
+                "email": "spambot@example.com",
+                "name": "Spam",
+                "website": "http://spam.example",
+            },
+        )
+        self.assertEqual(r_hp_sub.status_code, 200)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["drop_signups"],
+            0,
+        )
+
+        r_sub1 = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "198.51.100.204"},
+            json={"email": "stats-sub@example.com", "name": "Sam"},
+        )
+        self.assertEqual(r_sub1.status_code, 200)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["drop_signups"],
+            1,
+        )
+
+        # Duplicate active submit does NOT increment drop_signups
+        r_sub_dup = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "198.51.100.205"},
+            json={"email": "stats-sub@example.com", "name": "Sam Updated"},
+        )
+        self.assertEqual(r_sub_dup.status_code, 200)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["drop_signups"],
+            1,
+        )
+
+        # Unsubscribe then re-subscribe DOES increment drop_signups
+        conn = get_connection()
+        try:
+            tok = conn.execute(
+                "SELECT unsubscribe_token FROM merchant_site_subscribers WHERE merchant_id = ? AND email = 'stats-sub@example.com'",
+                (self.mid,),
+            ).fetchone()["unsubscribe_token"]
+        finally:
+            conn.close()
+        self.assertEqual(
+            self.anon_il.get(f"/api/site/{slug}/unsubscribe?token={tok}").status_code,
+            200,
+        )
+        r_resub = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "198.51.100.206"},
+            json={"email": "stats-sub@example.com", "name": "Sam Back"},
+        )
+        self.assertEqual(r_resub.status_code, 200)
+        self.assertEqual(
+            get_site_daily_stats_summary(self.mid, days=30)["totals"]["drop_signups"],
+            2,
+        )
+
+        # 6. Rolling window filtering, newest-first ordering, and multi-tenant isolation
+        five_days_ago = (date.today() - timedelta(days=5)).isoformat()
+        forty_five_days_ago = (date.today() - timedelta(days=45)).isoformat()
+        self.assertTrue(record_site_stat(self.mid, "site_views", stat_date=five_days_ago))
+        self.assertTrue(record_site_stat(self.mid, "shop_clicks", stat_date=five_days_ago))
+        self.assertTrue(record_site_stat(self.mid, "site_views", stat_date=forty_five_days_ago))
+        # Other merchant stat must never leak into self.mid
+        self.assertTrue(record_site_stat(self.other_mid, "site_views"))
+
+        summary_30 = get_site_daily_stats_summary(self.mid, days=30)
+        self.assertEqual(summary_30["days"], 30)
+        self.assertEqual(
+            summary_30["totals"],
+            {
+                "site_views": 3,
+                "shop_clicks": 2,
+                "contact_submits": 1,
+                "drop_signups": 2,
+            },
+        )
+        self.assertEqual(len(summary_30["daily"]), 2)
+        self.assertGreater(summary_30["daily"][0]["stat_date"], summary_30["daily"][1]["stat_date"])
+        self.assertEqual(summary_30["daily"][1]["stat_date"], five_days_ago)
+
+        summary_90 = get_site_daily_stats_summary(self.mid, days=999)
+        self.assertEqual(summary_90["days"], 90)
+        self.assertEqual(summary_90["totals"]["site_views"], 4)
+
+        summary_1 = get_site_daily_stats_summary(self.mid, days=0)
+        self.assertEqual(summary_1["days"], 1)
+
+        # 7. GET /website passes 30-day summary and renders Site Activity card
+        r_admin = self.owner_il.get("/website")
+        self.assertEqual(r_admin.status_code, 200)
+        self.assertEqual(r_admin.context["site_stats"], summary_30)
+        self.assertIn("Site Activity", r_admin.text)
+        self.assertIn(five_days_ago, r_admin.text)
 
 
 if __name__ == "__main__":

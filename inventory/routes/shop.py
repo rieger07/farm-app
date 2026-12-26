@@ -1,9 +1,12 @@
 """Farm Stand public storefront & order-hold management routes."""
 
+from shared.runtime_mode import get_runtime_mode
 from shared.web import safe_redirect
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+
+from inventory.sites import is_bot_user_agent, record_site_stat
 
 from inventory.shop import (
     SHOP_ACCESS_MODES,
@@ -223,6 +226,12 @@ def public_shop_page(request: Request, slug: str):
     shop = get_public_shop_by_slug(slug)
     if not shop:
         raise HTTPException(status_code=404, detail="Farm stand not found.")
+    if (
+        request.query_params.get("from") == "site"
+        and get_runtime_mode() == "primary"
+        and not is_bot_user_agent(request.headers.get("user-agent"))
+    ):
+        record_site_stat(int(shop["merchant_id"]), "shop_clicks")
     return templates.TemplateResponse(
         request,
         "shop_public.html",

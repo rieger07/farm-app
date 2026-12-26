@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+import math
+import os
 import sqlite3
+from urllib.parse import quote, urlsplit
 
 from shared.crypto import decrypt_token
 from shared.db.connection import get_connection
@@ -13,6 +16,7 @@ from shared.tz import active_tz, local_date_to_utc_iso, utc_to_local
 
 
 HOMESTEAD_PAYMENT_METHODS = ("cash", "venmo", "paypal", "card", "check")
+DEFAULT_FARM_BASE_URL = "https://farm.ironcladsystems.dev"
 
 
 def normalize_homestead_payment_method(value: str | None) -> str:
@@ -1129,3 +1133,374 @@ def is_known_workspace_customer(
             if len(row_phone) >= 7 and row_phone == target_phone:
                 return True
     return False
+
+
+def _normalize_farm_base_url(raw: str | None) -> str:
+    """Validate an HTTP(S) base URL for Homestead links, falling back to DEFAULT_FARM_BASE_URL."""
+    cleaned = str(raw or "").strip().rstrip("/")
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        return DEFAULT_FARM_BASE_URL
+    parsed = urlsplit(cleaned)
+    if (
+        parsed.scheme.lower() not in ("http", "https")
+        or not parsed.netloc
+        or parsed.query
+        or parsed.fragment
+    ):
+        return DEFAULT_FARM_BASE_URL
+    return cleaned
+
+
+def get_farm_base_url() -> str:
+    """Return the validated Homestead Planner base URL from FARM_BASE_URL (no trailing slash)."""
+    return _normalize_farm_base_url(os.environ.get("FARM_BASE_URL", ""))
+
+
+def _fetch_dicts(
+    conn: sqlite3.Connection, sql: str, params: tuple[object, ...] = ()
+) -> list[dict]:
+    """Execute a read-only query and return list[dict] regardless of conn.row_factory."""
+    cur = conn.execute(sql, params)
+    cols = [d[0] for d in (cur.description or ())]
+    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+
+def _project_batch_harvest_date(batch: dict) -> str:
+    """Compute projected harvest date (YYYY-MM-DD) matching Homestead scheduling math."""
+    start_iso = _safe_iso_date(batch.get("start_date"))
+    if not start_iso:
+        return ""
+    start_dt = date.fromisoformat(start_iso)
+    end_iso = _safe_iso_date(batch.get("end_date")) or start_iso
+    end_dt = date.fromisoformat(end_iso)
+    if end_dt < start_dt:
+        start_dt, end_dt = end_dt, start_dt
+
+    try:
+        days_to_birth = max(0, int(batch.get("days_to_birth") or 0))
+    except (TypeError, ValueError):
+        days_to_birth = 0
+
+    st_raw = batch.get("starter_weeks")
+    gr_raw = batch.get("grower_weeks")
+    total_weeks = 0
+    if st_raw is not None or gr_raw is not None:
+        try:
+            total_weeks = max(0, int(st_raw or 0)) + max(0, int(gr_raw or 0))
+        except (TypeError, ValueError):
+            total_weeks = 0
+    if total_weeks < 1:
+        try:
+            total_weeks = max(0, int(batch.get("weeks_to_proc") or 0))
+        except (TypeError, ValueError):
+            total_weeks = 0
+
+    if days_to_birth <= 0 and total_weeks <= 0:
+        return ""
+
+    proc_base = end_dt + timedelta(days=days_to_birth) if days_to_birth > 0 else start_dt
+    return (proc_base + timedelta(weeks=total_weeks)).isoformat()
+
+
+def list_public_homestead_drops_for_merchant(
+    conn: sqlite3.Connection,
+    merchant_id: int,
+    *,
+    base_url: str | None = None,
+) -> list[dict]:
+    """List active public Homestead picking & pre-order drops owned by members of ``merchant_id``.
+
+    Read-only cross-app bridge helper. Strictly scopes queries to ``batches`` owned by
+    users in ``merchant_members`` for ``merchant_id`` and gracefully returns ``[]`` if
+    Homestead tables are absent.
+
+    When a batch has both live picking and pre-orders enabled, prefers ``picking`` while
+    unclaimed harvested items exist, and falls back to ``preorder`` otherwise so each
+    batch appears at most once with the best customer action.
+    """
+    if conn is None or not merchant_id:
+        return []
+    try:
+        mid = int(merchant_id)
+    except (TypeError, ValueError):
+        return []
+    if mid <= 0:
+        return []
+
+    tables = {
+        str(r[0])
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    }
+    if "batches" not in tables or "merchant_members" not in tables:
+        return []
+
+    batch_cols = {
+        str(r[1]) for r in conn.execute("PRAGMA table_info(batches)").fetchall()
+    }
+    if not {"id", "user_id", "name", "species", "picking_slug"}.issubset(batch_cols):
+        return []
+
+    resolved_base = (
+        _normalize_farm_base_url(base_url)
+        if base_url is not None
+        else get_farm_base_url()
+    )
+
+    def _col(name: str, default_sql: str) -> str:
+        return f"b.{name}" if name in batch_cols else f"{default_sql} AS {name}"
+
+    select_cols = ", ".join(
+        [
+            "b.id",
+            "b.name",
+            "b.species",
+            "b.picking_slug",
+            _col("active", "1"),
+            _col("historic_incomplete", "0"),
+            _col("picking_enabled", "0"),
+            _col("preorder_enabled", "0"),
+            _col("preorder_cap", "NULL"),
+            _col("pickup_date", "''"),
+            _col("sale_unit", "'whole'"),
+            _col("quantity", "0"),
+            _col("start_date", "''"),
+            _col("end_date", "''"),
+            _col("days_to_birth", "0"),
+            _col("weeks_to_proc", "0"),
+            _col("starter_weeks", "NULL"),
+            _col("grower_weeks", "NULL"),
+        ]
+    )
+    where_parts = [
+        "b.user_id IN (SELECT DISTINCT user_id FROM merchant_members WHERE merchant_id = ?)",
+        "TRIM(COALESCE(b.picking_slug, '')) != ''",
+    ]
+    if "active" in batch_cols:
+        where_parts.append("COALESCE(b.active, 1) = 1")
+    if "historic_incomplete" in batch_cols:
+        where_parts.append("COALESCE(b.historic_incomplete, 0) = 0")
+
+    enabled_clauses: list[str] = []
+    if "picking_enabled" in batch_cols:
+        enabled_clauses.append("COALESCE(b.picking_enabled, 0) = 1")
+    if "preorder_enabled" in batch_cols:
+        enabled_clauses.append("COALESCE(b.preorder_enabled, 0) = 1")
+    if not enabled_clauses:
+        return []
+    where_parts.append("(" + " OR ".join(enabled_clauses) + ")")
+
+    batch_rows = _fetch_dicts(
+        conn,
+        f"SELECT {select_cols} FROM batches b WHERE " + " AND ".join(where_parts),
+        (mid,),
+    )
+    if not batch_rows:
+        return []
+
+    batch_ids = [int(b["id"]) for b in batch_rows]
+    marks = ",".join("?" * len(batch_ids))
+    id_params = tuple(batch_ids)
+
+    harvest_stats: dict[int, dict] = {}
+    if "batch_harvests" in tables:
+        bh_cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(batch_harvests)").fetchall()
+        }
+        for_sale_expr = "COALESCE(for_sale, 1) = 1" if "for_sale" in bh_cols else "1 = 1"
+        cust_null_expr = "customer_id IS NULL" if "customer_id" in bh_cols else "1 = 1"
+        head_expr = "COALESCE(head_count, 1)" if "head_count" in bh_cols else "1"
+        hdate_expr = "harvest_date" if "harvest_date" in bh_cols else "''"
+        for r in _fetch_dicts(
+            conn,
+            f"""
+            SELECT batch_id,
+                   SUM(CASE WHEN {for_sale_expr} THEN 1 ELSE 0 END) AS total_for_sale,
+                   SUM(CASE WHEN {for_sale_expr} AND {cust_null_expr} THEN 1 ELSE 0 END) AS unclaimed_count,
+                   COALESCE(SUM({head_expr}), 0) AS harvested_head,
+                   MIN(CASE WHEN {for_sale_expr} AND {cust_null_expr} AND {hdate_expr} != '' THEN {hdate_expr} END) AS unclaimed_harvest_date,
+                   MAX(CASE WHEN {hdate_expr} != '' THEN {hdate_expr} END) AS latest_harvest_date
+            FROM batch_harvests
+            WHERE batch_id IN ({marks})
+            GROUP BY batch_id
+            """,
+            id_params,
+        ):
+            harvest_stats[int(r["batch_id"])] = r
+
+    share_stats: dict[int, dict] = {}
+    if "harvest_shares" in tables:
+        for r in _fetch_dicts(
+            conn,
+            f"""
+            SELECT batch_id,
+                   COUNT(*) AS total_shares,
+                   SUM(CASE WHEN COALESCE(for_sale, 1) = 1 THEN 1 ELSE 0 END) AS total_for_sale,
+                   SUM(CASE WHEN COALESCE(for_sale, 1) = 1 AND customer_id IS NULL THEN 1 ELSE 0 END) AS unclaimed_count
+            FROM harvest_shares
+            WHERE batch_id IN ({marks})
+            GROUP BY batch_id
+            """,
+            id_params,
+        ):
+            share_stats[int(r["batch_id"])] = r
+
+    preorder_stats: dict[int, dict] = {}
+    if "batch_preorders" in tables:
+        po_cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(batch_preorders)").fetchall()
+        }
+        frac_expr = (
+            "COALESCE(share_fraction, 1.0)" if "share_fraction" in po_cols else "1.0"
+        )
+        for r in _fetch_dicts(
+            conn,
+            f"""
+            SELECT batch_id,
+                   COALESCE(SUM(quantity), 0) AS reserved_qty,
+                   COALESCE(SUM(quantity * {frac_expr}), 0.0) AS reserved_equiv
+            FROM batch_preorders
+            WHERE batch_id IN ({marks}) AND status = 'reserved'
+            GROUP BY batch_id
+            """,
+            id_params,
+        ):
+            preorder_stats[int(r["batch_id"])] = r
+
+    loss_totals: dict[int, int] = {}
+    if "batch_losses" in tables:
+        for r in _fetch_dicts(
+            conn,
+            f"""
+            SELECT batch_id, COALESCE(SUM(count), 0) AS lost_head
+            FROM batch_losses
+            WHERE batch_id IN ({marks})
+            GROUP BY batch_id
+            """,
+            id_params,
+        ):
+            loss_totals[int(r["batch_id"])] = max(0, int(r["lost_head"] or 0))
+
+    live_sale_totals: dict[int, int] = {}
+    if "batch_sales" in tables:
+        bs_cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(batch_sales)").fetchall()
+        }
+        if {"allocation_type", "head_count"}.issubset(bs_cols):
+            for r in _fetch_dicts(
+                conn,
+                f"""
+                SELECT batch_id, COALESCE(SUM(head_count), 0) AS live_sold_head
+                FROM batch_sales
+                WHERE batch_id IN ({marks}) AND allocation_type = 'Live Sale'
+                GROUP BY batch_id
+                """,
+                id_params,
+            ):
+                live_sale_totals[int(r["batch_id"])] = max(
+                    0, int(r["live_sold_head"] or 0)
+                )
+
+    drops: list[dict] = []
+    for b in batch_rows:
+        bid = int(b["id"])
+        slug = str(b.get("picking_slug") or "").strip()
+        if not slug:
+            continue
+
+        is_share_mode = str(b.get("sale_unit") or "whole").strip().lower() == "shares"
+        picking_enabled = bool(b.get("picking_enabled"))
+        preorder_enabled = bool(b.get("preorder_enabled"))
+
+        h_info = harvest_stats.get(bid, {})
+        sh_info = share_stats.get(bid, {})
+        if is_share_mode and int(sh_info.get("total_shares") or 0) > 0:
+            unclaimed_count = max(0, int(sh_info.get("unclaimed_count") or 0))
+        else:
+            unclaimed_count = max(0, int(h_info.get("unclaimed_count") or 0))
+
+        harvested_head = max(0, int(h_info.get("harvested_head") or 0))
+        quantity = max(0, int(b.get("quantity") or 0))
+        lost_head = loss_totals.get(bid, 0)
+        live_sold_head = live_sale_totals.get(bid, 0)
+        surviving = max(0, quantity - lost_head)
+        harvest_target = max(0, surviving - live_sold_head)
+        is_fully_harvested = quantity > 0 and (
+            harvest_target <= 0 or harvested_head >= harvest_target
+        )
+
+        # Completed batch: all target animals harvested and zero unclaimed items left.
+        if is_fully_harvested and unclaimed_count == 0:
+            continue
+
+        kind: str | None = None
+        available_count: int | None = None
+        if picking_enabled and unclaimed_count > 0:
+            kind = "picking"
+            available_count = unclaimed_count
+        elif preorder_enabled:
+            kind = "preorder"
+            raw_cap = b.get("preorder_cap")
+            cap = (
+                int(raw_cap)
+                if raw_cap is not None and int(raw_cap) > 0
+                else (harvest_target if quantity > 0 else 0)
+            )
+            if cap > 0:
+                po_info = preorder_stats.get(bid, {})
+                if is_share_mode:
+                    reserved_equiv = float(po_info.get("reserved_equiv") or 0.0)
+                    available_count = max(
+                        0, int(math.floor(float(cap) - reserved_equiv + 1e-9))
+                    )
+                else:
+                    reserved_qty = int(po_info.get("reserved_qty") or 0)
+                    available_count = max(0, cap - reserved_qty)
+
+        if kind is None:
+            continue
+
+        safe_slug = quote(slug, safe="-_~")
+        if kind == "picking":
+            path = f"/pick/{safe_slug}"
+            status_label = "Live Picking"
+        else:
+            path = f"/reserve/{safe_slug}"
+            status_label = "Pre-Orders Open"
+
+        harvest_date = (
+            _safe_iso_date(h_info.get("unclaimed_harvest_date"))
+            or _safe_iso_date(h_info.get("latest_harvest_date"))
+            or _project_batch_harvest_date(b)
+            or ""
+        )
+        pickup_date = _safe_iso_date(b.get("pickup_date")) or ""
+
+        drops.append(
+            {
+                "batch_id": bid,
+                "name": str(b.get("name") or "").strip(),
+                "species": str(b.get("species") or "").strip(),
+                "kind": kind,
+                "slug": slug,
+                "path": path,
+                "url": f"{resolved_base}{path}",
+                "status_label": status_label,
+                "harvest_date": harvest_date,
+                "pickup_date": pickup_date,
+                "available_count": available_count,
+            }
+        )
+
+    def _drop_sort_key(item: dict) -> tuple[int, int, str, int]:
+        kind_rank = 0 if item["kind"] == "picking" else 1
+        dates = [dt for dt in (item["harvest_date"], item["pickup_date"]) if dt]
+        earliest = min(dates) if dates else ""
+        return (kind_rank, 1 if not earliest else 0, earliest, int(item["batch_id"]))
+
+    drops.sort(key=_drop_sort_key)
+    return drops
