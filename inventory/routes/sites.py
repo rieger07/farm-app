@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Res
 
 from inventory.sites import (
     InquiryRateLimitError,
+    SECTION_META,
     SITE_HERO_STYLES,
     SITE_THEMES,
     SubscriberRateLimitError,
@@ -27,12 +28,15 @@ from inventory.sites import (
     get_site_media_usage,
     get_site_settings,
     is_bot_user_agent,
+    list_shop_products_for_website_admin,
     list_site_inquiries,
     list_site_marketplaces,
     list_site_media,
     list_site_subscribers,
     record_site_stat,
     reorder_site_gallery_media,
+    reorder_site_products,
+    reorder_site_sections,
     save_site_marketplaces,
     save_site_media,
     save_site_settings,
@@ -41,6 +45,7 @@ from inventory.sites import (
     unsubscribe_site_drop_alerts,
     update_site_inquiry_status,
     update_site_media,
+    update_sku_site_promo,
 )
 from inventory.web import (
     Ctx,
@@ -137,7 +142,14 @@ def _build_site_json_ld(
         prod_name = str(prod.get("name") or "").strip()
         variant = str(prod.get("variant_name") or "").strip()
         full_name = f"{prod_name} - {variant}" if variant else prod_name
-        price_str = f"{int(prod.get('price_cents') or 0) / 100:.2f}"
+        eff_dollars = prod.get("effective_price_dollars")
+        if eff_dollars is not None:
+            price_str = f"{float(eff_dollars):.2f}"
+        else:
+            eff_cents = prod.get("effective_price_cents")
+            if eff_cents is None:
+                eff_cents = prod.get("price_cents") or 0
+            price_str = f"{int(eff_cents) / 100:.2f}"
         offers.append(
             {
                 "@type": "Offer",
@@ -176,6 +188,9 @@ def website_admin_page(
         site=site,
         themes=SITE_THEMES,
         hero_styles=SITE_HERO_STYLES,
+        section_order=site["section_order"],
+        section_meta=SECTION_META,
+        shop_admin_products=list_shop_products_for_website_admin(ctx.merchant_id),
         site_url=f"{base}/f/{slug}" if slug else "",
         shop_url=f"{base}/shop/{slug}" if slug else "",
         logo_media=media["logo"],
@@ -256,6 +271,138 @@ async def website_save_settings(
         else:
             msg = "Website settings saved (site unpublished)."
     except ValueError as exc:
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.post("/website/sections/reorder")
+async def website_reorder_sections(
+    request: Request,
+    ctx: Ctx = Depends(require("website")),
+):
+    wants_json = _wants_json(request)
+    content_type = (request.headers.get("content-type") or "").lower()
+    raw_sections: list[str] | None = None
+    reset = False
+    try:
+        if "application/json" in content_type:
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise ValueError("Invalid JSON request body.") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid section order payload.")
+            reset = bool(payload.get("reset"))
+            if not reset:
+                sections_val = payload.get("sections")
+                if sections_val is not None and not isinstance(sections_val, list):
+                    raise ValueError("sections must be a list of section keys.")
+                raw_sections = sections_val
+        else:
+            form = await request.form()
+            reset = _form_checked(form.get("reset"))
+            if not reset:
+                collected: list[str] = []
+                for val in form.getlist("sections"):
+                    for part in str(val or "").split(","):
+                        cleaned = part.strip()
+                        if cleaned:
+                            collected.append(cleaned)
+                raw_sections = collected
+
+        order = reorder_site_sections(ctx.merchant_id, None if reset else raw_sections)
+        if wants_json:
+            return JSONResponse({"ok": True, "section_order": order})
+        msg = (
+            "Homepage section order reset to default."
+            if reset
+            else "Homepage section order updated."
+        )
+    except ValueError as exc:
+        if wants_json:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.post("/website/products/reorder")
+async def website_reorder_products(
+    request: Request,
+    ctx: Ctx = Depends(require("website")),
+):
+    wants_json = _wants_json(request)
+    content_type = (request.headers.get("content-type") or "").lower()
+    raw_ids: list = []
+    try:
+        if "application/json" in content_type:
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise ValueError("Invalid JSON request body.") from exc
+            if not isinstance(payload, dict) or not isinstance(payload.get("sku_ids"), list):
+                raise ValueError("sku_ids must be a list of product IDs.")
+            raw_ids = payload["sku_ids"]
+        else:
+            form = await request.form()
+            for val in form.getlist("sku_ids"):
+                for part in str(val or "").split(","):
+                    cleaned = part.strip()
+                    if cleaned:
+                        raw_ids.append(cleaned)
+        ordered_ids = reorder_site_products(ctx.merchant_id, raw_ids)
+        if wants_json:
+            return JSONResponse({"ok": True, "sku_ids": ordered_ids})
+        msg = "Homepage product order updated."
+    except ValueError as exc:
+        if wants_json:
+            status_code = 404 if "not found" in str(exc).lower() else 400
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.post("/website/products/{sku_id}/promo")
+async def website_update_product_promo(
+    request: Request,
+    sku_id: int,
+    ctx: Ctx = Depends(require("website")),
+):
+    wants_json = _wants_json(request)
+    content_type = (request.headers.get("content-type") or "").lower()
+    try:
+        if "application/json" in content_type:
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise ValueError("Invalid JSON request body.") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid promotion payload.")
+            promo_kind = str(payload.get("promo_kind") or "")
+            promo_badge = str(payload.get("promo_badge") or "")
+            promo_price_dollars = payload.get("promo_price_dollars")
+        else:
+            form = await request.form()
+            promo_kind = str(form.get("promo_kind") or "")
+            promo_badge = str(form.get("promo_badge") or "")
+            promo_price_dollars = form.get("promo_price_dollars")
+
+        product = update_sku_site_promo(
+            ctx.merchant_id,
+            sku_id,
+            promo_kind=promo_kind,
+            promo_badge=promo_badge,
+            promo_price_dollars=promo_price_dollars,
+        )
+        if wants_json:
+            return JSONResponse({"ok": True, "product": product})
+        msg = "Product promotion updated."
+    except LookupError as exc:
+        if wants_json:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+        msg = f"Error: {exc}"
+    except ValueError as exc:
+        if wants_json:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         msg = f"Error: {exc}"
     return _redirect_website(msg)
 
@@ -584,6 +731,8 @@ def public_farm_site(request: Request, slug: str):
             "gallery_media": data["gallery_media"],
             "shop_products": data["shop_products"],
             "preview_categories": data["preview_categories"],
+            "has_hot_deals": data["has_hot_deals"],
+            "has_featured": data["has_featured"],
             "total_listed_count": data["total_listed_count"],
             "public_markets": data["public_markets"],
             "homestead_drops": data["homestead_drops"],

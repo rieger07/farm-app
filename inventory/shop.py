@@ -25,6 +25,8 @@ SHOP_PAYMENT_METHODS = ("venmo", "paypal", "cash")
 STAFF_PAYMENT_METHODS = ("cash", "venmo", "paypal", "card", "check")
 SHOP_ACCESS_MODES = ("open", "pin", "known_customers")
 SHOP_SITE_THEMES = ("meadow", "barnwood", "slate", "harvest")
+PROMO_KINDS = ("", "featured", "hot_deal")
+MAX_PROMO_BADGE_LEN = 32
 SHOP_ACCESS_MODE_LABELS = {
     "open": "Open Stand (Anyone with link)",
     "pin": "Shared Farm Stand PIN",
@@ -71,6 +73,65 @@ def slugify_shop_name(name: str) -> str:
 def _effective_market_label(raw: str | None) -> str:
     txt = str(raw or "").strip()
     return txt if txt else _DEFAULT_MARKET_LABEL
+
+
+def build_sku_promo_fields(
+    price_cents: int,
+    promo_kind: str | None = "",
+    promo_badge: str | None = "",
+    promo_price_cents: int | None = None,
+) -> dict:
+    """Compute normalized promotion badge and effective deal pricing for a SKU."""
+    base_price = int(price_cents or 0)
+    raw_kind = str(promo_kind or "").strip().lower()
+    kind = raw_kind if raw_kind in PROMO_KINDS else ""
+    badge = str(promo_badge or "").strip()[:MAX_PROMO_BADGE_LEN]
+    if kind == "hot_deal":
+        badge_display = badge or "Hot Deal"
+    elif kind == "featured":
+        badge_display = badge or "Featured"
+    else:
+        badge_display = ""
+
+    parsed_promo_price: int | None
+    if promo_price_cents is None or promo_price_cents == "":
+        parsed_promo_price = None
+    else:
+        try:
+            parsed_promo_price = int(promo_price_cents)
+        except (TypeError, ValueError):
+            parsed_promo_price = None
+
+    if (
+        kind in ("featured", "hot_deal")
+        and parsed_promo_price is not None
+        and 0 <= parsed_promo_price < base_price
+    ):
+        effective_price_cents = parsed_promo_price
+    else:
+        effective_price_cents = base_price
+
+    has_deal_price = effective_price_cents < base_price
+    discount_pct = (
+        int(round((base_price - effective_price_cents) * 100 / base_price))
+        if (has_deal_price and base_price > 0)
+        else 0
+    )
+    return {
+        "promo_kind": kind,
+        "promo_badge": badge,
+        "promo_badge_display": badge_display,
+        "promo_price_cents": parsed_promo_price,
+        "promo_price_dollars": (
+            round(parsed_promo_price / 100.0, 2)
+            if parsed_promo_price is not None
+            else None
+        ),
+        "effective_price_cents": effective_price_cents,
+        "effective_price_dollars": round(effective_price_cents / 100.0, 2),
+        "has_deal_price": has_deal_price,
+        "discount_pct": discount_pct,
+    }
 
 
 def _settings_from_row(row: sqlite3.Row | dict) -> dict:
@@ -435,6 +496,10 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
         sku_rows = conn.execute(
             """
             SELECT s.id, s.name, s.variant_name, s.category, s.price_cents,
+                   COALESCE(s.site_sort_order, 0) AS site_sort_order,
+                   COALESCE(s.promo_kind, '') AS promo_kind,
+                   COALESCE(s.promo_badge, '') AS promo_badge,
+                   s.promo_price_cents,
                    COALESCE(s.sell_mode, 'unit') AS sell_mode,
                    COALESCE(s.photo_version, '') AS photo_version,
                    COALESCE(p.focal_x, 50) AS photo_focal_x,
@@ -450,7 +515,11 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
               AND COALESCE(s.listed_on_shop, 0) = 1
               AND COALESCE(s.item_type, 'product') != 'fee'
             GROUP BY s.id
-            ORDER BY s.category ASC, s.name ASC, s.variant_name ASC
+            ORDER BY CASE WHEN COALESCE(s.site_sort_order, 0) > 0 THEN 0 ELSE 1 END,
+                     s.site_sort_order ASC,
+                     s.category ASC,
+                     s.name ASC,
+                     s.variant_name ASC
             """,
             (settings["merchant_id"],),
         ).fetchall()
@@ -513,6 +582,12 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
             seen_cats.add(category)
             categories.append(category)
         is_by_weight = sell_mode == "lb_stock_unit"
+        promo = build_sku_promo_fields(
+            price_cents,
+            sr["promo_kind"],
+            sr["promo_badge"],
+            sr["promo_price_cents"],
+        )
         products.append(
             {
                 "id": int(sr["id"]),
@@ -522,6 +597,8 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
                 "category": category,
                 "price_cents": price_cents,
                 "price_dollars": round(price_cents / 100.0, 2),
+                "site_sort_order": int(sr["site_sort_order"] or 0),
+                **promo,
                 "sell_mode": sell_mode,
                 "unit_label": "lb" if sell_mode in ("lb_stock_lb", "lb_stock_unit") else "each",
                 "priced_by_weight": is_by_weight,
@@ -540,6 +617,10 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
             }
         )
 
+    categories.sort()
+    has_hot_deals = any(p["promo_kind"] == "hot_deal" for p in products)
+    has_featured = any(p["promo_kind"] == "featured" for p in products)
+
     # Never expose the shared PIN value to public shoppers.
     settings.pop("shop_access_pin", None)
     mode = settings["shop_access_mode"]
@@ -553,6 +634,8 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
         "known_customers_only": mode == "known_customers",
         "products": products,
         "categories": categories,
+        "has_hot_deals": has_hot_deals,
+        "has_featured": has_featured,
     }
 
 
@@ -706,6 +789,8 @@ def create_public_shop_order_atomic(
             sku_row = conn.execute(
                 """
                 SELECT id, name, variant_name, price_cents,
+                       COALESCE(promo_kind, '') AS promo_kind,
+                       promo_price_cents,
                        COALESCE(sell_mode, 'unit') AS sell_mode
                 FROM skus
                 WHERE id = ?
@@ -747,7 +832,13 @@ def create_public_shop_order_atomic(
                 avail = fmt_qty(max(0.0, on_hand))
                 raise ValueError(f"Only {avail} left in stock for {label}.")
 
-            unit_price_cents = int(sku_row["price_cents"] or 0)
+            promo = build_sku_promo_fields(
+                int(sku_row["price_cents"] or 0),
+                sku_row["promo_kind"],
+                "",
+                sku_row["promo_price_cents"],
+            )
+            unit_price_cents = int(promo["effective_price_cents"])
             subtotal_cents = 0 if is_by_weight else round(float(qty) * unit_price_cents)
             stock_delta = -qty
             total_cents += subtotal_cents

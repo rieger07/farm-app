@@ -286,7 +286,15 @@ class SchemaGuardrailsTest(unittest.TestCase):
             si_cols = {r["name"] for r in c2.execute("PRAGMA table_info(sale_items)").fetchall()}
             self.assertIn("unit_cost_mills", si_cols)
             sku_cols = {r["name"] for r in c2.execute("PRAGMA table_info(skus)").fetchall()}
-            self.assertIn("listed_on_shop", sku_cols)
+            self.assertTrue(
+                {
+                    "listed_on_shop",
+                    "site_sort_order",
+                    "promo_kind",
+                    "promo_badge",
+                    "promo_price_cents",
+                }.issubset(sku_cols)
+            )
             self.assertTrue({"shop_orders", "shop_order_items"}.issubset(tables))
             so_cols = {r["name"] for r in c2.execute("PRAGMA table_info(shop_orders)").fetchall()}
             self.assertTrue({"client_ip", "expires_at", "cancel_reason"}.issubset(so_cols))
@@ -318,6 +326,7 @@ class SchemaGuardrailsTest(unittest.TestCase):
                     "show_homestead_drops",
                     "suspended_at",
                     "suspended_reason",
+                    "section_order_json",
                 }.issubset(ms_cols)
             )
             self.assertTrue(
@@ -393,6 +402,54 @@ class SchemaGuardrailsTest(unittest.TestCase):
 
             # Re-running migration 0027 directly must be safe and idempotent.
             m0027.upgrade(conn)
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(migrate(), [])
+
+    def test_migration_0028_site_layout_and_item_promotions_idempotent(self):
+        from shared.db.migrations import __name__ as migrations_pkg
+        import importlib
+
+        applied = migrate()
+        self.assertIn(28, applied)
+
+        m0028 = importlib.import_module(f"{migrations_pkg}.0028_site_layout_and_item_promotions")
+
+        conn = get_connection()
+        try:
+            ms_info = {
+                r["name"]: r
+                for r in conn.execute("PRAGMA table_info(merchant_sites)").fetchall()
+            }
+            self.assertIn("section_order_json", ms_info)
+            self.assertEqual(ms_info["section_order_json"]["notnull"], 1)
+            self.assertEqual(ms_info["section_order_json"]["dflt_value"], "''")
+
+            sku_info = {
+                r["name"]: r
+                for r in conn.execute("PRAGMA table_info(skus)").fetchall()
+            }
+            self.assertTrue(
+                {
+                    "site_sort_order",
+                    "promo_kind",
+                    "promo_badge",
+                    "promo_price_cents",
+                }.issubset(sku_info.keys())
+            )
+            self.assertEqual(sku_info["site_sort_order"]["notnull"], 1)
+            self.assertEqual(sku_info["site_sort_order"]["dflt_value"], "0")
+            self.assertEqual(sku_info["promo_kind"]["notnull"], 1)
+            self.assertEqual(sku_info["promo_kind"]["dflt_value"], "''")
+            self.assertEqual(sku_info["promo_badge"]["notnull"], 1)
+            self.assertEqual(sku_info["promo_badge"]["dflt_value"], "''")
+            self.assertEqual(sku_info["promo_price_cents"]["notnull"], 0)
+            self.assertIn(sku_info["promo_price_cents"]["dflt_value"], (None, "NULL"))
+
+            # Re-running migration 0028 directly must be safe and idempotent.
+            m0028.upgrade(conn)
             conn.commit()
         finally:
             conn.close()

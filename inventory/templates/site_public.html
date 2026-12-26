@@ -59,9 +59,15 @@
 {% set _has_about = (site.about_paragraphs or site.about_body or site.highlights) %}
 {% set _has_shop = (site.show_shop_preview and _products) %}
 {% set _has_drops = (site.show_homestead_drops and _drops) %}
+{% set _has_gallery = (_gallery and _gallery|length > 0) %}
 {% set _has_markets = (site.farm_address or site.farm_hours or site.maps_url or (site.show_markets and public_markets)) %}
 {% set _has_faq = (site.faq and site.faq|length > 0) %}
+{% set _has_drop_alerts = (_slug and _slug|length > 0) %}
 {% set _has_contact = (site.contact_phone or site.contact_email or site.social_instagram or site.social_facebook or site.contact_form_enabled) %}
+{% set _section_order = site.section_order | default(['about', 'products', 'seasonal_drops', 'gallery', 'markets', 'faq', 'drops', 'contact']) %}
+{% set _hd_ns = namespace(found=false) %}
+{% for _p in _products %}{% if _p.promo_kind is defined and _p.promo_kind == 'hot_deal' %}{% set _hd_ns.found = true %}{% endif %}{% endfor %}
+{% set _has_hot_deals = (has_hot_deals if (has_hot_deals is defined and has_hot_deals) else _hd_ns.found) %}
 <div class="fsite-page fsite-theme-{{ site.theme_key or 'meadow' }}">
   {% if is_preview %}
   <div class="fsite-preview-bar" role="status">
@@ -114,13 +120,16 @@
         <span class="fsite-brand-name">{{ _farm_name }}</span>
       </a>
       <nav class="fsite-nav" aria-label="Page sections">
-        {% if _has_about %}<a href="#about">About</a>{% endif %}
-        {% if _has_shop %}<a href="#products">Shop</a>{% endif %}
-        {% if _has_drops %}<a href="#seasonal-drops">Seasonal Drops</a>{% endif %}
-        {% if _gallery %}<a href="#gallery">Gallery</a>{% endif %}
-        {% if _has_markets %}<a href="#markets">Markets</a>{% endif %}
-        {% if _has_faq %}<a href="#faq">FAQ</a>{% endif %}
-        {% if _has_contact %}<a href="#contact">Contact</a>{% endif %}
+        {% for sec_key in _section_order %}
+          {% if sec_key == 'about' and _has_about %}<a href="#about">About</a>{% endif %}
+          {% if sec_key == 'products' and _has_shop %}<a href="#products">Products</a>{% endif %}
+          {% if sec_key == 'seasonal_drops' and _has_drops %}<a href="#seasonal-drops">Seasonal Drops</a>{% endif %}
+          {% if sec_key == 'gallery' and _has_gallery %}<a href="#gallery">Gallery</a>{% endif %}
+          {% if sec_key == 'markets' and _has_markets %}<a href="#markets">Markets</a>{% endif %}
+          {% if sec_key == 'faq' and _has_faq %}<a href="#faq">FAQ</a>{% endif %}
+          {% if sec_key == 'drops' and _has_drop_alerts %}<a href="#drops">Drop Alerts</a>{% endif %}
+          {% if sec_key == 'contact' and _has_contact %}<a href="#contact">Contact</a>{% endif %}
+        {% endfor %}
       </nav>
     </div>
   </header>
@@ -202,342 +211,380 @@
     </section>
     {% endif %}
 
-    <!-- About Us -->
-    {% if _has_about %}
-    <section id="about" class="fsite-section">
-      <div class="fsite-container fsite-narrow">
-        <h2 class="fsite-section-title">{{ site.about_title or 'About Our Farm' }}</h2>
-        <div class="fsite-prose">
-          {% if site.about_paragraphs %}
-            {% for para in site.about_paragraphs %}
-            <p>{{ para }}</p>
-            {% endfor %}
-          {% elif site.about_body %}
-            <p>{{ site.about_body }}</p>
-          {% endif %}
-        </div>
-        {% if site.highlights %}
-        <div class="fsite-highlights">
-          {% for h in site.highlights %}
-          <span class="fsite-tag">{{ h }}</span>
-          {% endfor %}
-        </div>
-        {% endif %}
-      </div>
-    </section>
-    {% endif %}
-
-    <!-- Available Now (Farm Stand Preview) -->
-    {% if _has_shop %}
-    {% set _can_shop = (site.shop_enabled and _slug) %}
-    <section id="products" class="fsite-section fsite-section-alt">
-      <div class="fsite-container">
-        <div class="fsite-section-head">
-          <div>
-            <h2 class="fsite-section-title mb-0">Available Now</h2>
-            <p class="fsite-section-sub">Fresh in-stock items from our farm stand.</p>
+    <!-- Dynamic Sections -->
+    {% set _sec_ns = namespace(idx=0) %}
+    {% for sec_key in _section_order %}
+      {% if sec_key == 'about' and _has_about %}
+      {% set _alt = ' fsite-section-alt' if (_sec_ns.idx % 2 == 1) else '' %}
+      {% set _sec_ns.idx = _sec_ns.idx + 1 %}
+      <!-- About Us -->
+      <section id="about" class="fsite-section{{ _alt }}">
+        <div class="fsite-container fsite-narrow">
+          <h2 class="fsite-section-title">{{ site.about_title or 'About Our Farm' }}</h2>
+          <div class="fsite-prose">
+            {% if site.about_paragraphs %}
+              {% for para in site.about_paragraphs %}
+              <p>{{ para }}</p>
+              {% endfor %}
+            {% elif site.about_body %}
+              <p>{{ site.about_body }}</p>
+            {% endif %}
           </div>
-          {% if _can_shop %}
-          <a href="/shop/{{ _slug }}?from=site" class="fsite-btn-secondary">Open Farm Stand →</a>
+          {% if site.highlights %}
+          <div class="fsite-highlights">
+            {% for h in site.highlights %}
+            <span class="fsite-tag">{{ h }}</span>
+            {% endfor %}
+          </div>
           {% endif %}
         </div>
-        {% if _preview_categories|length >= 2 %}
-        <div class="fsite-filter-bar" id="fsite-cat-filters" role="group" aria-label="Filter products by category">
-          <button type="button" class="tag-chip fsite-filter-chip is-active" data-category="" aria-pressed="true">All</button>
-          {% for cat in _preview_categories %}
-          <button type="button" class="tag-chip fsite-filter-chip" data-category="{{ cat }}" aria-pressed="false">{{ cat }}</button>
-          {% endfor %}
-        </div>
-        {% endif %}
-        <div class="fsite-shop-grid" id="fsite-shop-grid">
-          {% for p in _products %}
-          {% set _oh = (p.on_hand | default(0)) | float %}
-          {% set _oh_disp = (_oh | int) if _oh == (_oh | int) else p.on_hand %}
-          {% set _low_thresh = (p.low_stock_threshold | default(0)) | float %}
-          {% set _is_low = (_low_thresh > 0 and _oh <= _low_thresh) %}
-          {% if _can_shop %}
-          <a class="fsite-prod-card" href="/shop/{{ _slug }}?from=site" data-category="{{ p.category | default('') }}">
-          {% else %}
-          <article class="fsite-prod-card" data-category="{{ p.category | default('') }}">
-          {% endif %}
-            <div class="fsite-prod-media">
-              {% if p.photo_version %}
-              <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.name }}" loading="lazy" style="object-position: {{ p.photo_focal_x|default(50) }}% {{ p.photo_focal_y|default(50) }}%; object-fit: {{ p.photo_fit_mode|default('cover') }};">
-              {% else %}
-              {{ sku_placeholder(p.name, p.category, 'sku-ph-card', true) }}
-              {% endif %}
+      </section>
+
+      {% elif sec_key == 'products' and _has_shop %}
+      {% set _alt = ' fsite-section-alt' if (_sec_ns.idx % 2 == 1) else '' %}
+      {% set _sec_ns.idx = _sec_ns.idx + 1 %}
+      {% set _can_shop = (site.shop_enabled and _slug) %}
+      <!-- Available Now (Farm Stand Preview) -->
+      <section id="products" class="fsite-section{{ _alt }}">
+        <div class="fsite-container">
+          <div class="fsite-section-head">
+            <div>
+              <h2 class="fsite-section-title mb-0">Available Now</h2>
+              <p class="fsite-section-sub">Fresh in-stock items from our farm stand.</p>
             </div>
-            <div class="fsite-prod-body">
-              <div class="fsite-prod-meta">
-                {% if p.category %}<span class="fsite-prod-cat">{{ p.category }}</span>{% else %}<span></span>{% endif %}
-                {% if _is_low %}
-                <span class="pill amber fsite-stock-badge">Low stock</span>
+            {% if _can_shop %}
+            <a href="/shop/{{ _slug }}?from=site" class="fsite-btn-secondary">Open Farm Stand →</a>
+            {% endif %}
+          </div>
+          {% if _has_hot_deals or _preview_categories|length >= 2 %}
+          <div class="fsite-filter-bar" id="fsite-cat-filters" role="group" aria-label="Filter products by category or deals">
+            <button type="button" class="tag-chip fsite-filter-chip is-active" data-category="" data-promo-filter="" aria-pressed="true">All</button>
+            {% if _has_hot_deals %}
+            <button type="button" class="tag-chip fsite-filter-chip fsite-filter-chip-deal" data-category="" data-promo-filter="hot_deal" aria-pressed="false">Hot Deals</button>
+            {% endif %}
+            {% for cat in _preview_categories %}
+            <button type="button" class="tag-chip fsite-filter-chip" data-category="{{ cat }}" data-promo-filter="" aria-pressed="false">{{ cat }}</button>
+            {% endfor %}
+          </div>
+          {% endif %}
+          <div class="fsite-shop-grid" id="fsite-shop-grid">
+            {% for p in _products %}
+            {% set _oh = (p.on_hand | default(0)) | float %}
+            {% set _oh_disp = (_oh | int) if _oh == (_oh | int) else p.on_hand %}
+            {% set _low_thresh = (p.low_stock_threshold | default(0)) | float %}
+            {% set _is_low = (_low_thresh > 0 and _oh <= _low_thresh) %}
+            {% set _pkind = p.promo_kind | default('') %}
+            {% set _pbadge = p.promo_badge_display | default('') %}
+            {% set _has_deal = p.has_deal_price | default(false) %}
+            {% set _disc_pct = p.discount_pct | default(0) %}
+            {% set _promo_cls = ' is-hot-deal' if _pkind == 'hot_deal' else (' is-featured' if _pkind == 'featured' else '') %}
+            {% set _price_d = p.price_dollars if (p.price_dollars is defined and p.price_dollars is not none) else ((p.price_cents | default(0)) / 100.0) %}
+            {% set _eff_d = p.effective_price_dollars if (p.effective_price_dollars is defined and p.effective_price_dollars is not none) else _price_d %}
+            {% if _can_shop %}
+            <a class="fsite-prod-card{{ _promo_cls }}" href="/shop/{{ _slug }}?from=site" data-category="{{ p.category | default('') }}" data-promo="{{ _pkind }}">
+            {% else %}
+            <article class="fsite-prod-card{{ _promo_cls }}" data-category="{{ p.category | default('') }}" data-promo="{{ _pkind }}">
+            {% endif %}
+              <div class="fsite-prod-media">
+                {% if p.photo_version %}
+                <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.name }}" loading="lazy" style="object-position: {{ p.photo_focal_x|default(50) }}% {{ p.photo_focal_y|default(50) }}%; object-fit: {{ p.photo_fit_mode|default('cover') }};">
                 {% else %}
-                <span class="pill green fsite-stock-badge">{{ _oh_disp }} in stock</span>
+                {{ sku_placeholder(p.name, p.category, 'sku-ph-card', true) }}
                 {% endif %}
               </div>
-              <h3 class="fsite-prod-name">{{ p.name }}{% if p.variant_name %} · {{ p.variant_name }}{% endif %}</h3>
-              <div class="fsite-prod-price">
-                {{ p.price_cents|money }}{% if p.priced_by_weight or p.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small>/lb</small>{% elif p.unit_label %}<small>/{{ p.unit_label }}</small>{% endif %}
+              <div class="fsite-prod-body">
+                {% if _pbadge %}
+                <div class="fsite-prod-promo-row">
+                  {% if _pkind == 'hot_deal' %}
+                  <span class="pill red fsite-promo-pill">{{ _pbadge }}{% if _has_deal and _disc_pct %} · -{{ _disc_pct }}%{% endif %}</span>
+                  {% elif _pkind == 'featured' %}
+                  <span class="pill blue fsite-promo-pill">{{ _pbadge }}</span>
+                  {% else %}
+                  <span class="pill gray fsite-promo-pill">{{ _pbadge }}</span>
+                  {% endif %}
+                </div>
+                {% endif %}
+                <div class="fsite-prod-meta">
+                  {% if p.category %}<span class="fsite-prod-cat">{{ p.category }}</span>{% else %}<span></span>{% endif %}
+                  {% if _is_low %}
+                  <span class="pill amber fsite-stock-badge">Low stock</span>
+                  {% else %}
+                  <span class="pill green fsite-stock-badge">{{ _oh_disp }} in stock</span>
+                  {% endif %}
+                </div>
+                <h3 class="fsite-prod-name">{{ p.name }}{% if p.variant_name %} · {{ p.variant_name }}{% endif %}</h3>
+                <div class="fsite-prod-price">
+                  {% if _has_deal %}
+                  <s class="fsite-price-strike">${{ '%.2f' % _price_d }}</s> <strong class="fsite-deal-price">${{ '%.2f' % _eff_d }}</strong>
+                  {% else %}
+                  {{ p.price_cents|money }}
+                  {% endif %}{% if p.priced_by_weight or p.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small>/lb</small>{% elif p.unit_label %}<small>/{{ p.unit_label }}</small>{% endif %}
+                </div>
               </div>
-            </div>
-          {% if _can_shop %}
-          </a>
-          {% else %}
-          </article>
-          {% endif %}
-          {% endfor %}
-        </div>
-        {% if _can_shop %}
-        <div class="fsite-center-cta">
-          <a href="/shop/{{ _slug }}?from=site" class="fsite-btn-primary">
-            View all in Farm Stand →{% if _total_listed_count > _products|length %} ({{ _total_listed_count }} items){% endif %}
-          </a>
-        </div>
-        {% endif %}
-      </div>
-    </section>
-    {% endif %}
-
-    <!-- Seasonal Pre-Orders & Picking Drops -->
-    {% if _has_drops %}
-    <section id="seasonal-drops" class="fsite-section">
-      <div class="fsite-container">
-        <div class="fsite-section-head">
-          <div>
-            <h2 class="fsite-section-title mb-0">Seasonal Pre-Orders &amp; Picking Drops</h2>
-            <p class="fsite-section-sub">Reserve upcoming harvests or claim available shares directly from our farm.</p>
-          </div>
-        </div>
-        <div class="fsite-drops-grid">
-          {% for d in _drops %}
-          <article class="fsite-drop-card">
-            <div class="fsite-drop-head">
-              {% if d.kind == 'picking' %}
-              <span class="pill green">{{ d.status_label or 'Live Picking' }}</span>
-              {% else %}
-              <span class="pill amber">{{ d.status_label or 'Pre-Orders Open' }}</span>
-              {% endif %}
-              {% if d.species %}
-              <span class="fsite-drop-species">{{ d.species }}</span>
-              {% endif %}
-            </div>
-            <h3 class="fsite-drop-title">{{ d.name }}</h3>
-            {% if d.harvest_date or d.pickup_date or (d.available_count is defined and d.available_count) %}
-            <div class="fsite-drop-meta">
-              {% if d.harvest_date %}<span>Harvest: <b>{{ d.harvest_date }}</b></span>{% endif %}
-              {% if d.pickup_date %}<span>Pickup: <b>{{ d.pickup_date }}</b></span>{% endif %}
-              {% if d.available_count is defined and d.available_count %}<span>Available: <b>{{ d.available_count }}</b></span>{% endif %}
-            </div>
+            {% if _can_shop %}
+            </a>
+            {% else %}
+            </article>
             {% endif %}
-            <div class="fsite-drop-foot">
-              <a class="btn primary sm" href="{{ d.url or d.path }}" target="_blank" rel="noopener">
-                {% if d.kind == 'picking' %}Claim Birds →{% else %}Reserve Spot →{% endif %}
-              </a>
-            </div>
-          </article>
-          {% endfor %}
-        </div>
-      </div>
-    </section>
-    {% endif %}
-
-    <!-- Gallery -->
-    {% if _gallery %}
-    <section id="gallery" class="fsite-section">
-      <div class="fsite-container">
-        <h2 class="fsite-section-title">From the Farm</h2>
-        <div class="fsite-gallery-grid" id="fsite-gallery-grid">
-          {% for item in _gallery %}
-          <figure class="fsite-gallery-item">
-            <button
-              type="button"
-              class="fsite-gallery-trigger"
-              data-lightbox-index="{{ loop.index0 }}"
-              data-src="/site-media/{{ item.id }}?v={{ item.version }}"
-              data-alt="{{ item.alt_text or item.caption or _farm_name }}"
-              data-caption="{{ item.caption or '' }}"
-              aria-label="View photo {{ loop.index }} of {{ _gallery|length }}{% if item.caption %}: {{ item.caption }}{% endif %}"
-            >
-              <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.alt_text or item.caption or _farm_name }}" loading="lazy" style="object-position: {{ item.focal_x|default(50) }}% {{ item.focal_y|default(50) }}%; object-fit: {{ item.fit_mode|default('cover') }};">
-            </button>
-            {% if item.caption %}
-            <figcaption>{{ item.caption }}</figcaption>
-            {% endif %}
-          </figure>
-          {% endfor %}
-        </div>
-      </div>
-    </section>
-    {% endif %}
-
-    <!-- Where to Find Us -->
-    {% if _has_markets %}
-    <section id="markets" class="fsite-section fsite-section-alt">
-      <div class="fsite-container">
-        <h2 class="fsite-section-title">Where to Find Us</h2>
-        <div class="fsite-markets-grid">
-          {% if site.farm_address or site.farm_hours or site.maps_url %}
-          <div class="fsite-info-card">
-            <span class="fsite-info-eyebrow">FARM STAND</span>
-            <h3>{{ _farm_name }}</h3>
-            {% if site.farm_address %}<p class="fsite-info-line">{{ site.farm_address }}</p>{% endif %}
-            {% if site.farm_hours %}<p class="fsite-info-line fsite-muted">{{ site.farm_hours }}</p>{% endif %}
-            {% if site.maps_url %}
-            <a href="{{ site.maps_url }}" target="_blank" rel="noopener noreferrer" class="fsite-text-link">Get Directions ↗</a>
-            {% endif %}
-          </div>
-          {% endif %}
-          {% if site.show_markets and public_markets %}
-            {% for m in public_markets %}
-            <div class="fsite-info-card">
-              <span class="fsite-info-eyebrow">FARMERS MARKET</span>
-              <h3>{{ m.name }}</h3>
-              {% if m.location %}<p class="fsite-info-line">{{ m.location }}</p>{% endif %}
-              {% if m.public_schedule %}<p class="fsite-info-line fsite-muted">{{ m.public_schedule }}</p>{% endif %}
-            </div>
             {% endfor %}
+          </div>
+          {% if _can_shop %}
+          <div class="fsite-center-cta">
+            <a href="/shop/{{ _slug }}?from=site" class="fsite-btn-primary">
+              View all in Farm Stand →{% if _total_listed_count > _products|length %} ({{ _total_listed_count }} items){% endif %}
+            </a>
+          </div>
           {% endif %}
         </div>
-      </div>
-    </section>
-    {% endif %}
+      </section>
 
-    <!-- FAQ -->
-    {% if _has_faq %}
-    <section id="faq" class="fsite-section">
-      <div class="fsite-container fsite-narrow">
-        <h2 class="fsite-section-title">Frequently Asked Questions</h2>
-        <div class="fsite-faq-list">
-          {% for item in site.faq %}
-          <details class="fsite-faq-item">
-            <summary>{{ item.q }}</summary>
-            <p>{{ item.a }}</p>
-          </details>
-          {% endfor %}
-        </div>
-      </div>
-    </section>
-    {% endif %}
-
-    <!-- Drop-Alert Mailing List Signup -->
-    {% if _slug %}
-    <section id="drops" class="fsite-section">
-      <div class="fsite-container">
-        <div class="fsite-drops-card">
-          <div class="fsite-drops-copy">
-            <span class="fsite-info-eyebrow">DROP ALERTS</span>
-            <h2 class="fsite-section-title">Get Notified of Fresh Drops</h2>
-            <p class="fsite-section-sub">Join our farm alert list for seasonal restocks, harvest dates, and fresh availability from {{ _farm_name }}.</p>
-          </div>
-          <div class="fsite-drops-form">
-            <div id="fsite-drop-status" class="notice mb-0" hidden role="status" aria-live="polite"></div>
-            <form id="fsite-drop-form" class="stack">
-              <div class="fgrid">
-                <label>Email *
-                  <input type="email" name="email" id="da-email" required maxlength="120" placeholder="you@example.com">
-                </label>
-                <label>Name (optional)
-                  <input type="text" name="name" id="da-name" maxlength="100" placeholder="Your name">
-                </label>
-              </div>
-              <div class="fsite-hp" aria-hidden="true">
-                <label for="da-website">Website</label>
-                <input type="text" name="website" id="da-website" tabindex="-1" autocomplete="off">
-              </div>
-              <button type="submit" class="fsite-btn-primary fsite-btn-wide" id="da-submit"{% if _is_readonly %} disabled{% endif %}>
-                {% if _is_readonly %}Signups paused during maintenance{% else %}Notify Me of Drops{% endif %}
-              </button>
-              {% if _is_readonly and (site.contact_email or site.contact_phone) %}
-              <small class="muted">
-                Reach us directly:
-                {% if site.contact_email %}<a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>{% endif %}
-                {% if site.contact_email and site.contact_phone %} · {% endif %}
-                {% if site.contact_phone %}<a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>{% endif %}
-              </small>
-              {% endif %}
-            </form>
-          </div>
-        </div>
-      </div>
-    </section>
-    {% endif %}
-
-    <!-- Contact -->
-    {% if _has_contact %}
-    <section id="contact" class="fsite-section fsite-section-alt">
-      <div class="fsite-container">
-        <div class="fsite-contact-grid">
-          <div class="fsite-contact-info">
-            <h2 class="fsite-section-title">Get in Touch</h2>
-            <p class="fsite-section-sub">Questions about seasonal availability, pre-orders, or market pickups? Reach out anytime.</p>
-            <div class="fsite-contact-details">
-              {% if site.contact_phone %}
-              <div class="fsite-contact-item">
-                <small>Phone</small>
-                <a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>
-              </div>
-              {% endif %}
-              {% if site.contact_email %}
-              <div class="fsite-contact-item">
-                <small>Email</small>
-                <a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>
-              </div>
-              {% endif %}
-              {% if site.social_instagram or site.social_facebook %}
-              <div class="fsite-social-row">
-                {% if site.social_instagram %}
-                <a href="{{ site.social_instagram }}" target="_blank" rel="noopener noreferrer" class="fsite-social-link">Instagram ↗</a>
-                {% endif %}
-                {% if site.social_facebook %}
-                <a href="{{ site.social_facebook }}" target="_blank" rel="noopener noreferrer" class="fsite-social-link">Facebook ↗</a>
-                {% endif %}
-              </div>
-              {% endif %}
+      {% elif sec_key == 'seasonal_drops' and _has_drops %}
+      {% set _alt = ' fsite-section-alt' if (_sec_ns.idx % 2 == 1) else '' %}
+      {% set _sec_ns.idx = _sec_ns.idx + 1 %}
+      <!-- Seasonal Pre-Orders & Picking Drops -->
+      <section id="seasonal-drops" class="fsite-section{{ _alt }}">
+        <div class="fsite-container">
+          <div class="fsite-section-head">
+            <div>
+              <h2 class="fsite-section-title mb-0">Seasonal Pre-Orders &amp; Picking Drops</h2>
+              <p class="fsite-section-sub">Reserve upcoming harvests or claim available shares directly from our farm.</p>
             </div>
           </div>
-
-          {% if site.contact_form_enabled %}
-          <div class="fsite-contact-form-card">
-            <h3>Send a Message</h3>
-            <div id="fsite-contact-status" class="notice" hidden role="status" aria-live="polite"></div>
-            <form id="fsite-contact-form" class="stack">
-              <div class="fgrid">
-                <label>Name *
-                  <input type="text" name="name" id="fc-name" required maxlength="120" placeholder="Your name">
-                </label>
-                <label>Email *
-                  <input type="email" name="email" id="fc-email" required maxlength="120" placeholder="you@example.com">
-                </label>
-                <label class="full">Phone (optional)
-                  <input type="tel" name="phone" id="fc-phone" maxlength="40" placeholder="(555) 123-4567">
-                </label>
-                <label class="full">Message *
-                  <textarea name="message" id="fc-message" required rows="4" maxlength="4000" placeholder="How can we help?"></textarea>
-                </label>
+          <div class="fsite-drops-grid">
+            {% for d in _drops %}
+            <article class="fsite-drop-card">
+              <div class="fsite-drop-head">
+                {% if d.kind == 'picking' %}
+                <span class="pill green">{{ d.status_label or 'Live Picking' }}</span>
+                {% else %}
+                <span class="pill amber">{{ d.status_label or 'Pre-Orders Open' }}</span>
+                {% endif %}
+                {% if d.species %}
+                <span class="fsite-drop-species">{{ d.species }}</span>
+                {% endif %}
               </div>
-              <div class="fsite-hp" aria-hidden="true">
-                <label for="fc-website">Website</label>
-                <input type="text" name="website" id="fc-website" tabindex="-1" autocomplete="off">
+              <h3 class="fsite-drop-title">{{ d.name }}</h3>
+              {% if d.harvest_date or d.pickup_date or (d.available_count is defined and d.available_count) %}
+              <div class="fsite-drop-meta">
+                {% if d.harvest_date %}<span>Harvest: <b>{{ d.harvest_date }}</b></span>{% endif %}
+                {% if d.pickup_date %}<span>Pickup: <b>{{ d.pickup_date }}</b></span>{% endif %}
+                {% if d.available_count is defined and d.available_count %}<span>Available: <b>{{ d.available_count }}</b></span>{% endif %}
               </div>
-              <button type="submit" class="fsite-btn-primary fsite-btn-wide" id="fc-submit"{% if _is_readonly %} disabled{% endif %}>
-                {% if _is_readonly %}Contact form paused during maintenance{% else %}Send Message{% endif %}
-              </button>
-              {% if _is_readonly and (site.contact_email or site.contact_phone) %}
-              <small class="muted">
-                Reach us directly:
-                {% if site.contact_email %}<a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>{% endif %}
-                {% if site.contact_email and site.contact_phone %} · {% endif %}
-                {% if site.contact_phone %}<a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>{% endif %}
-              </small>
               {% endif %}
-            </form>
+              <div class="fsite-drop-foot">
+                <a class="btn primary sm" href="{{ d.url or d.path }}" target="_blank" rel="noopener">
+                  {% if d.kind == 'picking' %}Claim Birds →{% else %}Reserve Spot →{% endif %}
+                </a>
+              </div>
+            </article>
+            {% endfor %}
           </div>
-          {% endif %}
         </div>
-      </div>
-    </section>
-    {% endif %}
+      </section>
+
+      {% elif sec_key == 'gallery' and _has_gallery %}
+      {% set _alt = ' fsite-section-alt' if (_sec_ns.idx % 2 == 1) else '' %}
+      {% set _sec_ns.idx = _sec_ns.idx + 1 %}
+      <!-- Gallery -->
+      <section id="gallery" class="fsite-section{{ _alt }}">
+        <div class="fsite-container">
+          <h2 class="fsite-section-title">From the Farm</h2>
+          <div class="fsite-gallery-grid" id="fsite-gallery-grid">
+            {% for item in _gallery %}
+            <figure class="fsite-gallery-item">
+              <button
+                type="button"
+                class="fsite-gallery-trigger"
+                data-lightbox-index="{{ loop.index0 }}"
+                data-src="/site-media/{{ item.id }}?v={{ item.version }}"
+                data-alt="{{ item.alt_text or item.caption or _farm_name }}"
+                data-caption="{{ item.caption or '' }}"
+                aria-label="View photo {{ loop.index }} of {{ _gallery|length }}{% if item.caption %}: {{ item.caption }}{% endif %}"
+              >
+                <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.alt_text or item.caption or _farm_name }}" loading="lazy" style="object-position: {{ item.focal_x|default(50) }}% {{ item.focal_y|default(50) }}%; object-fit: {{ item.fit_mode|default('cover') }};">
+              </button>
+              {% if item.caption %}
+              <figcaption>{{ item.caption }}</figcaption>
+              {% endif %}
+            </figure>
+            {% endfor %}
+          </div>
+        </div>
+      </section>
+
+      {% elif sec_key == 'markets' and _has_markets %}
+      {% set _alt = ' fsite-section-alt' if (_sec_ns.idx % 2 == 1) else '' %}
+      {% set _sec_ns.idx = _sec_ns.idx + 1 %}
+      <!-- Where to Find Us -->
+      <section id="markets" class="fsite-section{{ _alt }}">
+        <div class="fsite-container">
+          <h2 class="fsite-section-title">Where to Find Us</h2>
+          <div class="fsite-markets-grid">
+            {% if site.farm_address or site.farm_hours or site.maps_url %}
+            <div class="fsite-info-card">
+              <span class="fsite-info-eyebrow">FARM STAND</span>
+              <h3>{{ _farm_name }}</h3>
+              {% if site.farm_address %}<p class="fsite-info-line">{{ site.farm_address }}</p>{% endif %}
+              {% if site.farm_hours %}<p class="fsite-info-line fsite-muted">{{ site.farm_hours }}</p>{% endif %}
+              {% if site.maps_url %}
+              <a href="{{ site.maps_url }}" target="_blank" rel="noopener noreferrer" class="fsite-text-link">Get Directions ↗</a>
+              {% endif %}
+            </div>
+            {% endif %}
+            {% if site.show_markets and public_markets %}
+              {% for m in public_markets %}
+              <div class="fsite-info-card">
+                <span class="fsite-info-eyebrow">FARMERS MARKET</span>
+                <h3>{{ m.name }}</h3>
+                {% if m.location %}<p class="fsite-info-line">{{ m.location }}</p>{% endif %}
+                {% if m.public_schedule %}<p class="fsite-info-line fsite-muted">{{ m.public_schedule }}</p>{% endif %}
+              </div>
+              {% endfor %}
+            {% endif %}
+          </div>
+        </div>
+      </section>
+
+      {% elif sec_key == 'faq' and _has_faq %}
+      {% set _alt = ' fsite-section-alt' if (_sec_ns.idx % 2 == 1) else '' %}
+      {% set _sec_ns.idx = _sec_ns.idx + 1 %}
+      <!-- FAQ -->
+      <section id="faq" class="fsite-section{{ _alt }}">
+        <div class="fsite-container fsite-narrow">
+          <h2 class="fsite-section-title">Frequently Asked Questions</h2>
+          <div class="fsite-faq-list">
+            {% for item in site.faq %}
+            <details class="fsite-faq-item">
+              <summary>{{ item.q }}</summary>
+              <p>{{ item.a }}</p>
+            </details>
+            {% endfor %}
+          </div>
+        </div>
+      </section>
+
+      {% elif sec_key == 'drops' and _has_drop_alerts %}
+      {% set _alt = ' fsite-section-alt' if (_sec_ns.idx % 2 == 1) else '' %}
+      {% set _sec_ns.idx = _sec_ns.idx + 1 %}
+      <!-- Drop-Alert Mailing List Signup -->
+      <section id="drops" class="fsite-section{{ _alt }}">
+        <div class="fsite-container">
+          <div class="fsite-drops-card">
+            <div class="fsite-drops-copy">
+              <span class="fsite-info-eyebrow">DROP ALERTS</span>
+              <h2 class="fsite-section-title">Get Notified of Fresh Drops</h2>
+              <p class="fsite-section-sub">Join our farm alert list for seasonal restocks, harvest dates, and fresh availability from {{ _farm_name }}.</p>
+            </div>
+            <div class="fsite-drops-form">
+              <div id="fsite-drop-status" class="notice mb-0" hidden role="status" aria-live="polite"></div>
+              <form id="fsite-drop-form" class="stack">
+                <div class="fgrid">
+                  <label>Email *
+                    <input type="email" name="email" id="da-email" required maxlength="120" placeholder="you@example.com">
+                  </label>
+                  <label>Name (optional)
+                    <input type="text" name="name" id="da-name" maxlength="100" placeholder="Your name">
+                  </label>
+                </div>
+                <div class="fsite-hp" aria-hidden="true">
+                  <label for="da-website">Website</label>
+                  <input type="text" name="website" id="da-website" tabindex="-1" autocomplete="off">
+                </div>
+                <button type="submit" class="fsite-btn-primary fsite-btn-wide" id="da-submit"{% if _is_readonly %} disabled{% endif %}>
+                  {% if _is_readonly %}Signups paused during maintenance{% else %}Notify Me of Drops{% endif %}
+                </button>
+                {% if _is_readonly and (site.contact_email or site.contact_phone) %}
+                <small class="muted">
+                  Reach us directly:
+                  {% if site.contact_email %}<a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>{% endif %}
+                  {% if site.contact_email and site.contact_phone %} · {% endif %}
+                  {% if site.contact_phone %}<a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>{% endif %}
+                </small>
+                {% endif %}
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {% elif sec_key == 'contact' and _has_contact %}
+      {% set _alt = ' fsite-section-alt' if (_sec_ns.idx % 2 == 1) else '' %}
+      {% set _sec_ns.idx = _sec_ns.idx + 1 %}
+      <!-- Contact -->
+      <section id="contact" class="fsite-section{{ _alt }}">
+        <div class="fsite-container">
+          <div class="fsite-contact-grid">
+            <div class="fsite-contact-info">
+              <h2 class="fsite-section-title">Get in Touch</h2>
+              <p class="fsite-section-sub">Questions about seasonal availability, pre-orders, or market pickups? Reach out anytime.</p>
+              <div class="fsite-contact-details">
+                {% if site.contact_phone %}
+                <div class="fsite-contact-item">
+                  <small>Phone</small>
+                  <a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>
+                </div>
+                {% endif %}
+                {% if site.contact_email %}
+                <div class="fsite-contact-item">
+                  <small>Email</small>
+                  <a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>
+                </div>
+                {% endif %}
+                {% if site.social_instagram or site.social_facebook %}
+                <div class="fsite-social-row">
+                  {% if site.social_instagram %}
+                  <a href="{{ site.social_instagram }}" target="_blank" rel="noopener noreferrer" class="fsite-social-link">Instagram ↗</a>
+                  {% endif %}
+                  {% if site.social_facebook %}
+                  <a href="{{ site.social_facebook }}" target="_blank" rel="noopener noreferrer" class="fsite-social-link">Facebook ↗</a>
+                  {% endif %}
+                </div>
+                {% endif %}
+              </div>
+            </div>
+
+            {% if site.contact_form_enabled %}
+            <div class="fsite-contact-form-card">
+              <h3>Send a Message</h3>
+              <div id="fsite-contact-status" class="notice" hidden role="status" aria-live="polite"></div>
+              <form id="fsite-contact-form" class="stack">
+                <div class="fgrid">
+                  <label>Name *
+                    <input type="text" name="name" id="fc-name" required maxlength="120" placeholder="Your name">
+                  </label>
+                  <label>Email *
+                    <input type="email" name="email" id="fc-email" required maxlength="120" placeholder="you@example.com">
+                  </label>
+                  <label class="full">Phone (optional)
+                    <input type="tel" name="phone" id="fc-phone" maxlength="40" placeholder="(555) 123-4567">
+                  </label>
+                  <label class="full">Message *
+                    <textarea name="message" id="fc-message" required rows="4" maxlength="4000" placeholder="How can we help?"></textarea>
+                  </label>
+                </div>
+                <div class="fsite-hp" aria-hidden="true">
+                  <label for="fc-website">Website</label>
+                  <input type="text" name="website" id="fc-website" tabindex="-1" autocomplete="off">
+                </div>
+                <button type="submit" class="fsite-btn-primary fsite-btn-wide" id="fc-submit"{% if _is_readonly %} disabled{% endif %}>
+                  {% if _is_readonly %}Contact form paused during maintenance{% else %}Send Message{% endif %}
+                </button>
+                {% if _is_readonly and (site.contact_email or site.contact_phone) %}
+                <small class="muted">
+                  Reach us directly:
+                  {% if site.contact_email %}<a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>{% endif %}
+                  {% if site.contact_email and site.contact_phone %} · {% endif %}
+                  {% if site.contact_phone %}<a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>{% endif %}
+                </small>
+                {% endif %}
+              </form>
+            </div>
+            {% endif %}
+          </div>
+        </div>
+      </section>
+      {% endif %}
+    {% endfor %}
   </main>
 
   <footer class="fsite-footer">
@@ -570,14 +617,15 @@
   const SLUG = {{ _slug|tojson }};
   const IS_READONLY = {{ _is_readonly|tojson }};
 
-  // 1. Product preview category filter chips
+  // 1. Product preview category & hot deals filter chips
   const filterBar = document.getElementById('fsite-cat-filters');
   const shopGrid = document.getElementById('fsite-shop-grid');
   if (filterBar && shopGrid) {
     filterBar.addEventListener('click', function(ev) {
       const chip = ev.target.closest('.fsite-filter-chip');
       if (!chip) return;
-      const selected = chip.dataset.category || '';
+      const selectedCat = chip.dataset.category || '';
+      const selectedPromo = chip.dataset.promoFilter || '';
       filterBar.querySelectorAll('.fsite-filter-chip').forEach(function(btn) {
         const active = btn === chip;
         btn.classList.toggle('is-active', active);
@@ -585,7 +633,14 @@
       });
       shopGrid.querySelectorAll('.fsite-prod-card').forEach(function(card) {
         const cat = card.dataset.category || '';
-        card.hidden = Boolean(selected && cat !== selected);
+        const promo = card.dataset.promo || '';
+        let hide = false;
+        if (selectedPromo) {
+          hide = promo !== selectedPromo;
+        } else if (selectedCat) {
+          hide = cat !== selectedCat;
+        }
+        card.hidden = hide;
       });
     });
   }
