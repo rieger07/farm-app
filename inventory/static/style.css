@@ -324,6 +324,9 @@ details.collapse-card[open]>summary .chev{transform:rotate(180deg)}
 .fsite-inq-card.fsite-inq-new{background:#fff;border-color:#d8c18b}
 .fsite-inq-msg{margin:0;white-space:pre-wrap;font-size:14px;line-height:1.45;color:var(--ink)}
 .fsite-inq-actions{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.fsite-stats-grid .card.kpi{background:var(--surface-soft)}
+.fsite-stats-details{border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);overflow:hidden}
+.fsite-stats-details table{background:var(--card)}
 
 /* Public Farm Website (/f/<slug>) themes */
 .fsite-body{margin:0}
@@ -403,6 +406,17 @@ a.fsite-prod-card:hover{transform:translateY(-2px);border-color:var(--fsite-acce
 .fsite-prod-price{margin-top:auto;padding-top:6px;font:600 18px/1.1 Georgia,serif;color:var(--fsite-accent)}
 .fsite-prod-price small{display:inline;font:500 13px/1 -apple-system,Segoe UI,Roboto,sans-serif;color:var(--fsite-muted)}
 .fsite-center-cta{margin-top:24px;text-align:center}
+
+.fsite-drops-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.fsite-drop-card{background:var(--fsite-surface);border:1px solid var(--fsite-line);border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:10px}
+.fsite-drop-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.fsite-drop-species{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--fsite-muted)}
+.fsite-drop-title{font:600 20px/1.2 Georgia,serif;margin:0;color:var(--fsite-ink)}
+.fsite-drop-meta{display:flex;flex-direction:column;gap:4px;font-size:14px;color:var(--fsite-muted)}
+.fsite-drop-meta b{color:var(--fsite-ink);font-weight:600}
+.fsite-drop-foot{margin-top:auto;padding-top:6px;display:flex;align-items:center}
+.fsite-drop-foot a{background:var(--fsite-accent);border-color:var(--fsite-accent);color:var(--fsite-accent-ink)}
+.fsite-drop-foot a:hover{opacity:.92}
 
 .fsite-gallery-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .fsite-gallery-item{margin:0;background:var(--fsite-surface);border:1px solid var(--fsite-line);border-radius:14px;overflow:hidden}

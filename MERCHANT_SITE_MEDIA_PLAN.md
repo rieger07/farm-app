@@ -1,6 +1,6 @@
 # Merchant Site & Inventory Pictures Implementation Plan
 
-Status: Phases 1–3 complete (`0.75.0`, `0.76.0`, `0.77.0`); Phase 4 pending.
+Status: Complete — Phases 1–4 shipped (`0.75.0`, `0.76.0`, `0.77.0`, `0.78.0`).
 Date: 2026-12-25.
 
 ## 1. Prerequisite Baseline
@@ -221,7 +221,7 @@ Follow strict migration rules:
 
 ---
 
-### Phase 4 — Cross-App Homestead Drops, Analytics & Marketing Site
+### Phase 4 — Cross-App Homestead Drops, Analytics & Marketing Site [COMPLETE — 0.78.0]
 
 1. **Homestead drops bridge (`shared/bridge.py`)**
    - Add read-only helper `list_public_homestead_drops_for_merchant(conn, merchant_id)`.

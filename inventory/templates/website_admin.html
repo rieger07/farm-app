@@ -76,6 +76,69 @@
   </div>
 </div>
 
+<!-- Site Activity (Last 30 Days) -->
+{% set _stats = site_stats | default({}) %}
+{% set _totals = _stats.totals if (_stats and _stats.totals is defined and _stats.totals) else {} %}
+{% set _daily = _stats.daily if (_stats and _stats.daily is defined and _stats.daily) else [] %}
+<div class="card" id="site-activity">
+  <div class="flex-between mb-sm">
+    <div>
+      <h2 class="mb-0">Site Activity (Last 30 Days)</h2>
+      <small>Privacy-friendly daily counts — zero cookies and zero third-party trackers.</small>
+    </div>
+  </div>
+  <div class="cards four fsite-stats-grid mb-0">
+    <div class="card kpi">
+      <span class="lbl">Site Views</span>
+      <div class="val">{{ _totals.site_views | default(0) }}</div>
+    </div>
+    <div class="card kpi">
+      <span class="lbl">Farm Stand Clicks</span>
+      <div class="val">{{ _totals.shop_clicks | default(0) }}</div>
+    </div>
+    <div class="card kpi">
+      <span class="lbl">Inquiries</span>
+      <div class="val">{{ _totals.contact_submits | default(0) }}</div>
+    </div>
+    <div class="card kpi">
+      <span class="lbl">Drop-Alert Signups</span>
+      <div class="val">{{ _totals.drop_signups | default(0) }}</div>
+    </div>
+  </div>
+  {% if _daily %}
+  <details class="collapse-card fsite-stats-details mt-md">
+    <summary>
+      <span><b>Daily Activity</b> <small class="inline muted">({{ _daily|length }} day{{ '' if _daily|length == 1 else 's' }})</small></span>
+      <span class="chev" aria-hidden="true">▾</span>
+    </summary>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th class="num">Views</th>
+            <th class="num">Shop Clicks</th>
+            <th class="num">Inquiries</th>
+            <th class="num">Signups</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in _daily %}
+          <tr>
+            <td>{{ row.stat_date or row.date or '' }}</td>
+            <td class="num">{{ row.site_views | default(0) }}</td>
+            <td class="num">{{ row.shop_clicks | default(0) }}</td>
+            <td class="num">{{ row.contact_submits | default(0) }}</td>
+            <td class="num">{{ row.drop_signups | default(0) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+</div>
+
 {% if slug and site_url %}
 <!-- Printable QR Code Sign Card -->
 <div class="card">
@@ -181,6 +244,10 @@
       <label class="check-row">
         <input type="checkbox" name="show_markets" value="1"{{ ' checked' if site.show_markets }}>
         <span>Show opt-in Farmers Markets section</span>
+      </label>
+      <label class="check-row full">
+        <input type="checkbox" name="show_homestead_drops" value="1" {% if site.show_homestead_drops %}checked{% endif %}>
+        <span>Show active Homestead pre-order &amp; picking drops on website</span>
       </label>
       <label>Homepage preview items (1–12)
         <input type="number" name="preview_limit" id="fsite-preview-limit" min="1" max="12" step="1" value="{{ site.preview_limit | default(12) }}">

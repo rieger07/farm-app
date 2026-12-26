@@ -9,9 +9,11 @@
   {% set _hero = hero_media if hero_media is defined else (hero if hero is defined else none) %}
   {% set _gallery = gallery_media if gallery_media is defined else (gallery if gallery is defined else []) %}
   {% set _products = shop_products if shop_products is defined else (products if products is defined else []) %}
+  {% set _drops = homestead_drops if (homestead_drops is defined and homestead_drops) else [] %}
   {% set _preview_categories = preview_categories if preview_categories is defined else [] %}
   {% set _total_listed_count = total_listed_count if total_listed_count is defined else (_products|length) %}
   {% set _is_readonly = is_readonly if is_readonly is defined else (runtime_mode() != 'primary') %}
+  {% set _shop_ref_url = (shop_url if ('from=site' in shop_url) else (shop_url ~ ('&from=site' if '?' in shop_url else '?from=site'))) if (shop_url is defined and shop_url) else (('/shop/' ~ _slug ~ '?from=site') if _slug else '') %}
   {% set _canonical = canonical_url if (canonical_url is defined and canonical_url) else (site_url or '') %}
   {% set _og_desc = site.tagline or site.about_title or _farm_name %}
   {% set _og_media = _hero or _logo %}
@@ -56,6 +58,7 @@
 {%- endmacro %}
 {% set _has_about = (site.about_paragraphs or site.about_body or site.highlights) %}
 {% set _has_shop = (site.show_shop_preview and _products) %}
+{% set _has_drops = (site.show_homestead_drops and _drops) %}
 {% set _has_markets = (site.farm_address or site.farm_hours or site.maps_url or (site.show_markets and public_markets)) %}
 {% set _has_faq = (site.faq and site.faq|length > 0) %}
 {% set _has_contact = (site.contact_phone or site.contact_email or site.social_instagram or site.social_facebook or site.contact_form_enabled) %}
@@ -113,6 +116,7 @@
       <nav class="fsite-nav" aria-label="Page sections">
         {% if _has_about %}<a href="#about">About</a>{% endif %}
         {% if _has_shop %}<a href="#products">Shop</a>{% endif %}
+        {% if _has_drops %}<a href="#seasonal-drops">Seasonal Drops</a>{% endif %}
         {% if _gallery %}<a href="#gallery">Gallery</a>{% endif %}
         {% if _has_markets %}<a href="#markets">Markets</a>{% endif %}
         {% if _has_faq %}<a href="#faq">FAQ</a>{% endif %}
@@ -134,8 +138,8 @@
           <p class="fsite-hero-tagline">{{ site.tagline }}</p>
           {% endif %}
           <div class="fsite-hero-actions">
-            {% if site.shop_enabled and shop_url %}
-            <a href="{{ shop_url }}" class="fsite-btn-primary">Shop Farm Stand →</a>
+            {% if site.shop_enabled and _shop_ref_url %}
+            <a href="{{ _shop_ref_url }}" class="fsite-btn-primary">Shop Farm Stand →</a>
             {% endif %}
             {% if _has_contact %}
             <a href="#contact" class="fsite-btn-secondary">Get in Touch</a>
@@ -158,8 +162,8 @@
           <p class="fsite-hero-tagline">{{ site.tagline }}</p>
           {% endif %}
           <div class="fsite-hero-actions">
-            {% if site.shop_enabled and shop_url %}
-            <a href="{{ shop_url }}" class="fsite-btn-primary">Shop Farm Stand →</a>
+            {% if site.shop_enabled and _shop_ref_url %}
+            <a href="{{ _shop_ref_url }}" class="fsite-btn-primary">Shop Farm Stand →</a>
             {% endif %}
             {% if _has_contact %}
             <a href="#contact" class="fsite-btn-secondary">Get in Touch</a>
@@ -179,8 +183,8 @@
           <p class="fsite-hero-tagline">{{ site.tagline }}</p>
           {% endif %}
           <div class="fsite-hero-actions">
-            {% if site.shop_enabled and shop_url %}
-            <a href="{{ shop_url }}" class="fsite-btn-primary">Shop Farm Stand →</a>
+            {% if site.shop_enabled and _shop_ref_url %}
+            <a href="{{ _shop_ref_url }}" class="fsite-btn-primary">Shop Farm Stand →</a>
             {% endif %}
             {% if _has_contact %}
             <a href="#contact" class="fsite-btn-secondary">Get in Touch</a>
@@ -234,7 +238,7 @@
             <p class="fsite-section-sub">Fresh in-stock items from our farm stand.</p>
           </div>
           {% if _can_shop %}
-          <a href="/shop/{{ _slug }}" class="fsite-btn-secondary">Open Farm Stand →</a>
+          <a href="/shop/{{ _slug }}?from=site" class="fsite-btn-secondary">Open Farm Stand →</a>
           {% endif %}
         </div>
         {% if _preview_categories|length >= 2 %}
@@ -252,7 +256,7 @@
           {% set _low_thresh = (p.low_stock_threshold | default(0)) | float %}
           {% set _is_low = (_low_thresh > 0 and _oh <= _low_thresh) %}
           {% if _can_shop %}
-          <a class="fsite-prod-card" href="/shop/{{ _slug }}" data-category="{{ p.category | default('') }}">
+          <a class="fsite-prod-card" href="/shop/{{ _slug }}?from=site" data-category="{{ p.category | default('') }}">
           {% else %}
           <article class="fsite-prod-card" data-category="{{ p.category | default('') }}">
           {% endif %}
@@ -286,11 +290,54 @@
         </div>
         {% if _can_shop %}
         <div class="fsite-center-cta">
-          <a href="/shop/{{ _slug }}" class="fsite-btn-primary">
+          <a href="/shop/{{ _slug }}?from=site" class="fsite-btn-primary">
             View all in Farm Stand →{% if _total_listed_count > _products|length %} ({{ _total_listed_count }} items){% endif %}
           </a>
         </div>
         {% endif %}
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- Seasonal Pre-Orders & Picking Drops -->
+    {% if _has_drops %}
+    <section id="seasonal-drops" class="fsite-section">
+      <div class="fsite-container">
+        <div class="fsite-section-head">
+          <div>
+            <h2 class="fsite-section-title mb-0">Seasonal Pre-Orders &amp; Picking Drops</h2>
+            <p class="fsite-section-sub">Reserve upcoming harvests or claim available shares directly from our farm.</p>
+          </div>
+        </div>
+        <div class="fsite-drops-grid">
+          {% for d in _drops %}
+          <article class="fsite-drop-card">
+            <div class="fsite-drop-head">
+              {% if d.kind == 'picking' %}
+              <span class="pill green">{{ d.status_label or 'Live Picking' }}</span>
+              {% else %}
+              <span class="pill amber">{{ d.status_label or 'Pre-Orders Open' }}</span>
+              {% endif %}
+              {% if d.species %}
+              <span class="fsite-drop-species">{{ d.species }}</span>
+              {% endif %}
+            </div>
+            <h3 class="fsite-drop-title">{{ d.name }}</h3>
+            {% if d.harvest_date or d.pickup_date or (d.available_count is defined and d.available_count) %}
+            <div class="fsite-drop-meta">
+              {% if d.harvest_date %}<span>Harvest: <b>{{ d.harvest_date }}</b></span>{% endif %}
+              {% if d.pickup_date %}<span>Pickup: <b>{{ d.pickup_date }}</b></span>{% endif %}
+              {% if d.available_count is defined and d.available_count %}<span>Available: <b>{{ d.available_count }}</b></span>{% endif %}
+            </div>
+            {% endif %}
+            <div class="fsite-drop-foot">
+              <a class="btn primary sm" href="{{ d.url or d.path }}" target="_blank" rel="noopener">
+                {% if d.kind == 'picking' %}Claim Birds →{% else %}Reserve Spot →{% endif %}
+              </a>
+            </div>
+          </article>
+          {% endfor %}
+        </div>
       </div>
     </section>
     {% endif %}

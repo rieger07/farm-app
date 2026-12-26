@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -18,7 +18,10 @@ from urllib.parse import urlsplit
 from inventory.db import get_connection
 from inventory.shop import _SLUG_RE, _generate_unique_slug, _is_valid_email
 from inventory.stock import fmt_qty
-from shared.bridge import notify_merchant_ntfy_async
+from shared.bridge import (
+    list_public_homestead_drops_for_merchant,
+    notify_merchant_ntfy_async,
+)
 from shared.db import is_demo_request
 from shared.media import (
     MERCHANT_MEDIA_QUOTA_BYTES,
@@ -28,6 +31,9 @@ from shared.media import (
     normalize_fit_mode,
     process_uploaded_image,
 )
+from shared.merchants import resolve_merchant_tz
+from shared.runtime_mode import get_runtime_mode
+from shared.tz import local_today
 
 SITE_THEMES: dict[str, str] = {
     "meadow": "Meadow Green",
@@ -52,11 +58,160 @@ MAX_PREVIEW_LIMIT = 12
 DEFAULT_PREVIEW_LIMIT = 12
 SUBSCRIBE_RATE_LIMIT = 5
 SUBSCRIBE_RATE_WINDOW_SECONDS = 600
+STAT_FIELDS = frozenset({"site_views", "shop_clicks", "contact_submits", "drop_signups"})
+
+_STAT_UPSERT_SQL: dict[str, str] = {
+    field: (
+        f"INSERT INTO merchant_site_daily_stats (merchant_id, stat_date, {field}) "
+        f"VALUES (?, ?, 1) "
+        f"ON CONFLICT(merchant_id, stat_date) DO UPDATE SET {field} = {field} + 1"
+    )
+    for field in STAT_FIELDS
+}
+
+_BOT_UA_TOKENS: tuple[str, ...] = (
+    "bot",
+    "spider",
+    "crawl",
+    "slurp",
+    "facebookexternalhit",
+    "twitterbot",
+    "linkedinbot",
+    "slackbot",
+    "whatsapp",
+    "applebot",
+    "headless",
+    "uptime",
+    "kuma",
+    "pingdom",
+    "curl/",
+    "wget/",
+)
 
 _SUBSCRIBE_RL_LOCK = threading.Lock()
 _SUBSCRIBE_RL_BUCKETS: dict[str, list[float]] = {}
 
 logger = logging.getLogger(__name__)
+
+
+def is_bot_user_agent(ua: str | None) -> bool:
+    """Return True for blank or known crawler/monitor User-Agent headers."""
+    cleaned = str(ua or "").strip().lower()
+    if not cleaned:
+        return True
+    return any(token in cleaned for token in _BOT_UA_TOKENS)
+
+
+def _merchant_today_date(merchant_id: int) -> date:
+    """Return today's local calendar date for merchant_id, falling back to UTC."""
+    try:
+        tz = resolve_merchant_tz(int(merchant_id))
+        return local_today(tz)
+    except Exception:
+        return datetime.now(timezone.utc).date()
+
+
+def record_site_stat(
+    merchant_id: int, field: str, *, stat_date: str | None = None
+) -> bool:
+    """Atomically increment a privacy-friendly daily counter for a merchant site."""
+    clean_field = str(field or "").strip()
+    if clean_field not in STAT_FIELDS:
+        raise ValueError(f"Unsupported site stat field: {field}")
+    if get_runtime_mode() != "primary":
+        return False
+    try:
+        mid = int(merchant_id)
+    except (TypeError, ValueError):
+        return False
+    if mid <= 0:
+        return False
+
+    if stat_date is not None and str(stat_date).strip():
+        raw_date = str(stat_date).strip()[:10]
+        try:
+            day_str = date.fromisoformat(raw_date).isoformat()
+        except ValueError:
+            day_str = _merchant_today_date(mid).isoformat()
+    else:
+        day_str = _merchant_today_date(mid).isoformat()
+
+    conn = None
+    try:
+        conn = get_connection()
+        conn.execute(_STAT_UPSERT_SQL[clean_field], (mid, day_str))
+        conn.commit()
+        return True
+    except sqlite3.Error:
+        logger.warning(
+            "Failed to record site stat %s for merchant %s",
+            clean_field,
+            mid,
+            exc_info=True,
+        )
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def get_site_daily_stats_summary(merchant_id: int, days: int = 30) -> dict:
+    """Return rolling daily site activity totals and per-day breakdown (newest first)."""
+    try:
+        clamped_days = max(1, min(90, int(days)))
+    except (TypeError, ValueError):
+        clamped_days = 30
+
+    mid = int(merchant_id)
+    today = _merchant_today_date(mid)
+    start_date = (today - timedelta(days=clamped_days - 1)).isoformat()
+
+    totals = {
+        "site_views": 0,
+        "shop_clicks": 0,
+        "contact_submits": 0,
+        "drop_signups": 0,
+    }
+    daily: list[dict] = []
+
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT stat_date, site_views, shop_clicks, contact_submits, drop_signups
+            FROM merchant_site_daily_stats
+            WHERE merchant_id = ? AND stat_date >= ?
+            ORDER BY stat_date DESC
+            """,
+            (mid, start_date),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    for r in rows:
+        sv = int(r["site_views"] or 0)
+        sc = int(r["shop_clicks"] or 0)
+        cs = int(r["contact_submits"] or 0)
+        ds = int(r["drop_signups"] or 0)
+        totals["site_views"] += sv
+        totals["shop_clicks"] += sc
+        totals["contact_submits"] += cs
+        totals["drop_signups"] += ds
+        daily.append(
+            {
+                "stat_date": str(r["stat_date"] or ""),
+                "site_views": sv,
+                "shop_clicks": sc,
+                "contact_submits": cs,
+                "drop_signups": ds,
+            }
+        )
+
+    return {
+        "days": clamped_days,
+        "totals": totals,
+        "daily": daily,
+    }
 
 
 class InquiryRateLimitError(ValueError):
@@ -411,6 +566,7 @@ def save_site_settings(
     announcement_url: str = "",
     show_shop_preview: bool = True,
     show_markets: bool = True,
+    show_homestead_drops: bool | int = True,
     farm_address: str = "",
     farm_hours: str = "",
     maps_url: str = "",
@@ -451,6 +607,15 @@ def save_site_settings(
     highlights = _parse_highlights(highlights_text)
     faq = _parse_faq_pairs(faq_questions or [], faq_answers or [])
     clean_preview_limit = _clamp_preview_limit(preview_limit, default=DEFAULT_PREVIEW_LIMIT)
+    if isinstance(show_homestead_drops, str):
+        clean_show_homestead_drops = show_homestead_drops.strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+    else:
+        clean_show_homestead_drops = bool(show_homestead_drops)
     now = _now()
 
     conn = get_connection()
@@ -495,10 +660,10 @@ def save_site_settings(
                 INSERT INTO merchant_sites (
                     merchant_id, site_enabled, theme_key, hero_style, display_name, tagline,
                     about_title, about_body, highlights_json, announcement_text, announcement_url,
-                    show_shop_preview, show_markets, farm_address, farm_hours, maps_url,
+                    show_shop_preview, show_markets, show_homestead_drops, farm_address, farm_hours, maps_url,
                     contact_email, contact_phone, contact_form_enabled,
                     social_instagram, social_facebook, faq_json, preview_limit, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(merchant_id) DO UPDATE SET
                     site_enabled = excluded.site_enabled,
                     theme_key = excluded.theme_key,
@@ -512,6 +677,7 @@ def save_site_settings(
                     announcement_url = excluded.announcement_url,
                     show_shop_preview = excluded.show_shop_preview,
                     show_markets = excluded.show_markets,
+                    show_homestead_drops = excluded.show_homestead_drops,
                     farm_address = excluded.farm_address,
                     farm_hours = excluded.farm_hours,
                     maps_url = excluded.maps_url,
@@ -538,6 +704,7 @@ def save_site_settings(
                     clean_announcement_url,
                     1 if show_shop_preview else 0,
                     1 if show_markets else 0,
+                    1 if clean_show_homestead_drops else 0,
                     clean_farm_address,
                     clean_farm_hours,
                     clean_maps_url,
@@ -1267,6 +1434,7 @@ def _compute_public_site_etag(
     shop_products: list[dict],
     public_markets: list[dict],
     total_listed_count: int = 0,
+    homestead_drops: list[dict] | None = None,
 ) -> str:
     def _media_sig(item: dict | None) -> tuple | str:
         if not item:
@@ -1307,6 +1475,20 @@ def _compute_public_site_etag(
             (m["id"], m["name"], m["location"], m["public_schedule"])
             for m in public_markets
         ],
+        "homestead_drops": [
+            (
+                d.get("batch_id"),
+                d.get("kind"),
+                d.get("slug"),
+                d.get("name"),
+                d.get("status_label"),
+                d.get("harvest_date"),
+                d.get("pickup_date"),
+                d.get("available_count"),
+                d.get("url"),
+            )
+            for d in (homestead_drops or [])
+        ],
     }
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
@@ -1340,6 +1522,19 @@ def get_public_site_by_slug(
         if not row:
             return None
         site = _build_site_dict(row, public_view=True)
+        homestead_drops: list[dict] = []
+        if site.get("show_homestead_drops", True):
+            try:
+                homestead_drops = list_public_homestead_drops_for_merchant(
+                    conn, site["merchant_id"]
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to load Homestead drops for merchant %s",
+                    site["merchant_id"],
+                    exc_info=True,
+                )
+                homestead_drops = []
     finally:
         conn.close()
 
@@ -1364,6 +1559,7 @@ def get_public_site_by_slug(
         shop_products,
         public_markets,
         total_listed_count=total_listed_count,
+        homestead_drops=homestead_drops,
     )
 
     return {
@@ -1375,6 +1571,7 @@ def get_public_site_by_slug(
         "preview_categories": preview_categories,
         "total_listed_count": total_listed_count,
         "public_markets": public_markets,
+        "homestead_drops": homestead_drops,
         "etag": etag,
     }
 
@@ -1470,6 +1667,8 @@ def submit_site_inquiry(
         conn.commit()
     finally:
         conn.close()
+
+    record_site_stat(merchant_id, "contact_submits")
 
     if not is_demo_request():
         try:
@@ -1592,7 +1791,9 @@ def subscribe_site_drop_alerts(
             """,
             (merchant_id, clean_email),
         ).fetchone()
+        should_record_stat = False
         if existing:
+            was_unsubscribed = bool(str(existing["unsubscribed_at"] or "").strip())
             new_name = clean_name if clean_name else str(existing["name"] or "")
             token = (
                 str(existing["unsubscribe_token"] or "").strip()
@@ -1606,6 +1807,7 @@ def subscribe_site_drop_alerts(
                 """,
                 (clean_email, new_name, token, int(existing["id"]), merchant_id),
             )
+            should_record_stat = was_unsubscribed
         else:
             token = secrets.token_urlsafe(24)
             conn.execute(
@@ -1616,9 +1818,13 @@ def subscribe_site_drop_alerts(
                 """,
                 (merchant_id, clean_email, clean_name, token, now_iso),
             )
+            should_record_stat = True
         conn.commit()
     finally:
         conn.close()
+
+    if should_record_stat:
+        record_site_stat(merchant_id, "drop_signups")
 
     return {
         "ok": True,
