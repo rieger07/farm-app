@@ -1,6 +1,17 @@
 {% extends "base.html" %}
 {% block title %}{{ shop.merchant_name }} · Farm Stand{% endblock %}
 {% block body %}
+{% macro sku_placeholder(name, category, cls='shop-prod-img') -%}
+{%- set _alpha = 'abcdefghijklmnopqrstuvwxyz0123456789' -%}
+{%- set _key = ((category or name or 'farm')|string)|lower|trim -%}
+{%- set _c0 = _alpha.find(_key[0:1]) if _key|length >= 1 else 0 -%}
+{%- set _c1 = _alpha.find(_key[1:2]) if _key|length >= 2 else 0 -%}
+{%- set _c2 = _alpha.find(_key[-1:]) if _key|length >= 1 else 0 -%}
+{%- set _idx = ((_c0 + 1) + (_c1 + 2) * 3 + (_c2 + 3) * 7 + (_key|length) * 5) % 8 -%}
+{%- set _words = ((name or category or 'FP')|string).strip().split() -%}
+{%- set _mono = (_words[0][0:1] ~ _words[1][0:1])|upper if _words|length >= 2 else ((_words[0][0:2] if _words else 'FP')|upper) -%}
+<span class="{{ cls }} sku-ph sku-ph-{{ _idx }}" aria-hidden="true"><span class="sku-ph-mono">{{ _mono }}</span></span>
+{%- endmacro %}
 <div class="shop-shell">
   <header class="shop-header">
     <div class="shop-brand">
@@ -78,7 +89,9 @@
           </div>
           <div class="shop-prod-body">
             {% if p.photo_version %}
-            <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.label }}" class="shop-prod-img" loading="lazy">
+            <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.label }}" class="shop-prod-img" loading="lazy" style="object-position: {{ p.photo_focal_x|default(50) }}% {{ p.photo_focal_y|default(50) }}%; object-fit: {{ p.photo_fit_mode|default('cover') }};">
+            {% else %}
+            {{ sku_placeholder(p.name, p.category, 'shop-prod-img') }}
             {% endif %}
             <div>
               <span class="shop-prod-title">{{ p.name }}</span>

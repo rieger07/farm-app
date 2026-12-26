@@ -1,18 +1,27 @@
 """Zettle sync: connection storage, catalog mirror and purchase import."""
 
+import inspect
 import logging
+import re
+import secrets
+import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
 
 from inventory import zettle
 from shared.crypto import decrypt_token, encrypt_token
+from shared.media import check_merchant_media_quota, process_uploaded_image
 from inventory.db import get_connection
 from inventory.stock import fmt_qty
 
 log = logging.getLogger(__name__)
 INITIAL_LOOKBACK_DAYS = 30
 OVERLAP_DAYS = 1  # re-read a day of purchases each poll; inserts are idempotent
+DEFAULT_AUTO_PHOTO_MAX_DOWNLOADS = 15
+DEFAULT_AUTO_PHOTO_TIME_BUDGET_S = 10.0
+ZETTLE_LOOKUP_IMAGE_PREFIX = "https://image.izettle.com/productimage/o/"
+_SAFE_LOOKUP_KEY_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def _now_dt() -> datetime:
@@ -133,12 +142,316 @@ def _valid_token(merchant_id: int, http: httpx.Client | None) -> str:
     return tokens["access_token"]
 
 
+# ---- product photos ------------------------------------------------------
+
+def _image_url_from_presentation(obj: object) -> str | None:
+    if not isinstance(obj, dict):
+        return None
+    pres = obj.get("presentation")
+    if not isinstance(pres, dict):
+        return None
+    raw_url = pres.get("imageUrl")
+    if not isinstance(raw_url, str):
+        return None
+    candidate = raw_url.strip()
+    if not candidate:
+        return None
+    if zettle.is_allowed_zettle_image_url(candidate):
+        return candidate
+    log.warning("Ignoring disallowed Zettle image URL: %r", candidate)
+    return None
+
+
+def _image_url_from_lookup_keys(keys: object) -> str | None:
+    if not isinstance(keys, (list, tuple)):
+        return None
+    for raw_key in keys:
+        if not isinstance(raw_key, str):
+            continue
+        key = raw_key.strip()
+        if not key or ".." in key or key in (".", ".."):
+            continue
+        if not _SAFE_LOOKUP_KEY_RE.fullmatch(key):
+            continue
+        candidate = f"{ZETTLE_LOOKUP_IMAGE_PREFIX}{key}"
+        if zettle.is_allowed_zettle_image_url(candidate):
+            return candidate
+    return None
+
+
+def extract_zettle_image_url(product: dict, variant: dict | None = None) -> str | None:
+    """Extract and validate a Zettle product/variant image URL."""
+    for obj in (variant, product):
+        url = _image_url_from_presentation(obj)
+        if url:
+            return url
+    for obj in (variant, product):
+        if isinstance(obj, dict):
+            url = _image_url_from_lookup_keys(obj.get("imageLookupKeys"))
+            if url:
+                return url
+    return None
+
+
+def _collect_product_image_urls(products: list[dict]) -> dict[tuple[str, str], str]:
+    urls: dict[tuple[str, str], str] = {}
+    for p in products or []:
+        if not isinstance(p, dict):
+            continue
+        puid = p.get("uuid", "")
+        if not puid:
+            continue
+        for v in p.get("variants") or [{}]:
+            if not isinstance(v, dict):
+                continue
+            vuid = v.get("uuid", "") or ""
+            url = extract_zettle_image_url(p, v)
+            if url:
+                urls[(puid, vuid)] = url
+    return urls
+
+
+def _call_download_zettle_image(
+    url: str,
+    *,
+    timeout: float,
+    http: httpx.Client | None,
+) -> bytes:
+    fn = zettle.download_zettle_image
+    if http is not None:
+        side_effect = getattr(fn, "side_effect", None)
+        target = side_effect if callable(side_effect) else fn
+        try:
+            params = inspect.signature(target).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "http" in params:
+            return fn(url, timeout=timeout, http=http)
+    return fn(url, timeout=timeout)
+
+
+def _store_synced_sku_photo(
+    conn,
+    merchant_id: int,
+    sku_id: int,
+    raw_bytes: bytes,
+    source_url: str,
+    *,
+    allow_replace_non_override: bool = False,
+) -> bool:
+    """Validate, compress, quota-check, and store a Zettle-synced SKU photo.
+
+    Returns True when written, False if skipped to preserve an existing or locally
+    overridden photo.
+    """
+    existing = conn.execute(
+        "SELECT local_override, byte_size, COALESCE(length(data), 0) AS data_len"
+        " FROM sku_photos WHERE sku_id = ? AND merchant_id = ?",
+        (sku_id, merchant_id),
+    ).fetchone()
+    if existing is not None:
+        if int(existing["local_override"] if existing["local_override"] is not None else 1) == 1:
+            return False
+        if not allow_replace_non_override:
+            return False
+        replacing_bytes = int(existing["byte_size"] or existing["data_len"] or 0)
+    else:
+        replacing_bytes = 0
+
+    content_type, compressed = process_uploaded_image(raw_bytes, "sku")
+    byte_size = len(compressed)
+    check_merchant_media_quota(
+        conn,
+        merchant_id,
+        byte_size,
+        replacing_bytes=replacing_bytes,
+    )
+
+    now = _iso(_now_dt())
+    if allow_replace_non_override:
+        cur = conn.execute(
+            "INSERT INTO sku_photos"
+            " (sku_id, merchant_id, content_type, data, updated_at,"
+            "  focal_x, focal_y, fit_mode, local_override, source_url, byte_size)"
+            " VALUES (?, ?, ?, ?, ?, 50, 50, 'cover', 0, ?, ?)"
+            " ON CONFLICT(sku_id) DO UPDATE SET"
+            "  content_type = excluded.content_type,"
+            "  data = excluded.data,"
+            "  updated_at = excluded.updated_at,"
+            "  focal_x = excluded.focal_x,"
+            "  focal_y = excluded.focal_y,"
+            "  fit_mode = excluded.fit_mode,"
+            "  local_override = 0,"
+            "  source_url = excluded.source_url,"
+            "  byte_size = excluded.byte_size"
+            " WHERE sku_photos.merchant_id = excluded.merchant_id"
+            "   AND sku_photos.local_override = 0",
+            (sku_id, merchant_id, content_type, compressed, now, source_url, byte_size),
+        )
+    else:
+        cur = conn.execute(
+            "INSERT INTO sku_photos"
+            " (sku_id, merchant_id, content_type, data, updated_at,"
+            "  focal_x, focal_y, fit_mode, local_override, source_url, byte_size)"
+            " VALUES (?, ?, ?, ?, ?, 50, 50, 'cover', 0, ?, ?)"
+            " ON CONFLICT(sku_id) DO NOTHING",
+            (sku_id, merchant_id, content_type, compressed, now, source_url, byte_size),
+        )
+
+    if cur.rowcount == 0:
+        return False
+
+    conn.execute(
+        "UPDATE skus SET photo_version = ? WHERE id = ? AND merchant_id = ?",
+        (secrets.token_hex(4), sku_id, merchant_id),
+    )
+    return True
+
+
+def _sync_photos_for_products(
+    merchant_id: int,
+    image_urls_by_key: dict[tuple[str, str], str],
+    *,
+    http: httpx.Client | None = None,
+    max_downloads: int = DEFAULT_AUTO_PHOTO_MAX_DOWNLOADS,
+    time_budget_s: float = DEFAULT_AUTO_PHOTO_TIME_BUDGET_S,
+    replace_stale_non_override: bool = False,
+) -> dict[str, int]:
+    """Download and store missing (or stale non-override) Zettle SKU photos within budget."""
+    counts = {"imported": 0, "skipped": 0, "failed": 0, "remaining": 0}
+
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT s.id AS sku_id, s.zettle_product_uuid, s.zettle_variant_uuid,"
+            " sp.sku_id AS photo_sku_id, sp.local_override, sp.source_url,"
+            " COALESCE(length(sp.data), 0) AS data_len"
+            " FROM skus s"
+            " LEFT JOIN sku_photos sp ON sp.sku_id = s.id AND sp.merchant_id = s.merchant_id"
+            " WHERE s.merchant_id = ? AND s.active = 1"
+            " ORDER BY s.id ASC",
+            (merchant_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    candidates: list[tuple[int, str, bool]] = []
+    for row in rows:
+        key = (row["zettle_product_uuid"] or "", row["zettle_variant_uuid"] or "")
+        url = image_urls_by_key.get(key)
+        if not url:
+            counts["skipped"] += 1
+            continue
+
+        has_photo = row["photo_sku_id"] is not None
+        if not has_photo:
+            candidates.append((int(row["sku_id"]), url, False))
+            continue
+
+        local_override = int(row["local_override"] if row["local_override"] is not None else 1)
+        if local_override == 1:
+            counts["skipped"] += 1
+            continue
+
+        if not replace_stale_non_override:
+            counts["skipped"] += 1
+            continue
+
+        data_len = int(row["data_len"] or 0)
+        stored_url = str(row["source_url"] or "")
+        if data_len == 0 or stored_url != url:
+            candidates.append((int(row["sku_id"]), url, True))
+        else:
+            counts["skipped"] += 1
+
+    if not candidates:
+        return counts
+
+    max_dl = max(0, int(max_downloads))
+    budget_s = max(0.0, float(time_budget_s))
+    started = time.monotonic()
+    attempts = 0
+
+    for idx, (sku_id, url, allow_replace) in enumerate(candidates):
+        elapsed = time.monotonic() - started
+        if attempts >= max_dl or elapsed >= budget_s:
+            counts["remaining"] = len(candidates) - idx
+            break
+
+        remaining_time = budget_s - elapsed
+        req_timeout = min(8.0, max(0.1, remaining_time))
+        attempts += 1
+        try:
+            raw_bytes = _call_download_zettle_image(url, timeout=req_timeout, http=http)
+            conn = get_connection()
+            try:
+                stored = _store_synced_sku_photo(
+                    conn,
+                    merchant_id,
+                    sku_id,
+                    raw_bytes,
+                    url,
+                    allow_replace_non_override=allow_replace,
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            if stored:
+                counts["imported"] += 1
+            else:
+                counts["skipped"] += 1
+        except Exception as exc:  # noqa: BLE001 - never fail sync on one bad photo
+            log.warning(
+                "Zettle photo sync failed for merchant=%s sku=%s: %s",
+                merchant_id,
+                sku_id,
+                exc,
+            )
+            counts["failed"] += 1
+
+    return counts
+
+
+def sync_missing_zettle_photos(
+    merchant_id: int,
+    *,
+    max_downloads: int = 40,
+    time_budget_s: float = 20.0,
+    http: httpx.Client | None = None,
+) -> dict[str, int]:
+    """Fetch Zettle products and import missing or stale non-override SKU photos."""
+    own_http = http is None
+    client_http = http or httpx.Client(timeout=30)
+    try:
+        api = zettle.ZettleClient(_valid_token(merchant_id, client_http), client_http)
+        products = api.products()
+        image_urls = _collect_product_image_urls(products)
+        return _sync_photos_for_products(
+            merchant_id,
+            image_urls,
+            http=http,
+            max_downloads=max_downloads,
+            time_budget_s=time_budget_s,
+            replace_stale_non_override=True,
+        )
+    finally:
+        if own_http:
+            client_http.close()
+
+
 # ---- catalog -------------------------------------------------------------
 
-def sync_catalog(merchant_id: int, api: zettle.ZettleClient) -> int:
+def sync_catalog(
+    merchant_id: int,
+    api: zettle.ZettleClient,
+    *,
+    max_photo_downloads: int = DEFAULT_AUTO_PHOTO_MAX_DOWNLOADS,
+    photo_time_budget_s: float = DEFAULT_AUTO_PHOTO_TIME_BUDGET_S,
+) -> int:
     products = api.products()
     now = _iso(_now_dt())
     seen = set()
+    image_urls_by_key: dict[tuple[str, str], str] = {}
     conn = get_connection()
     try:
         for p in products:
@@ -177,6 +490,9 @@ def sync_catalog(merchant_id: int, api: zettle.ZettleClient) -> int:
                     ),
                 )
                 seen.add((puid, vuid))
+                img_url = extract_zettle_image_url(p, v)
+                if img_url:
+                    image_urls_by_key[(puid, vuid)] = img_url
         if seen:  # never wipe the catalog on an empty response
             for r in conn.execute(
                 "SELECT id, zettle_product_uuid, zettle_variant_uuid FROM skus"
@@ -187,6 +503,20 @@ def sync_catalog(merchant_id: int, api: zettle.ZettleClient) -> int:
         conn.commit()
     finally:
         conn.close()
+
+    if image_urls_by_key and max_photo_downloads > 0 and photo_time_budget_s > 0:
+        try:
+            _sync_photos_for_products(
+                merchant_id,
+                image_urls_by_key,
+                http=getattr(api, "_custom_http", None),
+                max_downloads=max_photo_downloads,
+                time_budget_s=photo_time_budget_s,
+                replace_stale_non_override=False,
+            )
+        except Exception:  # noqa: BLE001 - photo sync must never fail catalog sync
+            log.exception("Zettle auto photo sync failed for merchant %s", merchant_id)
+
     return len(seen)
 
 

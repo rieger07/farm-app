@@ -18,6 +18,7 @@ from shared.bridge import (
     notify_merchant_ntfy_async,
 )
 from shared.db import is_demo_request
+from shared.media import clamp_focal, normalize_fit_mode
 
 
 SHOP_PAYMENT_METHODS = ("venmo", "paypal", "cash")
@@ -435,9 +436,14 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
             SELECT s.id, s.name, s.variant_name, s.category, s.price_cents,
                    COALESCE(s.sell_mode, 'unit') AS sell_mode,
                    COALESCE(s.photo_version, '') AS photo_version,
+                   COALESCE(p.focal_x, 50) AS photo_focal_x,
+                   COALESCE(p.focal_y, 50) AS photo_focal_y,
+                   COALESCE(NULLIF(p.fit_mode, ''), 'cover') AS photo_fit_mode,
+                   COALESCE(p.local_override, 1) AS photo_local_override,
                    COALESCE(SUM(l.delta), 0) AS on_hand
             FROM skus s
             LEFT JOIN stock_ledger l ON l.sku_id = s.id
+            LEFT JOIN sku_photos p ON p.sku_id = s.id
             WHERE s.merchant_id = ?
               AND s.active = 1
               AND COALESCE(s.listed_on_shop, 0) = 1
@@ -478,6 +484,14 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
                 "unit_label": "lb" if sell_mode in ("lb_stock_lb", "lb_stock_unit") else "each",
                 "priced_by_weight": is_by_weight,
                 "photo_version": str(sr["photo_version"] or ""),
+                "photo_focal_x": clamp_focal(sr["photo_focal_x"], default=50.0),
+                "photo_focal_y": clamp_focal(sr["photo_focal_y"], default=50.0),
+                "photo_fit_mode": normalize_fit_mode(sr["photo_fit_mode"], default="cover"),
+                "photo_local_override": (
+                    int(sr["photo_local_override"])
+                    if sr["photo_local_override"] is not None
+                    else 1
+                ),
                 "on_hand": on_hand,
                 "max_order_qty": max_qty,
                 "in_stock": max_qty >= 1,
