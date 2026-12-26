@@ -1,6 +1,20 @@
-{% extends "base.html" %}
-{% block title %}{{ shop.merchant_name }} · Farm Stand{% endblock %}
-{% block body %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  {% set _brand_name = shop.site_display_name or shop.merchant_name %}
+  <title>{{ _brand_name }} · Farm Stand</title>
+  {% if shop.site_logo %}
+  <link rel="icon" href="/site-media/{{ shop.site_logo.id }}?v={{ shop.site_logo.version }}">
+  {% else %}
+  <link rel="icon" type="image/png" href="/static/favicon.png">
+  {% endif %}
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+  <link rel="stylesheet" href="{{ shared_asset('theme.css') }}">
+  <link rel="stylesheet" href="{{ asset('style.css') }}">
+</head>
+<body class="shop-page fsite-theme-{{ shop.site_theme | default('meadow') }}">
 {% macro sku_placeholder(name, category, cls='shop-prod-img') -%}
 {%- set _alpha = 'abcdefghijklmnopqrstuvwxyz0123456789' -%}
 {%- set _key = ((category or name or 'farm')|string)|lower|trim -%}
@@ -15,13 +29,22 @@
 <div class="shop-shell">
   <header class="shop-header">
     <div class="shop-brand">
-      <img src="/static/logo.png" alt="{{ shop.merchant_name }}">
+      {% if shop.site_logo %}
+      <img src="/site-media/{{ shop.site_logo.id }}?v={{ shop.site_logo.version }}" alt="{{ shop.site_logo.alt_text or _brand_name }}" style="object-position: {{ shop.site_logo.focal_x|default(50) }}% {{ shop.site_logo.focal_y|default(50) }}%; object-fit: {{ shop.site_logo.fit_mode|default('contain') }};">
+      {% else %}
+      <img src="/static/logo.png" alt="{{ _brand_name }}">
+      {% endif %}
       <div>
-        <h1>{{ shop.merchant_name }}</h1>
+        <h1>{{ _brand_name }}</h1>
         <small>Farm Stand · Reserve online, pay at pickup</small>
       </div>
     </div>
-    <span class="pill green">● Live</span>
+    <div class="shop-header-actions">
+      {% if shop.site_published %}
+      <a href="/f/{{ shop.shop_slug }}" class="btn sm shop-back-link">← Farm Website</a>
+      {% endif %}
+      <span class="pill green">● Live</span>
+    </div>
   </header>
 
   <div id="shop-toast" class="notice shop-toast" hidden></div>
@@ -198,6 +221,11 @@
     </section>
     {% endif %}
   </div>
+
+  <footer class="shop-footer">
+    <span>© {{ _brand_name }}</span>
+    <a href="https://www.ironcladsystems.dev" target="_blank" rel="noopener" class="fsite-powered">Powered by Iron Ledger</a>
+  </footer>
 </div>
 
 <script id="shop-products-init" type="application/json">{{ shop.products|tojson }}</script>
@@ -528,4 +556,5 @@ if (shopCatsEl) {
 
 renderCart();
 </script>
-{% endblock %}
+</body>
+</html>

@@ -24,6 +24,7 @@ from shared.media import clamp_focal, normalize_fit_mode
 SHOP_PAYMENT_METHODS = ("venmo", "paypal", "cash")
 STAFF_PAYMENT_METHODS = ("cash", "venmo", "paypal", "card", "check")
 SHOP_ACCESS_MODES = ("open", "pin", "known_customers")
+SHOP_SITE_THEMES = ("meadow", "barnwood", "slate", "harvest")
 SHOP_ACCESS_MODE_LABELS = {
     "open": "Open Stand (Anyone with link)",
     "pin": "Shared Farm Stand PIN",
@@ -453,8 +454,49 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
             """,
             (settings["merchant_id"],),
         ).fetchall()
+        site_row = conn.execute(
+            """
+            SELECT COALESCE(display_name, '') AS display_name,
+                   COALESCE(theme_key, 'meadow') AS theme_key,
+                   COALESCE(site_enabled, 0) AS site_enabled,
+                   COALESCE(suspended_at, '') AS suspended_at
+            FROM merchant_sites
+            WHERE merchant_id = ?
+            """,
+            (settings["merchant_id"],),
+        ).fetchone()
+        logo_row = conn.execute(
+            """
+            SELECT id, version, focal_x, focal_y, fit_mode, alt_text
+            FROM merchant_site_media
+            WHERE merchant_id = ? AND slot = 'logo'
+            ORDER BY sort_order ASC, id ASC
+            LIMIT 1
+            """,
+            (settings["merchant_id"],),
+        ).fetchone()
     finally:
         conn.close()
+
+    raw_display_name = str(site_row["display_name"] or "").strip() if site_row else ""
+    site_display_name = raw_display_name or settings["merchant_name"]
+    raw_theme = str(site_row["theme_key"] or "meadow").strip().lower() if site_row else "meadow"
+    site_theme = raw_theme if raw_theme in SHOP_SITE_THEMES else "meadow"
+    site_enabled = bool(int(site_row["site_enabled"] or 0) == 1) if site_row else False
+    suspended_at = str(site_row["suspended_at"] or "").strip() if site_row else ""
+    site_published = bool(site_enabled and not suspended_at)
+    site_logo = (
+        {
+            "id": int(logo_row["id"]),
+            "version": str(logo_row["version"] or ""),
+            "focal_x": clamp_focal(logo_row["focal_x"], default=50.0),
+            "focal_y": clamp_focal(logo_row["focal_y"], default=50.0),
+            "fit_mode": normalize_fit_mode(logo_row["fit_mode"], default="contain"),
+            "alt_text": str(logo_row["alt_text"] or "").strip(),
+        }
+        if (logo_row and not suspended_at)
+        else None
+    )
 
     products: list[dict] = []
     categories: list[str] = []
@@ -503,6 +545,10 @@ def get_public_shop_by_slug(slug: str) -> dict | None:
     mode = settings["shop_access_mode"]
     return {
         **settings,
+        "site_display_name": site_display_name,
+        "site_theme": site_theme,
+        "site_published": site_published,
+        "site_logo": site_logo,
         "requires_pin": mode == "pin",
         "known_customers_only": mode == "known_customers",
         "products": products,

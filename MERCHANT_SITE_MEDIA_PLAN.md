@@ -1,6 +1,6 @@
 # Merchant Site & Inventory Pictures Implementation Plan
 
-Status: Phases 1–2 complete (`0.75.0`, `0.76.0`); Phases 3–4 pending.
+Status: Phases 1–3 complete (`0.75.0`, `0.76.0`, `0.77.0`); Phase 4 pending.
 Date: 2026-12-25.
 
 ## 1. Prerequisite Baseline
@@ -185,7 +185,7 @@ Follow strict migration rules:
 
 ---
 
-### Phase 3 — Public Storefront Polish (`/f/{slug}` & `/shop/{slug}`)
+### Phase 3 — Public Storefront Polish (`/f/{slug}` & `/shop/{slug}`) [COMPLETE — 0.77.0]
 
 1. **Unified branding & navigation**
    - Render merchant `display_name`, logo, and theme palette on `/shop/{slug}` (`inventory/templates/shop_public.html`, `inventory/routes/shop.py`).
