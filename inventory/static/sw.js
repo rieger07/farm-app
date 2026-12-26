@@ -1,5 +1,5 @@
 // Minimal service worker: lets /quick-sale load offline.
-const CACHE = 'il-v27';
+const CACHE = 'il-v28';
 const SHELL = ['/shared-static/theme.css', '/shared-static/qrcode.min.js', '/shared-static/pay_qr.js', '/shared-static/tz_detect.js', '/shared-static/media_editor.js', '/static/style.css', '/static/quicksale.js'];
 
 self.addEventListener('install', e => {

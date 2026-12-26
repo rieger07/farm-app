@@ -73,7 +73,7 @@
         <tbody id="build-rows-table">
         {% for r in product_rows %}
           {% set c = r.cost %}
-          {% set recipe_summary = c['items']|map(attribute='name')|join(', ') %}
+          {% set recipe_summary = (c['items']|map(attribute='name')|list + c['components']|map(attribute='name')|list)|join(', ') %}
           <tr data-build-item
               data-text="{{ (r.name ~ ' ' ~ r.variant_name ~ ' ' ~ r.sku_code ~ ' ' ~ recipe_summary)|lower }}"
               data-cat="{{ r.category }}"
@@ -81,15 +81,14 @@
             <td>
               <b>{{ r.name }}</b>
               {% if r.variant_name or r.sku_code %}<small>{{ [r.variant_name, r.sku_code]|select|join(' · ') }}</small>{% endif %}
-              {% if c.has_cost %}
+              {% if c.has_build or c.has_cost %}
                 <small class="muted">
-                  {% if c['items'] %}
-                    {{ c['items']|length }} suppl{{ 'y' if c['items']|length == 1 else 'ies' }}{% if c.yield_qty != 1 %} (batch of {{ c.yield_qty }}){% endif %}
-                    {% if c.flat_cost_cents %} + {{ c.flat_cost_cents|money }} flat{% endif %}
-                  {% elif c.flat_cost_cents %}
-                    Flat unit cost
-                  {% endif %}
+                  {% set parts = [] %}
+                  {% if c['components'] %}{% set _ = parts.append(c['components']|length ~ ' product' ~ ('' if c['components']|length == 1 else 's')) %}{% endif %}
+                  {% if c['items'] %}{% set _ = parts.append(c['items']|length ~ ' suppl' ~ ('y' if c['items']|length == 1 else 'ies')) %}{% endif %}
+                  {% if parts %}{{ parts|join(' + ') }}{% if c.yield_qty != 1 %} (batch of {{ c.yield_qty }}){% endif %}{% if c.flat_cost_cents %} + {{ c.flat_cost_cents|money }} flat{% endif %}{% elif c.flat_cost_cents %}Flat unit cost{% endif %}
                 </small>
+                {% if c.uncosted_component_count %}<small class="text-amber">{{ c.uncosted_component_count }} component{{ '' if c.uncosted_component_count == 1 else 's' }} uncosted</small>{% endif %}
               {% elif r.cost_cents is not none %}
                 <small class="muted">Catalog cost: {{ r.cost_cents|money }}{% if r.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}/lb{% endif %}</small>
               {% endif %}
@@ -117,8 +116,8 @@
               {% endif %}
             </td>
             <td class="text-right">
-              <button type="button" class="btn sm {{ '' if c.has_cost else 'primary' }}" onclick="openRecipeModal({{ r.id }})">
-                {{ 'Edit build' if c.has_cost else 'Set cost' }}
+              <button type="button" class="btn sm {{ '' if (c.has_build or c.has_cost) else 'primary' }}" onclick="openRecipeModal({{ r.id }})">
+                {{ 'Edit build' if (c.has_build or c.has_cost) else 'Set cost' }}
               </button>
             </td>
           </tr>
@@ -133,7 +132,7 @@
   <div class="resp-cards" id="build-rows-cards" style="padding:0 12px 12px">
     {% for r in product_rows %}
       {% set c = r.cost %}
-      {% set recipe_summary = c['items']|map(attribute='name')|join(', ') %}
+      {% set recipe_summary = (c['items']|map(attribute='name')|list + c['components']|map(attribute='name')|list)|join(', ') %}
       <div class="m-card" data-build-item
            data-text="{{ (r.name ~ ' ' ~ r.variant_name ~ ' ' ~ r.sku_code ~ ' ' ~ recipe_summary)|lower }}"
            data-cat="{{ r.category }}"
@@ -157,10 +156,14 @@
         </div>
         <div class="flex-between">
           <small class="muted">
-            {% if c.has_cost and c['items'] %}{{ c['items']|length }} supplies{% if c.yield_qty != 1 %} · batch {{ c.yield_qty }}{% endif %}{% elif c.has_cost %}Flat cost{% else %}No recipe yet{% endif %}
+            {% set mparts = [] %}
+            {% if c['components'] %}{% set _ = mparts.append(c['components']|length ~ ' product' ~ ('' if c['components']|length == 1 else 's')) %}{% endif %}
+            {% if c['items'] %}{% set _ = mparts.append(c['items']|length ~ ' suppl' ~ ('y' if c['items']|length == 1 else 'ies')) %}{% endif %}
+            {% if mparts %}{{ mparts|join(' + ') }}{% if c.yield_qty != 1 %} · batch {{ c.yield_qty }}{% endif %}{% elif c.has_cost %}Flat cost{% else %}No recipe yet{% endif %}
+            {% if c.uncosted_component_count %} · <span class="text-amber">{{ c.uncosted_component_count }} uncosted</span>{% endif %}
           </small>
-          <button type="button" class="btn sm {{ '' if c.has_cost else 'primary' }}" onclick="openRecipeModal({{ r.id }})">
-            {{ 'Edit build' if c.has_cost else 'Set cost' }}
+          <button type="button" class="btn sm {{ '' if (c.has_build or c.has_cost) else 'primary' }}" onclick="openRecipeModal({{ r.id }})">
+            {{ 'Edit build' if (c.has_build or c.has_cost) else 'Set cost' }}
           </button>
         </div>
       </div>
@@ -309,6 +312,7 @@
 
   <form id="rcp-form" method="post" class="stack">
     <input type="hidden" name="items_json" id="rcp-items-json">
+    <input type="hidden" name="components_json" id="rcp-components-json">
 
     <div class="flex-between">
       <b style="font-size:13px">Supplies &amp; Ingredients</b>
@@ -345,7 +349,17 @@
     </div>
 
     <div id="rcp-lines" class="cogs-lines"></div>
-    <small id="rcp-no-lines" class="muted" hidden>No supplies linked yet. Add supplies above or enter a flat unit cost below.</small>
+    <small id="rcp-no-lines" class="muted" hidden>No supplies linked yet. Add supplies above, component products below, or enter a flat unit cost.</small>
+
+    <div class="flex-between" style="margin-top:4px">
+      <div>
+        <b style="font-size:13px">Component Products</b>
+        <small class="muted">For variety packs &amp; bundles — deducted on restock</small>
+      </div>
+      <button type="button" class="btn sm" onclick="addComponentRow()">+ Add product</button>
+    </div>
+    <div id="rcp-comp-lines" class="cogs-lines"></div>
+    <small id="rcp-no-comps" class="muted" hidden>No component products added.</small>
 
     <div class="fgrid">
       <label>
@@ -370,6 +384,7 @@
         <div><small>Est. profit / unit</small><b id="rcp-prev-profit">—</b></div>
         <div><small>Gross margin</small><b id="rcp-prev-margin">—</b></div>
       </div>
+      <small id="rcp-uncosted-warn" class="text-amber" hidden></small>
       <div class="cogs-whatif">
         <label class="inline-form" style="font-size:12px;color:var(--muted)">
           What-if target margin %:
@@ -561,6 +576,9 @@ const PRODUCT_BUILDS = {
     label: {{ (r.name ~ (' · ' ~ r.variant_name if r.variant_name else ''))|tojson }},
     price_cents: {{ r.price_cents|tojson }},
     sell_mode: {{ r.sell_mode|tojson }},
+    stock_unit: {{ r.stock_unit|tojson }},
+    on_hand: {{ r.on_hand|tojson }},
+    catalog_cost_cents: {{ r.cost_cents|tojson }},
     cost: {{ r.cost|tojson }}
   }{{ ',' if not loop.last else '' }}
   {% endfor %}
@@ -651,6 +669,37 @@ let activeSku = null;
 function activeSuppliesList() {
   return Object.values(CONSUMABLE_MAP).filter(c => c.active !== false && c.active !== 0);
 }
+function skuEffectiveCost(p) {
+  if (!p) return { has_cost: false, unit_cost_mills: 0, unit_cost_display: '—', source: 'uncosted' };
+  if (p.cost && p.cost.has_cost) {
+    return {
+      has_cost: true,
+      unit_cost_mills: Number(p.cost.unit_cost_mills || 0),
+      unit_cost_display: p.cost.unit_cost_display,
+      source: 'recipe',
+    };
+  }
+  if (p.catalog_cost_cents !== null && p.catalog_cost_cents !== undefined) {
+    const m = Number(p.catalog_cost_cents) * 10;
+    return { has_cost: true, unit_cost_mills: m, unit_cost_display: fmtMills(m), source: 'catalog' };
+  }
+  return { has_cost: false, unit_cost_mills: 0, unit_cost_display: '—', source: 'uncosted' };
+}
+function skuDependsOn(candidateId, targetId) {
+  const target = String(targetId);
+  const stack = [String(candidateId)];
+  const seen = new Set();
+  while (stack.length) {
+    const cur = stack.pop();
+    if (cur === target) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    const p = PRODUCT_BUILDS[cur];
+    const comps = (p && p.cost && p.cost.components) || [];
+    comps.forEach(cp => stack.push(String(cp.component_sku_id)));
+  }
+  return false;
+}
 function openRecipeModal(skuId) {
   activeSku = PRODUCT_BUILDS[String(skuId)];
   if (!activeSku) return;
@@ -662,12 +711,12 @@ function openRecipeModal(skuId) {
 
   const copySrc = document.getElementById('rcp-copy-src');
   copySrc.innerHTML = '';
-  const costedPeers = Object.values(PRODUCT_BUILDS).filter(p => String(p.id) !== String(skuId) && p.cost && p.cost.has_cost);
+  const costedPeers = Object.values(PRODUCT_BUILDS).filter(p => String(p.id) !== String(skuId) && p.cost && (p.cost.has_build || p.cost.has_cost));
   document.getElementById('rcp-copy-wrap').hidden = costedPeers.length === 0;
   costedPeers.forEach(p => {
     const opt = document.createElement('option');
     opt.value = p.id;
-    opt.textContent = p.label + ' (' + p.cost.unit_cost_display + ')';
+    opt.textContent = p.label + ' (' + (p.cost.has_cost ? p.cost.unit_cost_display : 'uncosted') + ')';
     copySrc.appendChild(opt);
   });
 
@@ -680,6 +729,11 @@ function openRecipeModal(skuId) {
   const box = document.getElementById('rcp-lines');
   box.innerHTML = '';
   (c.items || []).forEach(it => addRecipeRow(it.consumable_id, it.quantity, it.unit));
+
+  const compBox = document.getElementById('rcp-comp-lines');
+  compBox.innerHTML = '';
+  (c.components || []).forEach(cp => addComponentRow(cp.component_sku_id, cp.quantity, cp));
+
   syncNoLinesMsg();
   updateRecipePreview();
   document.getElementById('recipe-dlg').showModal();
@@ -688,6 +742,81 @@ function openRecipeModal(skuId) {
 function syncNoLinesMsg() {
   const count = document.getElementById('rcp-lines').children.length;
   document.getElementById('rcp-no-lines').hidden = count > 0;
+  const compCount = document.getElementById('rcp-comp-lines').children.length;
+  document.getElementById('rcp-no-comps').hidden = compCount > 0;
+}
+
+function addComponentRow(compSkuId, qty, fallbackMeta) {
+  if (!activeSku) return;
+  const box = document.getElementById('rcp-comp-lines');
+  const candidates = Object.values(PRODUCT_BUILDS).filter(p => {
+    if (String(p.id) === String(activeSku.id)) return false;
+    if (compSkuId && String(p.id) === String(compSkuId)) return true;
+    return !skuDependsOn(p.id, activeSku.id);
+  });
+  const row = document.createElement('div');
+  row.className = 'cogs-line-row';
+
+  const sel = document.createElement('select');
+  sel.className = 'rcp-comp-sku';
+  let foundTarget = false;
+  candidates.forEach(p => {
+    const eff = skuEffectiveCost(p);
+    const o = document.createElement('option');
+    o.value = p.id;
+    o.dataset.costMills = eff.has_cost ? String(eff.unit_cost_mills) : '';
+    o.dataset.hasCost = eff.has_cost ? '1' : '0';
+    o.dataset.stockUnit = p.stock_unit || 'units';
+    o.textContent = p.label + ' (' + (eff.has_cost ? eff.unit_cost_display : 'uncosted') + '/' + (p.stock_unit || 'units') + ')';
+    if (compSkuId && String(p.id) === String(compSkuId)) {
+      o.selected = true;
+      foundTarget = true;
+    }
+    sel.appendChild(o);
+  });
+  if (compSkuId && !foundTarget && fallbackMeta) {
+    const o = document.createElement('option');
+    o.value = compSkuId;
+    o.dataset.costMills = fallbackMeta.has_cost ? String(fallbackMeta.unit_cost_mills || 0) : '';
+    o.dataset.hasCost = fallbackMeta.has_cost ? '1' : '0';
+    o.dataset.stockUnit = fallbackMeta.stock_unit || 'units';
+    o.textContent = (fallbackMeta.name || ('Product #' + compSkuId)) + ' (Inactive · ' + (fallbackMeta.has_cost ? fallbackMeta.unit_cost_display : 'uncosted') + ')';
+    o.selected = true;
+    sel.appendChild(o);
+  }
+  if (!sel.options.length) return;
+
+  const qtyIn = document.createElement('input');
+  qtyIn.type = 'number';
+  qtyIn.step = 'any';
+  qtyIn.min = '0';
+  qtyIn.className = 'rcp-comp-qty';
+  qtyIn.value = qty !== undefined ? qty : '1';
+
+  const unitLbl = document.createElement('span');
+  unitLbl.className = 'rcp-comp-unit';
+
+  const costLbl = document.createElement('span');
+  costLbl.className = 'rcp-line-cost';
+
+  const rmBtn = document.createElement('button');
+  rmBtn.type = 'button';
+  rmBtn.className = 'line-rm';
+  rmBtn.textContent = '×';
+  rmBtn.onclick = () => { row.remove(); syncNoLinesMsg(); updateRecipePreview(); };
+
+  function syncUnit() {
+    const opt = sel.options[sel.selectedIndex];
+    unitLbl.textContent = opt ? (opt.dataset.stockUnit || 'units') : 'units';
+  }
+  sel.onchange = () => { syncUnit(); updateRecipePreview(); };
+  qtyIn.oninput = updateRecipePreview;
+
+  syncUnit();
+  row.append(sel, qtyIn, unitLbl, costLbl, rmBtn);
+  box.appendChild(row);
+  syncNoLinesMsg();
+  updateRecipePreview();
 }
 
 function addRecipeRow(consumableId, qty, unitCode) {
@@ -770,6 +899,7 @@ function updateRecipePreview() {
   if (!activeSku) return;
   let batchMills = 0;
   let hasItems = false;
+  let uncostedComps = 0;
   document.querySelectorAll('#rcp-lines .cogs-line-row').forEach(row => {
     const cid = row.querySelector('.rcp-sup').value;
     const qty = parseFloat(row.querySelector('.rcp-qty').value || '0');
@@ -784,6 +914,34 @@ function updateRecipePreview() {
     }
     row.querySelector('.rcp-line-cost').textContent = fmtMills(lineMills);
   });
+  document.querySelectorAll('#rcp-comp-lines .cogs-line-row').forEach(row => {
+    const sel = row.querySelector('.rcp-comp-sku');
+    const opt = sel.options[sel.selectedIndex];
+    const qty = parseFloat(row.querySelector('.rcp-comp-qty').value || '0');
+    const hasCost = opt && opt.dataset.hasCost === '1';
+    const costMills = hasCost ? Number(opt.dataset.costMills || 0) : 0;
+    if (opt && qty > 0) {
+      if (hasCost) {
+        hasItems = true;
+        batchMills += qty * costMills;
+        row.querySelector('.rcp-line-cost').textContent = fmtMills(Math.round(qty * costMills));
+      } else {
+        uncostedComps++;
+        row.querySelector('.rcp-line-cost').textContent = '—';
+      }
+    } else {
+      row.querySelector('.rcp-line-cost').textContent = '$0.00';
+    }
+  });
+  const warnEl = document.getElementById('rcp-uncosted-warn');
+  if (warnEl) {
+    if (uncostedComps > 0) {
+      warnEl.textContent = uncostedComps + ' component product' + (uncostedComps === 1 ? ' has' : 's have') + ' no cost set yet (counted as $0.00).';
+      warnEl.hidden = false;
+    } else {
+      warnEl.hidden = true;
+    }
+  }
   const yieldQty = Math.max(0.0001, parseFloat(document.getElementById('rcp-yield').value || '1') || 1);
   const flatDollars = Math.max(0, parseFloat(document.getElementById('rcp-flat').value || '0') || 0);
   const flatMills = Math.round(flatDollars * 1000);
@@ -824,15 +982,24 @@ function prepareRecipeSubmit() {
     const unit = row.querySelector('.rcp-unit').value;
     if (cid && qty > 0) items.push({ consumable_id: Number(cid), quantity: qty, unit });
   });
+  const components = [];
+  document.querySelectorAll('#rcp-comp-lines .cogs-line-row').forEach(row => {
+    const sid = row.querySelector('.rcp-comp-sku').value;
+    const qty = parseFloat(row.querySelector('.rcp-comp-qty').value || '0');
+    if (sid && qty > 0) components.push({ component_sku_id: Number(sid), quantity: qty });
+  });
   document.getElementById('rcp-items-json').value = JSON.stringify(items);
+  document.getElementById('rcp-components-json').value = JSON.stringify(components);
 }
 
 function clearRecipeForm() {
   document.getElementById('rcp-lines').innerHTML = '';
+  document.getElementById('rcp-comp-lines').innerHTML = '';
   document.getElementById('rcp-yield').value = '1';
   document.getElementById('rcp-flat').value = '0.00';
   document.getElementById('rcp-notes').value = '';
   document.getElementById('rcp-items-json').value = '[]';
+  document.getElementById('rcp-components-json').value = '[]';
   document.getElementById('rcp-form').submit();
 }
 

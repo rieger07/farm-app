@@ -212,7 +212,7 @@
     <div id="sm-deduct-box" class="cogs-deduct-box" hidden>
       <label class="check-row" style="font-size:13px;font-weight:600">
         <input type="checkbox" name="deduct_supplies" id="sm-deduct-cb" value="1" checked style="width:16px;height:16px;accent-color:var(--green)" onchange="syncDeductPreview()">
-        <span>Also deduct recipe supplies</span>
+        <span id="sm-deduct-label">Also deduct recipe supplies</span>
       </label>
       <div id="sm-deduct-list" class="cogs-deduct-list"></div>
     </div>
@@ -515,8 +515,19 @@ function syncDeductPreview() {
   const mult = qtyVal > 0 ? qtyVal : 1;
   const labelSuffix = qtyVal > 0 ? '' : ' (per 1 unit)';
   listEl.innerHTML = '';
+  const hasProds = items.some(it => it.kind === 'product');
+  const hasSups = items.some(it => it.kind !== 'product');
+  const lblEl = document.getElementById('sm-deduct-label');
+  if (lblEl) {
+    if (hasProds && hasSups) lblEl.textContent = 'Also deduct component products & supplies';
+    else if (hasProds) lblEl.textContent = 'Also deduct component products';
+    else lblEl.textContent = 'Also deduct recipe supplies';
+  }
   if (!cb.checked) {
-    listEl.innerHTML = '<small class="muted">Supply counts will stay unchanged.</small>';
+    const unchanged = (hasProds && hasSups)
+      ? 'Component product and supply counts will stay unchanged.'
+      : (hasProds ? 'Component product counts will stay unchanged.' : 'Supply counts will stay unchanged.');
+    listEl.innerHTML = '<small class="muted">' + unchanged + '</small>';
     return;
   }
   items.forEach(it => {

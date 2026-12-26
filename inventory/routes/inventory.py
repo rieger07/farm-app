@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from inventory import sync
 from inventory.cogs import (
+    deduct_recipe_components_for_restock,
     deduct_recipe_supplies_for_restock,
     get_all_sku_costs_map,
     list_consumables,
@@ -78,6 +79,7 @@ def inventory_page(
     recipe_cost_labels: dict[int, str] = {}
     if cogs_on and sku_costs:
         on_hand_map = {c["id"]: c["on_hand"] for c in list_consumables(ctx.merchant_id)}
+        sku_on_hand_map = {r["id"]: r["on_hand"] for r in rows}
         for r in rows:
             sc = sku_costs.get(r["id"])
             if sc and sc.get("has_cost"):
@@ -90,11 +92,31 @@ def inventory_page(
                     qty_pos = max(float(r["on_hand"]), 0.0)
                     r["stock_cost_cents"] = round(qty_pos * int(r["cost_cents"]))
         for sid, sc in sku_costs.items():
-            if sc.get("tracked_deductions"):
-                restock_deductions[sid] = [
-                    {**td, "on_hand": on_hand_map.get(td["consumable_id"], 0)}
-                    for td in sc["tracked_deductions"]
-                ]
+            ded_list: list[dict] = []
+            for cd in sc.get("component_deductions") or []:
+                ded_list.append(
+                    {
+                        "kind": "product",
+                        "component_sku_id": cd["component_sku_id"],
+                        "name": cd["name"],
+                        "base_unit_label": cd["stock_unit"],
+                        "qty_per_unit": cd["qty_per_unit"],
+                        "on_hand": sku_on_hand_map.get(cd["component_sku_id"], 0),
+                    }
+                )
+            for td in sc.get("tracked_deductions") or []:
+                ded_list.append(
+                    {
+                        "kind": "supply",
+                        "consumable_id": td["consumable_id"],
+                        "name": td["name"],
+                        "base_unit_label": td["base_unit_label"],
+                        "qty_per_unit": td["qty_per_unit"],
+                        "on_hand": on_hand_map.get(td["consumable_id"], 0),
+                    }
+                )
+            if ded_list:
+                restock_deductions[sid] = ded_list
     return render(
         request, "inventory.html", ctx, "inventory",
         rows=rows,
@@ -197,7 +219,16 @@ async def inventory_update_stock(
                                 if s_row
                                 else ""
                             )
-                            deducted = deduct_recipe_supplies_for_restock(
+                            deducted_sup = deduct_recipe_supplies_for_restock(
+                                conn,
+                                ctx.merchant_id,
+                                sku_id,
+                                abs(qty),
+                                ledger_id,
+                                sku_label=s_lbl,
+                                created_by=ctx.user["id"],
+                            )
+                            deducted_comp = deduct_recipe_components_for_restock(
                                 conn,
                                 ctx.merchant_id,
                                 sku_id,
@@ -209,9 +240,19 @@ async def inventory_update_stock(
                             conn.commit()
                         finally:
                             conn.close()
-                        if deducted:
-                            parts = ", ".join(f"{d['qty']} {d['unit_label']} {d['name']}" for d in deducted)
-                            deducted_note = f" (deducted supplies: {parts})"
+                        note_parts = []
+                        if deducted_comp:
+                            comp_parts = ", ".join(
+                                f"{d['qty']} {d['unit_label']} {d['name']}" for d in deducted_comp
+                            )
+                            note_parts.append(f"products: {comp_parts}")
+                        if deducted_sup:
+                            sup_parts = ", ".join(
+                                f"{d['qty']} {d['unit_label']} {d['name']}" for d in deducted_sup
+                            )
+                            note_parts.append(f"supplies: {sup_parts}")
+                        if note_parts:
+                            deducted_note = f" (deducted {'; '.join(note_parts)})"
                 msg = f"Added {abs(qty)} {unit_lbl} to stock{deducted_note}."
             else:
                 if qty != 0:
@@ -360,8 +401,14 @@ def inventory_delete_stock_entry(
 ):
     try:
         res = delete_manual_stock_entry(ctx.merchant_id, entry_id)
-        rev = int(res.get("reversed_supplies") or 0)
-        suffix = f" (reversed {rev} supply deduction{'s' if rev != 1 else ''})" if rev else ""
+        rev_comp = int(res.get("reversed_components") or 0)
+        rev_sup = int(res.get("reversed_supplies") or 0)
+        rev_parts = []
+        if rev_comp:
+            rev_parts.append(f"{rev_comp} component deduction{'s' if rev_comp != 1 else ''}")
+        if rev_sup:
+            rev_parts.append(f"{rev_sup} supply deduction{'s' if rev_sup != 1 else ''}")
+        suffix = f" (reversed {', '.join(rev_parts)})" if rev_parts else ""
         msg = f"Removed stock ledger entry #{res['entry_id']}{suffix}."
     except ValueError as exc:
         msg = f"Error: {exc}"

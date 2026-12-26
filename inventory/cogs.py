@@ -805,20 +805,64 @@ def delete_consumable(merchant_id: int, consumable_id: int) -> None:
         conn.close()
 
 
+def _sku_display_label(name: str, variant_name: str | None) -> str:
+    clean_name = str(name or "").strip()
+    clean_var = str(variant_name or "").strip()
+    return f"{clean_name} · {clean_var}" if clean_var else clean_name
+
+
+def _check_component_cycle(
+    conn: sqlite3.Connection,
+    merchant_id: int,
+    sku_id: int,
+    new_component_ids: list[int],
+) -> None:
+    """Raise ValueError if setting ``sku_id``'s components introduces a circular build."""
+    target = int(sku_id)
+    new_edges = {int(cid) for cid in new_component_ids}
+    if target in new_edges:
+        raise ValueError("A product cannot include itself as a component.")
+    rows = conn.execute(
+        "SELECT sku_id, component_sku_id FROM sku_component_items WHERE merchant_id = ?",
+        (int(merchant_id),),
+    ).fetchall()
+    graph: dict[int, set[int]] = {}
+    for r in rows:
+        p = int(r["sku_id"])
+        if p == target:
+            continue
+        graph.setdefault(p, set()).add(int(r["component_sku_id"]))
+    graph[target] = new_edges
+
+    stack = list(new_edges)
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if node == target:
+            raise ValueError(
+                "Circular product build detected: a component product already references this product."
+            )
+        if node in seen:
+            continue
+        seen.add(node)
+        stack.extend(graph.get(node, ()))
+
+
 def get_all_sku_costs_map(
     merchant_id: int, conn: sqlite3.Connection | None = None
 ) -> dict[int, dict]:
-    """Compute live recipe & flat unit costs, margin metrics, and tracked deductions for all active SKUs."""
+    """Compute live recipe, component SKU, and flat unit costs for all active SKUs."""
     owns_conn = conn is None
     c = conn if conn is not None else get_connection()
     try:
         sku_rows = c.execute(
             """
-            SELECT id, name, variant_name, category, sku_code, price_cents,
+            SELECT id, name, variant_name, category, sku_code, price_cents, active,
+                   cost_override_cents, zettle_cost_cents,
                    COALESCE(sell_mode, 'unit') AS sell_mode,
                    COALESCE(item_type, 'product') AS item_type
             FROM skus
-            WHERE merchant_id = ? AND active = 1 AND COALESCE(item_type, 'product') != 'fee'
+            WHERE merchant_id = ? AND COALESCE(item_type, 'product') != 'fee'
             ORDER BY category ASC, name ASC, variant_name ASC
             """,
             (int(merchant_id),),
@@ -839,20 +883,60 @@ def get_all_sku_costs_map(
             """,
             (int(merchant_id),),
         ).fetchall()
+        comp_rows = c.execute(
+            """
+            SELECT id, sku_id, component_sku_id, quantity
+            FROM sku_component_items
+            WHERE merchant_id = ?
+            ORDER BY id ASC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
     finally:
         if owns_conn:
             c.close()
 
+    all_skus_by_id = {int(r["id"]): dict(r) for r in sku_rows}
+    active_sku_ids = [int(r["id"]) for r in sku_rows if int(r["active"] or 0) == 1]
     profs = {int(r["sku_id"]): dict(r) for r in prof_rows}
     items_by_sku: dict[int, list[dict]] = {}
     for r in item_rows:
         items_by_sku.setdefault(int(r["sku_id"]), []).append(dict(r))
+    comps_by_sku: dict[int, list[dict]] = {}
+    for r in comp_rows:
+        comps_by_sku.setdefault(int(r["sku_id"]), []).append(dict(r))
 
-    out: dict[int, dict] = {}
-    for s in sku_rows:
-        sid = int(s["id"])
+    memo: dict[int, dict] = {}
+
+    def _resolve(sid: int, visiting: set[int]) -> dict:
+        if sid in memo:
+            return memo[sid]
+        if sid in visiting:
+            return {
+                "sku_id": sid,
+                "has_build": False,
+                "has_cost": False,
+                "yield_qty": 1,
+                "flat_cost_cents": 0,
+                "notes": "",
+                "recipe_cost_mills": 0,
+                "unit_cost_mills": 0,
+                "unit_cost_cents": 0,
+                "unit_cost_display": "—",
+                "items": [],
+                "components": [],
+                "uncosted_component_count": 0,
+                "tracked_deductions": [],
+                "component_deductions": [],
+                "price_basis_mismatch": False,
+                "profit_cents": None,
+                "margin_pct": None,
+            }
+
+        s = all_skus_by_id[sid]
         prof = profs.get(sid)
         raw_items = items_by_sku.get(sid, [])
+        raw_comps = comps_by_sku.get(sid, [])
         yield_qty = max(1e-6, float(prof["yield_qty"] or 1.0)) if prof else 1.0
         flat_cents = max(0, int(prof["flat_cost_cents"] or 0)) if prof else 0
         notes = str(prof["notes"] or "") if prof else ""
@@ -901,8 +985,76 @@ def get_all_sku_costs_map(
                 )
                 entry["qty_per_unit"] += per_unit_base
 
-        has_cost = bool(parsed_items) or flat_cents > 0
-        recipe_unit_mills = round(batch_recipe_mills / yield_qty) if parsed_items else 0
+        batch_comp_mills = 0.0
+        parsed_components: list[dict] = []
+        comp_agg: dict[int, dict] = {}
+        next_visiting = visiting | {sid}
+        for cr in raw_comps:
+            comp_id = int(cr["component_sku_id"])
+            child_sku = all_skus_by_id.get(comp_id)
+            if not child_sku:
+                continue
+            qty = float(cr["quantity"] or 0.0)
+            if qty <= 1e-9:
+                continue
+            child_cost = _resolve(comp_id, next_visiting)
+            if child_cost.get("has_cost"):
+                comp_unit_mills = int(child_cost["unit_cost_mills"] or 0)
+                comp_has_cost = True
+                comp_source = "recipe"
+            elif child_sku.get("cost_override_cents") is not None:
+                comp_unit_mills = int(child_sku["cost_override_cents"]) * 10
+                comp_has_cost = True
+                comp_source = "manual"
+            elif child_sku.get("zettle_cost_cents") is not None:
+                comp_unit_mills = int(child_sku["zettle_cost_cents"]) * 10
+                comp_has_cost = True
+                comp_source = "zettle"
+            else:
+                comp_unit_mills = 0
+                comp_has_cost = False
+                comp_source = "uncosted"
+
+            line_mills = round(qty * comp_unit_mills)
+            batch_comp_mills += qty * comp_unit_mills
+            child_label = _sku_display_label(child_sku["name"], child_sku["variant_name"])
+            child_stock_unit = "lb" if (child_sku.get("sell_mode") or "unit") == "lb_stock_lb" else "units"
+            parsed_components.append(
+                {
+                    "component_sku_id": comp_id,
+                    "name": child_label,
+                    "sku_code": child_sku.get("sku_code") or "",
+                    "quantity": fmt_qty(qty),
+                    "stock_unit": child_stock_unit,
+                    "active": bool(child_sku.get("active", 1)),
+                    "unit_cost_mills": comp_unit_mills,
+                    "unit_cost_display": format_mills(comp_unit_mills) if comp_has_cost else "—",
+                    "has_cost": comp_has_cost,
+                    "cost_source": comp_source,
+                    "line_cost_mills": line_mills,
+                    "line_cost_display": format_mills(line_mills) if comp_has_cost else "—",
+                }
+            )
+            c_entry = comp_agg.setdefault(
+                comp_id,
+                {
+                    "component_sku_id": comp_id,
+                    "name": child_label,
+                    "stock_unit": child_stock_unit,
+                    "qty_per_unit": 0.0,
+                },
+            )
+            c_entry["qty_per_unit"] += qty / yield_qty
+
+        has_build = bool(parsed_items) or bool(parsed_components) or flat_cents > 0
+        has_cost = bool(parsed_items) or flat_cents > 0 or any(c["has_cost"] for c in parsed_components)
+        uncosted_component_count = sum(1 for c in parsed_components if not c["has_cost"])
+        batch_total_mills = batch_recipe_mills + batch_comp_mills
+        recipe_unit_mills = (
+            round(batch_total_mills / yield_qty)
+            if (parsed_items or parsed_components)
+            else 0
+        )
         flat_mills = flat_cents * 10
         unit_cost_mills = (recipe_unit_mills + flat_mills) if has_cost else 0
         unit_cost_cents = round(unit_cost_mills / 10) if has_cost else 0
@@ -921,8 +1073,13 @@ def get_all_sku_costs_map(
             {**v, "qty_per_unit": round(v["qty_per_unit"], 6)}
             for v in tracked_agg.values()
         ]
-        out[sid] = {
+        component_deductions = [
+            {**v, "qty_per_unit": round(v["qty_per_unit"], 6)}
+            for v in comp_agg.values()
+        ]
+        res = {
             "sku_id": sid,
+            "has_build": has_build,
             "has_cost": has_cost,
             "yield_qty": fmt_qty(yield_qty),
             "flat_cost_cents": flat_cents,
@@ -932,12 +1089,18 @@ def get_all_sku_costs_map(
             "unit_cost_cents": unit_cost_cents,
             "unit_cost_display": format_mills(unit_cost_mills) if has_cost else "—",
             "items": parsed_items,
+            "components": parsed_components,
+            "uncosted_component_count": uncosted_component_count,
             "tracked_deductions": tracked_deductions,
+            "component_deductions": component_deductions,
             "price_basis_mismatch": price_basis_mismatch,
             "profit_cents": profit_cents,
             "margin_pct": margin_pct,
         }
-    return out
+        memo[sid] = res
+        return res
+
+    return {sid: _resolve(sid, set()) for sid in active_sku_ids}
 
 
 def save_sku_recipe(
@@ -948,14 +1111,16 @@ def save_sku_recipe(
     flat_cost_cents: int = 0,
     notes: str = "",
     items: list[dict] | None = None,
+    components: list[dict] | None = None,
 ) -> dict:
-    """Save or clear a product build (recipe + optional yield + flat cost) for a SKU."""
+    """Save or clear a product build (supplies, component SKUs, yield, and flat cost) for a SKU."""
     clean_yield = float(yield_qty or 1.0)
     if clean_yield <= 1e-6:
         raise ValueError("Batch yield must be greater than zero.")
     clean_flat = max(0, int(flat_cost_cents or 0))
     clean_notes = str(notes or "").strip()[:400]
     raw_items = items or []
+    raw_components = components or []
 
     conn = get_connection()
     try:
@@ -982,15 +1147,43 @@ def save_sku_recipe(
             if not c_row:
                 raise ValueError(f"Unknown supply #{cid}.")
             u = normalize_unit(it.get("unit") or c_row["base_unit"])
-            # Validate unit compatibility
             convert_unit(qty, u, c_row["base_unit"])
             validated_lines.append((cid, fmt_qty(qty), u))
+
+        validated_components: list[tuple[int, float]] = []
+        for comp in raw_components:
+            comp_raw = comp.get("component_sku_id")
+            if not comp_raw:
+                continue
+            comp_id = int(comp_raw)
+            qty = float(comp.get("quantity") or 0)
+            if qty <= 1e-9:
+                continue
+            s_row = conn.execute(
+                "SELECT id FROM skus WHERE id = ? AND merchant_id = ? AND COALESCE(item_type, 'product') != 'fee'",
+                (comp_id, int(merchant_id)),
+            ).fetchone()
+            if not s_row:
+                raise ValueError(f"Unknown component product #{comp_id}.")
+            validated_components.append((comp_id, fmt_qty(qty)))
+
+        if validated_components:
+            _check_component_cycle(
+                conn,
+                int(merchant_id),
+                int(sku_id),
+                [cid for cid, _ in validated_components],
+            )
 
         conn.execute(
             "DELETE FROM sku_recipe_items WHERE merchant_id = ? AND sku_id = ?",
             (int(merchant_id), int(sku_id)),
         )
-        if not validated_lines and clean_flat == 0:
+        conn.execute(
+            "DELETE FROM sku_component_items WHERE merchant_id = ? AND sku_id = ?",
+            (int(merchant_id), int(sku_id)),
+        )
+        if not validated_lines and not validated_components and clean_flat == 0:
             conn.execute(
                 "DELETE FROM sku_cost_profiles WHERE merchant_id = ? AND sku_id = ?",
                 (int(merchant_id), int(sku_id)),
@@ -1024,6 +1217,14 @@ def save_sku_recipe(
                     """,
                     (int(merchant_id), int(sku_id), cid, qty, u),
                 )
+            for comp_id, qty in validated_components:
+                conn.execute(
+                    """
+                    INSERT INTO sku_component_items (merchant_id, sku_id, component_sku_id, quantity)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (int(merchant_id), int(sku_id), comp_id, qty),
+                )
         conn.commit()
     finally:
         conn.close()
@@ -1031,12 +1232,12 @@ def save_sku_recipe(
 
 
 def copy_sku_recipe(merchant_id: int, source_sku_id: int, target_sku_id: int) -> dict:
-    """Copy a recipe & flat cost profile from one active SKU to another."""
+    """Copy a recipe, component products, and flat cost profile from one active SKU to another."""
     if int(source_sku_id) == int(target_sku_id):
         raise ValueError("Choose a different product to copy from.")
     costs = get_all_sku_costs_map(merchant_id)
     src = costs.get(int(source_sku_id))
-    if not src or not src.get("has_cost"):
+    if not src or (not src.get("has_build") and not src.get("has_cost")):
         raise ValueError("Source product has no recipe or cost configured yet.")
     return save_sku_recipe(
         merchant_id,
@@ -1052,7 +1253,85 @@ def copy_sku_recipe(merchant_id: int, source_sku_id: int, target_sku_id: int) ->
             }
             for it in src["items"]
         ],
+        components=[
+            {
+                "component_sku_id": c["component_sku_id"],
+                "quantity": c["quantity"],
+            }
+            for c in src.get("components", [])
+        ],
     )
+
+
+def _resolve_single_sku_unit_cost_mills(
+    conn: sqlite3.Connection,
+    merchant_id: int,
+    sku_id: int,
+    visiting: set[int],
+) -> tuple[bool, int]:
+    """Recursively resolve (has_cost, unit_cost_mills) for a single SKU inside an open connection."""
+    sid = int(sku_id)
+    if sid in visiting:
+        return False, 0
+    prof = conn.execute(
+        "SELECT yield_qty, flat_cost_cents FROM sku_cost_profiles WHERE sku_id = ? AND merchant_id = ?",
+        (sid, int(merchant_id)),
+    ).fetchone()
+    items = conn.execute(
+        """
+        SELECT ri.quantity, ri.unit, c.base_unit, c.unit_cost_mills
+        FROM sku_recipe_items ri
+        JOIN consumables c ON c.id = ri.consumable_id
+        WHERE ri.sku_id = ? AND ri.merchant_id = ?
+        """,
+        (sid, int(merchant_id)),
+    ).fetchall()
+    comps = conn.execute(
+        """
+        SELECT ci.component_sku_id, ci.quantity, k.cost_override_cents, k.zettle_cost_cents
+        FROM sku_component_items ci
+        JOIN skus k ON k.id = ci.component_sku_id
+        WHERE ci.sku_id = ? AND ci.merchant_id = ? AND COALESCE(k.item_type, 'product') != 'fee'
+        """,
+        (sid, int(merchant_id)),
+    ).fetchall()
+    if not prof and not items and not comps:
+        return False, 0
+    flat_cents = max(0, int(prof["flat_cost_cents"] or 0)) if prof else 0
+    yield_qty = max(1e-6, float(prof["yield_qty"] or 1.0)) if prof else 1.0
+
+    batch_mills = 0.0
+    for it in items:
+        try:
+            b_qty = convert_unit(float(it["quantity"] or 0.0), it["unit"], it["base_unit"])
+        except ValueError:
+            b_qty = 0.0
+        batch_mills += b_qty * int(it["unit_cost_mills"] or 0)
+
+    any_comp_costed = False
+    next_visiting = visiting | {sid}
+    for cr in comps:
+        c_qty = float(cr["quantity"] or 0.0)
+        if c_qty <= 1e-9:
+            continue
+        c_has, c_mills = _resolve_single_sku_unit_cost_mills(
+            conn, int(merchant_id), int(cr["component_sku_id"]), next_visiting
+        )
+        if c_has:
+            any_comp_costed = True
+            batch_mills += c_qty * c_mills
+        elif cr["cost_override_cents"] is not None:
+            any_comp_costed = True
+            batch_mills += c_qty * int(cr["cost_override_cents"]) * 10
+        elif cr["zettle_cost_cents"] is not None:
+            any_comp_costed = True
+            batch_mills += c_qty * int(cr["zettle_cost_cents"]) * 10
+
+    has_cost = bool(items) or flat_cents > 0 or any_comp_costed
+    if not has_cost:
+        return False, 0
+    recipe_unit_mills = round(batch_mills / yield_qty) if (items or comps) else 0
+    return True, recipe_unit_mills + (flat_cents * 10)
 
 
 def snapshot_sku_unit_cost_mills(
@@ -1067,34 +1346,99 @@ def snapshot_sku_unit_cost_mills(
     ).fetchone()
     if not m_row or not int(m_row["cogs_enabled"] or 0):
         return None
+    has_cost, unit_mills = _resolve_single_sku_unit_cost_mills(
+        conn, int(merchant_id), int(sku_id), set()
+    )
+    return unit_mills if has_cost else None
+
+
+def deduct_recipe_components_for_restock(
+    conn: sqlite3.Connection,
+    merchant_id: int,
+    sku_id: int,
+    restock_qty: float,
+    stock_ledger_id: int,
+    *,
+    sku_label: str = "",
+    created_by: int | None = None,
+) -> list[dict]:
+    """Deduct direct component SKUs for a combination-product restock inside an open transaction."""
+    qty = float(restock_qty or 0.0)
+    if qty <= 1e-6:
+        return []
     prof = conn.execute(
-        "SELECT yield_qty, flat_cost_cents FROM sku_cost_profiles WHERE sku_id = ? AND merchant_id = ?",
+        "SELECT yield_qty FROM sku_cost_profiles WHERE sku_id = ? AND merchant_id = ?",
         (int(sku_id), int(merchant_id)),
     ).fetchone()
-    items = conn.execute(
-        """
-        SELECT ri.quantity, ri.unit, c.base_unit, c.unit_cost_mills
-        FROM sku_recipe_items ri
-        JOIN consumables c ON c.id = ri.consumable_id
-        WHERE ri.sku_id = ? AND ri.merchant_id = ?
-        """,
-        (int(sku_id), int(merchant_id)),
-    ).fetchall()
-    if not prof and not items:
-        return None
-    flat_cents = max(0, int(prof["flat_cost_cents"] or 0)) if prof else 0
-    if not items and flat_cents == 0:
-        return None
     yield_qty = max(1e-6, float(prof["yield_qty"] or 1.0)) if prof else 1.0
-    batch_mills = 0.0
-    for it in items:
-        try:
-            b_qty = convert_unit(float(it["quantity"] or 0.0), it["unit"], it["base_unit"])
-        except ValueError:
-            b_qty = 0.0
-        batch_mills += b_qty * int(it["unit_cost_mills"] or 0)
-    recipe_unit_mills = round(batch_mills / yield_qty) if items else 0
-    return recipe_unit_mills + (flat_cents * 10)
+    rows = conn.execute(
+        """
+        SELECT ci.component_sku_id, ci.quantity,
+               k.name, k.variant_name, COALESCE(k.sell_mode, 'unit') AS sell_mode
+        FROM sku_component_items ci
+        JOIN skus k ON k.id = ci.component_sku_id
+        WHERE ci.merchant_id = ? AND ci.sku_id = ?
+        ORDER BY ci.id ASC
+        """,
+        (int(merchant_id), int(sku_id)),
+    ).fetchall()
+    if not rows:
+        return []
+
+    agg: dict[int, dict] = {}
+    for r in rows:
+        c_qty = float(r["quantity"] or 0.0)
+        if c_qty <= 1e-9:
+            continue
+        cid = int(r["component_sku_id"])
+        stock_unit = "lb" if (r["sell_mode"] or "unit") == "lb_stock_lb" else "units"
+        entry = agg.setdefault(
+            cid,
+            {
+                "component_sku_id": cid,
+                "name": _sku_display_label(r["name"], r["variant_name"]),
+                "stock_unit": stock_unit,
+                "deduct_qty": 0.0,
+            },
+        )
+        entry["deduct_qty"] += (c_qty / yield_qty) * qty
+
+    now = _now()
+    note_txt = (
+        f"Assembled {fmt_qty(qty)} × {sku_label}".strip()
+        if sku_label
+        else f"Assembled {fmt_qty(qty)} units"
+    )[:240]
+    deducted: list[dict] = []
+    for entry in agg.values():
+        d_qty = fmt_qty(entry["deduct_qty"])
+        if d_qty <= 1e-6:
+            continue
+        conn.execute(
+            """
+            INSERT INTO stock_ledger (
+                merchant_id, sku_id, delta, reason, note, parent_ledger_id, created_by, created_at
+            ) VALUES (?, ?, ?, 'adjustment', ?, ?, ?, ?)
+            """,
+            (
+                int(merchant_id),
+                entry["component_sku_id"],
+                -d_qty,
+                note_txt,
+                int(stock_ledger_id),
+                created_by,
+                now,
+            ),
+        )
+        deducted.append(
+            {
+                "component_sku_id": entry["component_sku_id"],
+                "name": entry["name"],
+                "qty": d_qty,
+                "unit_label": entry["stock_unit"],
+            }
+        )
+    return deducted
 
 
 def deduct_recipe_supplies_for_restock(

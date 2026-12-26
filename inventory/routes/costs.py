@@ -367,6 +367,7 @@ async def costs_save_recipe(
                 flat_cents = _parse_dollars_to_cents(str(payload.get("flat_cost") or "0")) or 0
             notes = str(payload.get("notes") or "")
             items = list(payload.get("items") or [])
+            components = list(payload.get("components") or [])
         else:
             form = await request.form()
             yield_qty = _parse_float(form.get("yield_qty"), 1.0, "Batch yield")
@@ -388,6 +389,20 @@ async def costs_save_recipe(
                     }
                     for i in range(len(cids))
                 ]
+            comps_raw = str(form.get("components_json") or "").strip()
+            if comps_raw:
+                parsed_comps = json.loads(comps_raw)
+                components = list(parsed_comps) if isinstance(parsed_comps, list) else []
+            else:
+                comp_ids = form.getlist("component_sku_id")
+                comp_qtys = form.getlist("component_quantity")
+                components = [
+                    {
+                        "component_sku_id": comp_ids[i],
+                        "quantity": comp_qtys[i] if i < len(comp_qtys) else 0,
+                    }
+                    for i in range(len(comp_ids))
+                ]
 
         res = save_sku_recipe(
             ctx.merchant_id,
@@ -396,14 +411,16 @@ async def costs_save_recipe(
             flat_cost_cents=flat_cents,
             notes=notes,
             items=items,
+            components=components,
         )
         if is_json:
             return JSONResponse({"ok": True, "cost": res})
-        msg = (
-            f"Saved product build (unit cost {res['unit_cost_display']})."
-            if res.get("has_cost")
-            else "Cleared product build."
-        )
+        if res.get("has_cost"):
+            msg = f"Saved product build (unit cost {res['unit_cost_display']})."
+        elif res.get("has_build"):
+            msg = "Saved product build (add costs to component products to calculate unit cost)."
+        else:
+            msg = "Cleared product build."
     except (ValueError, json.JSONDecodeError) as exc:
         if is_json:
             return JSONResponse({"error": str(exc)}, status_code=400)
