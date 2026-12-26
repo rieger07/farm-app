@@ -4,33 +4,33 @@ from datetime import datetime
 import secrets
 
 from inventory.db import get_connection
+from shared.media import (
+    check_merchant_media_quota,
+    clamp_focal,
+    normalize_fit_mode,
+    process_uploaded_image,
+)
 
 
 SELL_MODES = ("unit", "lb_stock_unit", "lb_stock_lb")
 ITEM_TYPES = ("product", "fee")
-MAX_PHOTO_BYTES = 2 * 1024 * 1024
 
 
-def _detect_image_mime(data: bytes) -> str | None:
-    """Sniff JPEG, PNG, or WebP magic bytes."""
-    if len(data) >= 3 and data[:3] == b"\xff\xd8\xff":
-        return "image/jpeg"
-    if len(data) >= 8 and data[:8] == b"\x89PNG\r\n\x1a\n":
-        return "image/png"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    return None
-
-
-def set_sku_photo(merchant_id: int, sku_id: int, data: bytes) -> str:
-    """Validate and store a SKU photo in SQLite, returning the new photo_version."""
-    if not data:
-        raise ValueError("Uploaded image file is empty.")
-    if len(data) > MAX_PHOTO_BYTES:
-        raise ValueError("Image is too large (max 2 MB).")
-    mime = _detect_image_mime(data)
-    if not mime:
-        raise ValueError("Unsupported image format. Please upload a JPEG, PNG, or WebP photo.")
+def set_sku_photo(
+    merchant_id: int,
+    sku_id: int,
+    data: bytes,
+    *,
+    focal_x: object = 50.0,
+    focal_y: object = 50.0,
+    fit_mode: str | None = "cover",
+) -> str:
+    """Validate, compress, and store a SKU photo in SQLite, returning the new photo_version."""
+    mime, processed = process_uploaded_image(data, "sku")
+    fx = clamp_focal(focal_x, default=50.0)
+    fy = clamp_focal(focal_y, default=50.0)
+    fm = normalize_fit_mode(fit_mode, default="cover")
+    byte_size = len(processed)
     version = secrets.token_hex(4)
     now = datetime.utcnow().isoformat(timespec="seconds")
     conn = get_connection()
@@ -41,16 +41,35 @@ def set_sku_photo(merchant_id: int, sku_id: int, data: bytes) -> str:
         ).fetchone()
         if not owner:
             raise ValueError(f"Unknown SKU {sku_id}.")
+        prev = conn.execute(
+            """
+            SELECT CASE WHEN byte_size > 0 THEN byte_size ELSE COALESCE(length(data), 0) END AS old_size
+            FROM sku_photos
+            WHERE sku_id = ? AND merchant_id = ?
+            """,
+            (int(sku_id), int(merchant_id)),
+        ).fetchone()
+        old_size = int(prev["old_size"] or 0) if prev else 0
+        check_merchant_media_quota(conn, merchant_id, byte_size, replacing_bytes=old_size)
         conn.execute(
             """
-            INSERT INTO sku_photos (sku_id, merchant_id, content_type, data, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO sku_photos (
+                sku_id, merchant_id, content_type, data, updated_at,
+                focal_x, focal_y, fit_mode, local_override, source_url, byte_size
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, '', ?)
             ON CONFLICT(sku_id) DO UPDATE SET
                 content_type = excluded.content_type,
                 data = excluded.data,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                focal_x = excluded.focal_x,
+                focal_y = excluded.focal_y,
+                fit_mode = excluded.fit_mode,
+                local_override = 1,
+                source_url = '',
+                byte_size = excluded.byte_size
             """,
-            (int(sku_id), int(merchant_id), mime, data, now),
+            (int(sku_id), int(merchant_id), mime, processed, now, fx, fy, fm, byte_size),
         )
         conn.execute(
             "UPDATE skus SET photo_version = ? WHERE id = ? AND merchant_id = ?",
@@ -58,6 +77,66 @@ def set_sku_photo(merchant_id: int, sku_id: int, data: bytes) -> str:
         )
         conn.commit()
         return version
+    finally:
+        conn.close()
+
+
+def update_sku_photo_framing(
+    merchant_id: int,
+    sku_id: int,
+    focal_x: object = None,
+    focal_y: object = None,
+    fit_mode: str | None = None,
+) -> dict:
+    """Update focal point and object-fit mode for an existing SKU photo."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT p.sku_id, p.focal_x, p.focal_y, p.fit_mode
+            FROM sku_photos p
+            JOIN skus s ON s.id = p.sku_id
+            WHERE p.sku_id = ? AND p.merchant_id = ? AND s.merchant_id = ?
+            """,
+            (int(sku_id), int(merchant_id), int(merchant_id)),
+        ).fetchone()
+        if not row:
+            raise ValueError("SKU photo not found.")
+        cur_fx = clamp_focal(row["focal_x"], default=50.0)
+        cur_fy = clamp_focal(row["focal_y"], default=50.0)
+        cur_fm = normalize_fit_mode(row["fit_mode"], default="cover")
+
+        new_fx = (
+            clamp_focal(focal_x, default=cur_fx)
+            if focal_x is not None and str(focal_x).strip() != ""
+            else cur_fx
+        )
+        new_fy = (
+            clamp_focal(focal_y, default=cur_fy)
+            if focal_y is not None and str(focal_y).strip() != ""
+            else cur_fy
+        )
+        new_fm = (
+            normalize_fit_mode(fit_mode, default=cur_fm)
+            if fit_mode is not None and str(fit_mode).strip() != ""
+            else cur_fm
+        )
+        now = datetime.utcnow().isoformat(timespec="seconds")
+        conn.execute(
+            """
+            UPDATE sku_photos
+            SET focal_x = ?, focal_y = ?, fit_mode = ?, updated_at = ?
+            WHERE sku_id = ? AND merchant_id = ?
+            """,
+            (new_fx, new_fy, new_fm, now, int(sku_id), int(merchant_id)),
+        )
+        conn.commit()
+        return {
+            "sku_id": int(sku_id),
+            "focal_x": new_fx,
+            "focal_y": new_fy,
+            "fit_mode": new_fm,
+        }
     finally:
         conn.close()
 
@@ -86,6 +165,12 @@ def get_sku_photo(sku_id: int) -> dict | None:
         row = conn.execute(
             """
             SELECT p.sku_id, p.merchant_id, p.content_type, p.data,
+                   COALESCE(p.focal_x, 50) AS focal_x,
+                   COALESCE(p.focal_y, 50) AS focal_y,
+                   COALESCE(NULLIF(p.fit_mode, ''), 'cover') AS fit_mode,
+                   COALESCE(p.local_override, 1) AS local_override,
+                   COALESCE(p.source_url, '') AS source_url,
+                   CASE WHEN p.byte_size > 0 THEN p.byte_size ELSE COALESCE(length(p.data), 0) END AS byte_size,
                    s.photo_version, s.active, COALESCE(s.listed_on_shop, 0) AS listed_on_shop,
                    COALESCE(m.shop_enabled, 0) AS shop_enabled,
                    COALESCE(ms.site_enabled, 0) AS site_enabled
@@ -305,8 +390,14 @@ def list_stock(merchant_id: int, include_fees: bool = False) -> list[dict]:
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT s.*, COALESCE(SUM(l.delta), 0) AS on_hand"
-            " FROM skus s LEFT JOIN stock_ledger l ON l.sku_id = s.id"
+            "SELECT s.*, COALESCE(SUM(l.delta), 0) AS on_hand,"
+            " COALESCE(p.focal_x, 50) AS photo_focal_x,"
+            " COALESCE(p.focal_y, 50) AS photo_focal_y,"
+            " COALESCE(NULLIF(p.fit_mode, ''), 'cover') AS photo_fit_mode,"
+            " COALESCE(p.local_override, 1) AS photo_local_override"
+            " FROM skus s"
+            " LEFT JOIN stock_ledger l ON l.sku_id = s.id"
+            " LEFT JOIN sku_photos p ON p.sku_id = s.id"
             f" WHERE s.merchant_id = ? AND s.active = 1{fee_filter}"
             " GROUP BY s.id ORDER BY s.category, s.name, s.variant_name",
             (int(merchant_id),),
@@ -322,6 +413,14 @@ def list_stock(merchant_id: int, include_fees: bool = False) -> list[dict]:
         d["item_type"] = d.get("item_type") or "product"
         d["listed_on_shop"] = bool(d.get("listed_on_shop", 0))
         d["photo_version"] = str(d.get("photo_version") or "")
+        d["photo_focal_x"] = clamp_focal(d.get("photo_focal_x"), default=50.0)
+        d["photo_focal_y"] = clamp_focal(d.get("photo_focal_y"), default=50.0)
+        d["photo_fit_mode"] = normalize_fit_mode(d.get("photo_fit_mode"), default="cover")
+        d["photo_local_override"] = (
+            int(d["photo_local_override"])
+            if d.get("photo_local_override") is not None
+            else 1
+        )
         d["stock_unit"] = "lb" if d["sell_mode"] == "lb_stock_lb" else "units"
         d["status"] = stock_status(d["on_hand"], d["low_stock_threshold"])
         d["zettle_cost_cents"] = (

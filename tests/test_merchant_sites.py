@@ -1,9 +1,12 @@
 import base64
+import io
 import os
+import random
 import sqlite3
 import tempfile
 import unittest
 
+from PIL import Image
 from fastapi.testclient import TestClient
 
 from homestead.database import init_db
@@ -12,16 +15,37 @@ from inventory.db import get_connection, init_inventory_db
 from inventory.marketplaces import archive_marketplace, save_marketplace
 from inventory.merchants import MANAGER, OWNER, STAFF, add_member
 from inventory.shop import save_shop_settings
+from inventory.sites import get_public_site_by_slug, list_site_media
 from inventory.stock import add_ledger_entry, set_sku_photo
 from shared.auth import create_user
 from shared.demo import clear_demo_cache
 from shared.demo_seed import DEMO_SHOP_SLUG
+from shared.media import MERCHANT_MEDIA_QUOTA_BYTES, detect_image_mime
 from shared.merchants import create_merchant
 
 # Minimal valid 1x1 PNG bytes (magic bytes + IHDR/IDAT/IEND).
 _TINY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
+
+
+def _make_noisy_png(width: int, height: int, seed: int = 7) -> bytes:
+    rng = random.Random(seed)
+    img = Image.frombytes("RGB", (width, height), rng.randbytes(width * height * 3))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_exif_jpeg() -> bytes:
+    img = Image.new("RGB", (80, 60), (90, 150, 70))
+    exif = img.getexif()
+    exif[0x010F] = "SiteSecretMake"
+    exif[0x013B] = "SitePrivateGPS"
+    exif[0x8825] = {1: "N", 3: "W"}
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif.tobytes())
+    return buf.getvalue()
 
 
 def _insert_sku(
@@ -408,8 +432,13 @@ class MerchantSitesTest(unittest.TestCase):
         self.assertEqual(self.other_il.get(f"/site-media/{logo_id}").status_code, 404)
         r_own_media = self.owner_il.get(f"/site-media/{logo_id}")
         self.assertEqual(r_own_media.status_code, 200)
-        self.assertEqual(r_own_media.content, _TINY_PNG)
-        self.assertIn("image/png", r_own_media.headers.get("content-type", ""))
+        self.assertIn(detect_image_mime(r_own_media.content), ("image/webp", "image/png"))
+        self.assertIn(
+            r_own_media.headers.get("content-type", "").split(";")[0].strip(),
+            ("image/webp", "image/png"),
+        )
+        self.assertEqual(r_own_media.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r_own_media.headers.get("content-security-policy"), "default-src 'none'")
 
         # Cross-tenant delete fails and leaves media intact
         self.other_il.post(f"/website/media/{logo_id}/delete")
@@ -531,7 +560,9 @@ class MerchantSitesTest(unittest.TestCase):
         # Public /sku-photo/{sku_id} works when listed_on_shop=1 and site_enabled=1 even if shop_enabled=0
         r_photo = self.anon_il.get(f"/sku-photo/{photo_sku_id}")
         self.assertEqual(r_photo.status_code, 200)
-        self.assertEqual(r_photo.content, _TINY_PNG)
+        self.assertIn(detect_image_mime(r_photo.content), ("image/webp", "image/jpeg"))
+        self.assertEqual(r_photo.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r_photo.headers.get("content-security-policy"), "default-src 'none'")
         self.assertEqual(self.anon_il.get(f"/sku-photo/{unlisted_photo_sku_id}").status_code, 404)
 
         # Public /f/{slug}: 200 with ETag & Cache-Control, If-None-Match -> 304
@@ -863,6 +894,192 @@ class MerchantSitesTest(unittest.TestCase):
         )
         self.assertEqual(r_bad.status_code, 303)
         self.assertIn("Error", r_bad.headers.get("location", ""))
+
+    def test_site_media_compression_exif_framing_update_quota_and_headers(self):
+        # 1. >2 MB raw hero PNG auto-compressed and framing/alt persisted
+        big_png = _make_noisy_png(1100, 900, seed=11)
+        self.assertGreater(len(big_png), 2 * 1024 * 1024)
+        r_hero = self.owner_il.post(
+            "/website/media",
+            data={
+                "slot": "hero",
+                "caption": "Morning pasture",
+                "alt_text": "Cows grazing on green hill",
+                "focal_x": "22.5",
+                "focal_y": "77.5",
+                "fit_mode": "cover",
+            },
+            files={"photo_file": ("big_hero.png", big_png, "image/png")},
+        )
+        self.assertEqual(r_hero.status_code, 303)
+        self.assertNotIn("Error", r_hero.headers.get("location", ""))
+
+        # Logo without explicit fit_mode defaults to 'contain'
+        r_logo = self.owner_il.post(
+            "/website/media",
+            data={"slot": "logo", "caption": "Crest", "alt_text": "Farm crest"},
+            files={"photo_file": ("logo.png", _TINY_PNG, "image/png")},
+        )
+        self.assertEqual(r_logo.status_code, 303)
+        self.assertNotIn("Error", r_logo.headers.get("location", ""))
+
+        # Gallery upload with EXIF + GPS metadata -> stripped
+        exif_jpg = _make_exif_jpeg()
+        self.assertIn(b"SiteSecretMake", exif_jpg)
+        r_gal = self.owner_il.post(
+            "/website/media",
+            data={"slot": "gallery", "caption": "Barn shot", "alt_text": "Red barn"},
+            files={"photo_file": ("barn.jpg", exif_jpg, "image/jpeg")},
+        )
+        self.assertEqual(r_gal.status_code, 303)
+        self.assertNotIn("Error", r_gal.headers.get("location", ""))
+
+        media = list_site_media(self.mid)
+        hero = media["hero"]
+        logo = media["logo"]
+        gal = media["gallery"][0]
+        self.assertIsNotNone(hero)
+        self.assertIsNotNone(logo)
+        self.assertLessEqual(hero["byte_size"], 800 * 1024)
+        self.assertEqual(hero["focal_x"], 22.5)
+        self.assertEqual(hero["focal_y"], 77.5)
+        self.assertEqual(hero["fit_mode"], "cover")
+        self.assertEqual(hero["alt_text"], "Cows grazing on green hill")
+        self.assertEqual(logo["fit_mode"], "contain")
+        self.assertEqual(logo["alt_text"], "Farm crest")
+
+        # Verify EXIF/GPS stripped on served gallery image
+        r_gal_get = self.owner_il.get(f"/site-media/{gal['id']}")
+        self.assertEqual(r_gal_get.status_code, 200)
+        self.assertNotIn(b"SiteSecretMake", r_gal_get.content)
+        self.assertNotIn(b"SitePrivateGPS", r_gal_get.content)
+        with Image.open(io.BytesIO(r_gal_get.content)) as gal_img:
+            self.assertEqual(len(gal_img.getexif()), 0)
+            self.assertEqual(gal_img.getexif().get_ifd(0x8825), {})
+
+        # 2. POST /website/media/{media_id}/update (JSON framing + caption/alt)
+        r_upd_json = self.mgr_il.post(
+            f"/website/media/{hero['id']}/update",
+            headers={"Accept": "application/json"},
+            json={
+                "focal_x": 80,
+                "focal_y": 20,
+                "fit_mode": "contain",
+                "caption": "Updated pasture",
+                "alt_text": "Updated alt text",
+            },
+        )
+        self.assertEqual(r_upd_json.status_code, 200, r_upd_json.text)
+        body = r_upd_json.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["media"]["focal_x"], 80.0)
+        self.assertEqual(body["media"]["focal_y"], 20.0)
+        self.assertEqual(body["media"]["fit_mode"], "contain")
+        self.assertEqual(body["media"]["caption"], "Updated pasture")
+        self.assertEqual(body["media"]["alt_text"], "Updated alt text")
+        self.assertEqual(body["media"]["version"], hero["version"])
+
+        # Multipart replacement bumps version and compresses new bytes
+        old_ver = body["media"]["version"]
+        r_rep = self.owner_il.post(
+            f"/website/media/{hero['id']}/update",
+            headers={"X-Requested-With": "fetch"},
+            data={"caption": "Replaced hero", "focal_x": "40", "focal_y": "60"},
+            files={"photo_file": ("new_hero.jpg", exif_jpg, "image/jpeg")},
+        )
+        self.assertEqual(r_rep.status_code, 200, r_rep.text)
+        rep_media = r_rep.json()["media"]
+        self.assertNotEqual(rep_media["version"], old_ver)
+        self.assertEqual(rep_media["caption"], "Replaced hero")
+        self.assertEqual(rep_media["focal_x"], 40.0)
+        self.assertEqual(rep_media["focal_y"], 60.0)
+
+        # Auth & tenant scoping on /website/media/{id}/update
+        self.assertIn(
+            self.staff_il.post(
+                f"/website/media/{hero['id']}/update",
+                data={"caption": "Staff edit"},
+            ).status_code,
+            (303, 403),
+        )
+        r_other = self.other_il.post(
+            f"/website/media/{hero['id']}/update",
+            headers={"Accept": "application/json"},
+            json={"caption": "Cross tenant"},
+        )
+        self.assertEqual(r_other.status_code, 404)
+        self.assertEqual(list_site_media(self.mid)["hero"]["caption"], "Replaced hero")
+
+        # 3. Hardened GET /site-media/{media_id}: headers + 304 Not Modified
+        self._enable_site(slug="media-hardened")
+        new_ver = rep_media["version"]
+        r_pub = self.anon_il.get(f"/site-media/{hero['id']}?v={new_ver}")
+        self.assertEqual(r_pub.status_code, 200)
+        self.assertEqual(r_pub.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r_pub.headers.get("content-security-policy"), "default-src 'none'")
+        self.assertIn("immutable", r_pub.headers.get("cache-control", ""))
+        etag = r_pub.headers.get("etag")
+        self.assertTrue(etag)
+
+        r_304 = self.anon_il.get(
+            f"/site-media/{hero['id']}?v={new_ver}",
+            headers={"If-None-Match": etag},
+        )
+        self.assertEqual(r_304.status_code, 304)
+        self.assertEqual(r_304.content, b"")
+        self.assertEqual(r_304.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r_304.headers.get("content-security-policy"), "default-src 'none'")
+
+        r_no_v = self.anon_il.get(f"/site-media/{hero['id']}")
+        self.assertEqual(r_no_v.status_code, 200)
+        self.assertNotIn("immutable", r_no_v.headers.get("cache-control", ""))
+
+        # 4. 50 MB quota rejection on /website/media (and replacement credit on hero)
+        conn = get_connection()
+        try:
+            conn.execute(
+                "UPDATE merchant_site_media SET byte_size = ? WHERE id = ?",
+                (MERCHANT_MEDIA_QUOTA_BYTES - 10, hero["id"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        r_quota_fail = self.owner_il.post(
+            "/website/media",
+            data={"slot": "gallery", "caption": "Over quota"},
+            files={"photo_file": ("over.png", _TINY_PNG, "image/png")},
+        )
+        self.assertEqual(r_quota_fail.status_code, 303)
+        self.assertIn("quota", r_quota_fail.headers.get("location", "").lower())
+        self.assertEqual(len(list_site_media(self.mid)["gallery"]), 1)
+
+        # Replacing the hero itself credits the existing hero byte_size and succeeds
+        r_hero_replace = self.owner_il.post(
+            "/website/media",
+            data={"slot": "hero", "caption": "Fits via replacement"},
+            files={"photo_file": ("fit.png", _TINY_PNG, "image/png")},
+        )
+        self.assertEqual(r_hero_replace.status_code, 303)
+        self.assertNotIn("Error", r_hero_replace.headers.get("location", ""))
+
+        # 5. Public site preview products expose SKU framing fields
+        sku_id = _insert_sku(
+            self.mid,
+            name="Framed Honey",
+            sku_code="FRM-1",
+            price_cents=1200,
+            on_hand=5,
+            listed_on_shop=1,
+        )
+        set_sku_photo(self.mid, sku_id, _TINY_PNG, focal_x=18.0, focal_y=82.0, fit_mode="contain")
+        pub_data = get_public_site_by_slug("media-hardened")
+        self.assertIsNotNone(pub_data)
+        prod = next(p for p in pub_data["shop_products"] if p["id"] == sku_id)
+        self.assertEqual(prod["photo_focal_x"], 18.0)
+        self.assertEqual(prod["photo_focal_y"], 82.0)
+        self.assertEqual(prod["photo_fit_mode"], "contain")
+        self.assertEqual(prod["photo_local_override"], 1)
 
 
 if __name__ == "__main__":

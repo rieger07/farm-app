@@ -1,6 +1,17 @@
 {% extends "base.html" %}
 {% block title %}Farm stand · iron ledger{% endblock %}
 {% block content %}
+{% macro sku_placeholder(name, category, cls='sku-thumb-sm') -%}
+{%- set _alpha = 'abcdefghijklmnopqrstuvwxyz0123456789' -%}
+{%- set _key = ((category or name or 'farm')|string)|lower|trim -%}
+{%- set _c0 = _alpha.find(_key[0:1]) if _key|length >= 1 else 0 -%}
+{%- set _c1 = _alpha.find(_key[1:2]) if _key|length >= 2 else 0 -%}
+{%- set _c2 = _alpha.find(_key[-1:]) if _key|length >= 1 else 0 -%}
+{%- set _idx = ((_c0 + 1) + (_c1 + 2) * 3 + (_c2 + 3) * 7 + (_key|length) * 5) % 8 -%}
+{%- set _words = ((name or category or 'FP')|string).strip().split() -%}
+{%- set _mono = (_words[0][0:1] ~ _words[1][0:1])|upper if _words|length >= 2 else ((_words[0][0:2] if _words else 'FP')|upper) -%}
+<span class="{{ cls }} sku-ph sku-ph-{{ _idx }}" aria-hidden="true"><span class="sku-ph-mono">{{ _mono }}</span></span>
+{%- endmacro %}
 <div class="eyebrow">ONLINE ORDERS &amp; HOLDS</div>
 <div class="pagehead">
   <div>
@@ -266,7 +277,6 @@
       </div>
       <form method="post" action="/farm-stand/listings" class="stack">
         {% if products %}
-        {% set has_any_photos = products | selectattr('photo_version') | list | length > 0 %}
         <div class="filters shop-listing-filters">
           <input type="search" id="fs-listing-search" placeholder="Search by name, SKU, or category..." aria-label="Search listed products">
           {% if categories %}
@@ -283,7 +293,7 @@
           {% for p in products %}
           <label class="shop-listing-item" data-text="{{ (p.name ~ ' ' ~ (p.variant_name or '') ~ ' ' ~ (p.sku_code or '') ~ ' ' ~ (p.category or ''))|lower }}" data-cat="{{ p.category or '' }}">
             <input type="checkbox" name="listed_sku_ids" value="{{ p.id }}" class="shop-listing-cb"{{ ' checked' if p.listed_on_shop }}>
-            {% if p.photo_version %}<img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="" class="sku-thumb-sm" loading="lazy">{% elif has_any_photos %}<span class="sku-thumb-sm sku-thumb-empty" aria-hidden="true"></span>{% endif %}
+            {% if p.photo_version %}<img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="" class="sku-thumb-sm" loading="lazy" style="object-position: {{ p.photo_focal_x|default(50) }}% {{ p.photo_focal_y|default(50) }}%; object-fit: {{ p.photo_fit_mode|default('cover') }};">{% else %}{{ sku_placeholder(p.name, p.category, 'sku-thumb-sm') }}{% endif %}
             <div class="shop-listing-info">
               <b>{{ p.name }}{% if p.variant_name %} · {{ p.variant_name }}{% endif %}</b>
               <small>

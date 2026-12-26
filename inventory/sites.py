@@ -12,9 +12,17 @@ from urllib.parse import urlsplit
 
 from inventory.db import get_connection
 from inventory.shop import _SLUG_RE, _generate_unique_slug, _is_valid_email
-from inventory.stock import MAX_PHOTO_BYTES, _detect_image_mime, fmt_qty
+from inventory.stock import fmt_qty
 from shared.bridge import notify_merchant_ntfy_async
 from shared.db import is_demo_request
+from shared.media import (
+    MERCHANT_MEDIA_QUOTA_BYTES,
+    check_merchant_media_quota,
+    clamp_focal,
+    get_merchant_media_usage_bytes,
+    normalize_fit_mode,
+    process_uploaded_image,
+)
 
 SITE_THEMES: dict[str, str] = {
     "meadow": "Meadow Green",
@@ -200,14 +208,29 @@ def _build_site_dict(row: sqlite3.Row | dict, *, public_view: bool = False) -> d
     }
 
 
+def _default_fit_mode_for_slot(slot: str) -> str:
+    return "contain" if str(slot or "").strip().lower() == "logo" else "cover"
+
+
 def _media_meta_from_row(row: sqlite3.Row | dict) -> dict:
     mid = int(row["id"])
+    slot = str(row["slot"] or "")
     version = str(row["version"] or "")
+    default_fit = _default_fit_mode_for_slot(slot)
+    keys = set(row.keys())
     return {
         "id": mid,
         "merchant_id": int(row["merchant_id"]),
-        "slot": str(row["slot"] or ""),
+        "slot": slot,
         "caption": str(row["caption"] or "").strip(),
+        "alt_text": str((row["alt_text"] if "alt_text" in keys else "") or "").strip(),
+        "focal_x": clamp_focal(row["focal_x"] if "focal_x" in keys else 50.0, default=50.0),
+        "focal_y": clamp_focal(row["focal_y"] if "focal_y" in keys else 50.0, default=50.0),
+        "fit_mode": normalize_fit_mode(
+            row["fit_mode"] if "fit_mode" in keys else default_fit,
+            default=default_fit,
+        ),
+        "byte_size": int((row["byte_size"] if "byte_size" in keys else 0) or 0),
         "sort_order": int(row["sort_order"] or 0),
         "content_type": str(row["content_type"] or ""),
         "version": version,
@@ -397,7 +420,9 @@ def list_site_media(merchant_id: int) -> dict:
     try:
         rows = conn.execute(
             """
-            SELECT id, merchant_id, slot, caption, sort_order, content_type, version, updated_at
+            SELECT id, merchant_id, slot, caption, sort_order, content_type, version, updated_at,
+                   focal_x, focal_y, fit_mode, alt_text,
+                   CASE WHEN byte_size > 0 THEN byte_size ELSE COALESCE(length(data), 0) END AS byte_size
             FROM merchant_site_media
             WHERE merchant_id = ?
             ORDER BY slot ASC, sort_order ASC, id ASC
@@ -421,28 +446,61 @@ def list_site_media(merchant_id: int) -> dict:
     return {"logo": logo, "hero": hero, "gallery": gallery}
 
 
+def get_site_media_usage(merchant_id: int) -> dict[str, int]:
+    """Return total merchant media storage usage and quota in bytes."""
+    conn = get_connection()
+    try:
+        used = get_merchant_media_usage_bytes(conn, merchant_id)
+    finally:
+        conn.close()
+    return {
+        "media_usage_bytes": used,
+        "media_quota_bytes": MERCHANT_MEDIA_QUOTA_BYTES,
+    }
+
+
 def save_site_media(
-    merchant_id: int, slot: str, data: bytes, caption: str = ""
+    merchant_id: int,
+    slot: str,
+    data: bytes,
+    caption: str = "",
+    *,
+    focal_x: object = 50.0,
+    focal_y: object = 50.0,
+    fit_mode: str | None = None,
+    alt_text: str = "",
 ) -> dict:
-    """Validate and store a website image (logo/hero replace existing; gallery max 6)."""
+    """Validate, compress, and store a website image (logo/hero replace existing; gallery max 6)."""
     clean_slot = str(slot or "").strip().lower()
     if clean_slot not in SITE_MEDIA_SLOTS:
         raise ValueError("Invalid media slot. Choose logo, hero, or gallery.")
-    if not data:
-        raise ValueError("Uploaded image file is empty.")
-    if len(data) > MAX_PHOTO_BYTES:
-        raise ValueError("Image is too large (max 2 MB).")
-    mime = _detect_image_mime(data)
-    if not mime:
-        raise ValueError("Unsupported image format. Please upload a JPEG, PNG, or WebP photo.")
+    mime, processed = process_uploaded_image(data, clean_slot)
 
+    default_fit = _default_fit_mode_for_slot(clean_slot)
+    fx = clamp_focal(focal_x, default=50.0)
+    fy = clamp_focal(focal_y, default=50.0)
+    fm = normalize_fit_mode(fit_mode, default=default_fit)
     clean_caption = str(caption or "").strip()[:180]
+    clean_alt = str(alt_text or "").strip()[:240]
+    byte_size = len(processed)
     version = secrets.token_hex(4)
     now = _now()
 
     conn = get_connection()
     try:
         if clean_slot in ("logo", "hero"):
+            prev = conn.execute(
+                """
+                SELECT COALESCE(SUM(
+                    CASE WHEN byte_size > 0 THEN byte_size ELSE COALESCE(length(data), 0) END
+                ), 0) AS old_size
+                FROM merchant_site_media
+                WHERE merchant_id = ? AND slot = ?
+                """,
+                (int(merchant_id), clean_slot),
+            ).fetchone()
+            old_size = int(prev["old_size"] or 0) if prev else 0
+            check_merchant_media_quota(conn, merchant_id, byte_size, replacing_bytes=old_size)
             conn.execute(
                 "DELETE FROM merchant_site_media WHERE merchant_id = ? AND slot = ?",
                 (int(merchant_id), clean_slot),
@@ -458,13 +516,15 @@ def save_site_media(
                 raise ValueError(
                     f"Gallery limit reached (max {MAX_GALLERY_MEDIA} photos). Delete one before uploading another."
                 )
+            check_merchant_media_quota(conn, merchant_id, byte_size, replacing_bytes=0)
             sort_order = int(count_row["max_ord"]) + 1
 
         cur = conn.execute(
             """
             INSERT INTO merchant_site_media (
-                merchant_id, slot, caption, sort_order, content_type, data, version, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                merchant_id, slot, caption, sort_order, content_type, data, version, updated_at,
+                focal_x, focal_y, fit_mode, alt_text, byte_size
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(merchant_id),
@@ -472,9 +532,14 @@ def save_site_media(
                 clean_caption,
                 sort_order,
                 mime,
-                data,
+                processed,
                 version,
                 now,
+                fx,
+                fy,
+                fm,
+                clean_alt,
+                byte_size,
             ),
         )
         media_id = int(cur.lastrowid)
@@ -485,11 +550,144 @@ def save_site_media(
             "merchant_id": int(merchant_id),
             "slot": clean_slot,
             "caption": clean_caption,
+            "alt_text": clean_alt,
+            "focal_x": fx,
+            "focal_y": fy,
+            "fit_mode": fm,
+            "byte_size": byte_size,
             "sort_order": sort_order,
             "content_type": mime,
             "version": version,
             "updated_at": now,
             "url": f"/site-media/{media_id}?v={version}",
+        }
+    finally:
+        conn.close()
+
+
+def update_site_media(
+    merchant_id: int,
+    media_id: int,
+    *,
+    focal_x: object = None,
+    focal_y: object = None,
+    fit_mode: str | None = None,
+    caption: str | None = None,
+    alt_text: str | None = None,
+    data: bytes | None = None,
+) -> dict:
+    """Update framing, caption/alt text, and/or replace image bytes for a site media item."""
+    now = _now()
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT id, merchant_id, slot, caption, sort_order, content_type, version, updated_at,
+                   focal_x, focal_y, fit_mode, alt_text,
+                   CASE WHEN byte_size > 0 THEN byte_size ELSE COALESCE(length(data), 0) END AS byte_size
+            FROM merchant_site_media
+            WHERE id = ? AND merchant_id = ?
+            """,
+            (int(media_id), int(merchant_id)),
+        ).fetchone()
+        if not row:
+            raise ValueError("Media item not found.")
+
+        slot = str(row["slot"] or "")
+        default_fit = _default_fit_mode_for_slot(slot)
+        cur_fx = clamp_focal(row["focal_x"], default=50.0)
+        cur_fy = clamp_focal(row["focal_y"], default=50.0)
+        cur_fm = normalize_fit_mode(row["fit_mode"], default=default_fit)
+        cur_caption = str(row["caption"] or "").strip()
+        cur_alt = str(row["alt_text"] or "").strip()
+        cur_size = int(row["byte_size"] or 0)
+        cur_ct = str(row["content_type"] or "")
+        cur_ver = str(row["version"] or "")
+
+        new_fx = (
+            clamp_focal(focal_x, default=cur_fx)
+            if focal_x is not None and str(focal_x).strip() != ""
+            else cur_fx
+        )
+        new_fy = (
+            clamp_focal(focal_y, default=cur_fy)
+            if focal_y is not None and str(focal_y).strip() != ""
+            else cur_fy
+        )
+        new_fm = (
+            normalize_fit_mode(fit_mode, default=cur_fm)
+            if fit_mode is not None and str(fit_mode).strip() != ""
+            else cur_fm
+        )
+        new_caption = str(caption).strip()[:180] if caption is not None else cur_caption
+        new_alt = str(alt_text).strip()[:240] if alt_text is not None else cur_alt
+
+        if data is not None and len(data) > 0:
+            new_ct, processed = process_uploaded_image(data, slot)
+            new_size = len(processed)
+            check_merchant_media_quota(conn, merchant_id, new_size, replacing_bytes=cur_size)
+            new_ver = secrets.token_hex(4)
+            conn.execute(
+                """
+                UPDATE merchant_site_media
+                SET focal_x = ?, focal_y = ?, fit_mode = ?, caption = ?, alt_text = ?,
+                    content_type = ?, data = ?, byte_size = ?, version = ?, updated_at = ?
+                WHERE id = ? AND merchant_id = ?
+                """,
+                (
+                    new_fx,
+                    new_fy,
+                    new_fm,
+                    new_caption,
+                    new_alt,
+                    new_ct,
+                    processed,
+                    new_size,
+                    new_ver,
+                    now,
+                    int(media_id),
+                    int(merchant_id),
+                ),
+            )
+        else:
+            new_ct = cur_ct
+            new_size = cur_size
+            new_ver = cur_ver
+            conn.execute(
+                """
+                UPDATE merchant_site_media
+                SET focal_x = ?, focal_y = ?, fit_mode = ?, caption = ?, alt_text = ?, updated_at = ?
+                WHERE id = ? AND merchant_id = ?
+                """,
+                (
+                    new_fx,
+                    new_fy,
+                    new_fm,
+                    new_caption,
+                    new_alt,
+                    now,
+                    int(media_id),
+                    int(merchant_id),
+                ),
+            )
+
+        _bump_site_updated_at(conn, merchant_id, now)
+        conn.commit()
+        return {
+            "id": int(media_id),
+            "merchant_id": int(merchant_id),
+            "slot": slot,
+            "caption": new_caption,
+            "alt_text": new_alt,
+            "focal_x": new_fx,
+            "focal_y": new_fy,
+            "fit_mode": new_fm,
+            "byte_size": new_size,
+            "sort_order": int(row["sort_order"] or 0),
+            "content_type": new_ct,
+            "version": new_ver,
+            "updated_at": now,
+            "url": f"/site-media/{int(media_id)}?v={new_ver}",
         }
     finally:
         conn.close()
@@ -673,9 +871,14 @@ def _list_shop_preview_products(merchant_id: int, limit: int = 6) -> list[dict]:
             SELECT s.id, s.name, s.variant_name, s.category, s.price_cents,
                    COALESCE(s.sell_mode, 'unit') AS sell_mode,
                    COALESCE(s.photo_version, '') AS photo_version,
+                   COALESCE(p.focal_x, 50) AS photo_focal_x,
+                   COALESCE(p.focal_y, 50) AS photo_focal_y,
+                   COALESCE(NULLIF(p.fit_mode, ''), 'cover') AS photo_fit_mode,
+                   COALESCE(p.local_override, 1) AS photo_local_override,
                    COALESCE(SUM(l.delta), 0) AS on_hand
             FROM skus s
             LEFT JOIN stock_ledger l ON l.sku_id = s.id
+            LEFT JOIN sku_photos p ON p.sku_id = s.id
             WHERE s.merchant_id = ?
               AND s.active = 1
               AND COALESCE(s.listed_on_shop, 0) = 1
@@ -710,6 +913,14 @@ def _list_shop_preview_products(merchant_id: int, limit: int = 6) -> list[dict]:
                 "unit_label": "lb" if sell_mode in ("lb_stock_lb", "lb_stock_unit") else "each",
                 "priced_by_weight": sell_mode == "lb_stock_unit",
                 "photo_version": str(sr["photo_version"] or ""),
+                "photo_focal_x": clamp_focal(sr["photo_focal_x"], default=50.0),
+                "photo_focal_y": clamp_focal(sr["photo_focal_y"], default=50.0),
+                "photo_fit_mode": normalize_fit_mode(sr["photo_fit_mode"], default="cover"),
+                "photo_local_override": (
+                    int(sr["photo_local_override"])
+                    if sr["photo_local_override"] is not None
+                    else 1
+                ),
                 "on_hand": on_hand,
                 "in_stock": True,
             }
@@ -723,15 +934,37 @@ def _compute_public_site_etag(
     shop_products: list[dict],
     public_markets: list[dict],
 ) -> str:
+    def _media_sig(item: dict | None) -> tuple | str:
+        if not item:
+            return ""
+        return (
+            item["id"],
+            item["version"],
+            item["caption"],
+            item.get("alt_text", ""),
+            item.get("focal_x", 50.0),
+            item.get("focal_y", 50.0),
+            item.get("fit_mode", "cover"),
+        )
+
     payload = {
         "site": site,
         "media": {
-            "logo": media["logo"]["version"] if media["logo"] else "",
-            "hero": media["hero"]["version"] if media["hero"] else "",
-            "gallery": [(g["id"], g["version"], g["caption"]) for g in media["gallery"]],
+            "logo": _media_sig(media["logo"]),
+            "hero": _media_sig(media["hero"]),
+            "gallery": [_media_sig(g) for g in media["gallery"]],
         },
         "products": [
-            (p["id"], p["label"], p["price_cents"], p["photo_version"], p["on_hand"])
+            (
+                p["id"],
+                p["label"],
+                p["price_cents"],
+                p["photo_version"],
+                p.get("photo_focal_x", 50.0),
+                p.get("photo_focal_y", 50.0),
+                p.get("photo_fit_mode", "cover"),
+                p["on_hand"],
+            )
             for p in shop_products
         ],
         "markets": [

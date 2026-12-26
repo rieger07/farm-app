@@ -217,17 +217,18 @@ details.collapse-card[open]>summary .chev{transform:rotate(180deg)}
 .shop-prod-body{display:flex;align-items:flex-start;gap:10px}
 .shop-prod-body>div{flex:1;min-width:0}
 .shop-prod-title{font-weight:700;font-size:15px;display:block}
-.shop-prod-img{width:64px;height:64px;flex-shrink:0;object-fit:contain;background:#fff;border:1px solid #dcd8ca;border-radius:10px;margin:0;display:block}
+.shop-prod-img{width:64px;height:64px;flex-shrink:0;object-fit:cover;background:#fff;border:1px solid #dcd8ca;border-radius:10px;margin:0;display:block}
+.shop-prod-img.sku-ph{display:inline-flex;border-color:rgba(31,58,45,.12)}
+.shop-prod-img.sku-ph .sku-ph-mono{font-size:20px}
 .shop-weight-note{display:block;color:var(--muted);font-size:12px;line-height:1.3;margin-top:4px}
 .sku-prod-cell{display:flex;align-items:center;gap:10px;min-width:0}
 .sku-thumb{width:40px;height:40px;border-radius:8px;object-fit:cover;border:1px solid #dcd8ca;flex-shrink:0;background:var(--surface-soft)}
+.sku-thumb.sku-ph{border-color:rgba(31,58,45,.12)}
 .sku-thumb-sm{width:32px;height:32px;border-radius:6px;object-fit:cover;border:1px solid #dcd8ca;flex-shrink:0;background:var(--surface-soft)}
-.sku-thumb-empty{border:1px dashed var(--line);background:var(--surface-soft);display:inline-block}
-.sm-photo-box{border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:6px}
-.sm-photo-row{display:flex;align-items:flex-start;gap:10px}
-.sm-photo-preview{width:64px;height:64px;object-fit:contain;background:#fff;border:1px solid #dcd8ca;border-radius:8px;flex-shrink:0}
-#sm-photo-input{border:0;padding:0;background:transparent;font-size:13px;width:100%}
-#sm-photo-input::file-selector-button{border:1px solid var(--line);background:var(--surface-soft);color:var(--ink);border-radius:8px;padding:6px 10px;font:600 12px/1.2 inherit;margin-right:8px;cursor:pointer}
+.sku-thumb-sm.sku-ph{border-color:rgba(31,58,45,.12)}
+.sku-thumb-sm.sku-ph .sku-ph-mono{font-size:11px}
+.inv-act-group{display:inline-flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.sm-photo-box{border-top:1px solid var(--line);padding-top:10px;display:flex;flex-direction:column;gap:8px}
 .shop-prod-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto}
 .shop-prod-price{font:600 18px/1.1 Georgia,serif;color:var(--ink);white-space:nowrap;flex-shrink:0}
 .shop-stepper{display:inline-flex;align-items:center;gap:6px}
@@ -304,9 +305,10 @@ details.collapse-card[open]>summary .chev{transform:rotate(180deg)}
 .fsite-admin-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
 .fsite-admin-gallery-card{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--surface-soft);display:flex;flex-direction:column}
 .fsite-admin-gallery-card img{width:100%;height:120px;object-fit:cover;display:block;background:#fff}
-.fsite-admin-gallery-foot{padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.fsite-admin-gallery-foot{padding:8px 10px;display:flex;flex-direction:column;gap:6px}
 .fsite-admin-gallery-foot small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fsite-gallery-upload{display:grid;grid-template-columns:minmax(180px,1fr) minmax(180px,1fr) auto;gap:8px;align-items:center;padding:12px;background:var(--surface-soft);border:1px dashed var(--line);border-radius:10px}
+.fsite-admin-gallery-actions{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+.fsite-gallery-upload{display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--surface-soft);border:1px solid var(--line);border-radius:10px}
 .fsite-market-admin-list{display:flex;flex-direction:column;gap:8px}
 .fsite-market-admin-row{display:grid;grid-template-columns:minmax(180px,1fr) minmax(220px,1.3fr);gap:10px;align-items:center;padding:10px 12px;background:var(--surface-soft);border:1px solid var(--line);border-radius:10px}
 .fsite-inq-list{display:flex;flex-direction:column;gap:10px}

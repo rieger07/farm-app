@@ -215,9 +215,14 @@
 
 <!-- Photos Card -->
 <div class="card">
-  <div class="mb-md">
-    <h2 class="mb-0">Photos</h2>
-    <small>Upload a logo, hero banner, and up to 6 gallery photos (JPEG, PNG, or WebP, max 2 MB each).</small>
+  <div class="flex-between mb-md">
+    <div>
+      <h2 class="mb-0">Photos</h2>
+      <small>Upload a logo, hero banner, and up to 6 gallery photos (JPEG, PNG, or WebP — auto-optimized for fast loading).</small>
+    </div>
+    {% if media_quota_bytes is defined and media_quota_bytes %}
+    <span class="pill gray">{{ '%.1f'|format((media_usage_bytes or 0) / (1024 * 1024)) }} / {{ (media_quota_bytes // (1024 * 1024)) }} MB used</span>
+    {% endif %}
   </div>
 
   <div class="cards two mb-md">
@@ -226,17 +231,26 @@
       <h3>Farm Logo</h3>
       {% if logo_media %}
       <div class="fsite-media-preview-row mb-sm">
-        <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="Farm logo" class="fsite-admin-logo">
-        <form method="post" action="/website/media/{{ logo_media.id }}/delete" class="inline-form">
-          <button type="submit" class="btn sm danger">Remove logo</button>
-        </form>
+        <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="{{ logo_media.alt_text or logo_media.caption or 'Farm logo' }}" class="fsite-admin-logo" data-site-media-img="{{ logo_media.id }}" style="object-position: {{ logo_media.focal_x|default(50) }}% {{ logo_media.focal_y|default(50) }}%; object-fit: {{ logo_media.fit_mode|default('contain') }};">
+        <div class="row">
+          <button type="button" class="btn sm" data-site-frame-btn="{{ logo_media.id }}" data-media-id="{{ logo_media.id }}" data-slot="logo" data-version="{{ logo_media.version }}" data-focal-x="{{ logo_media.focal_x|default(50) }}" data-focal-y="{{ logo_media.focal_y|default(50) }}" data-fit-mode="{{ logo_media.fit_mode|default('contain') }}" data-caption="{{ logo_media.caption or '' }}" data-alt-text="{{ logo_media.alt_text or '' }}" onclick="openSiteMediaModal(this)">Frame / Edit</button>
+          <form method="post" action="/website/media/{{ logo_media.id }}/delete" class="inline-form">
+            <button type="submit" class="btn sm danger">Remove logo</button>
+          </form>
+        </div>
       </div>
       {% else %}
       <small class="muted mb-sm">No logo uploaded yet.</small>
       {% endif %}
       <form method="post" action="/website/media" enctype="multipart/form-data" class="stack">
         <input type="hidden" name="slot" value="logo">
-        <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp" required class="fsite-file-input" aria-label="Upload farm logo">
+        <input type="hidden" name="focal_x" value="50">
+        <input type="hidden" name="focal_y" value="50">
+        <input type="hidden" name="fit_mode" value="contain">
+        <div class="me-picker" data-media-picker data-slot="logo">
+          <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp,image/*" required aria-label="Upload farm logo">
+        </div>
+        <input type="text" name="alt_text" placeholder="Optional alt text (e.g. Farm crest logo)" maxlength="240" aria-label="Logo alt text">
         <button type="submit" class="btn sm">{{ 'Replace logo' if logo_media else 'Upload logo' }}</button>
       </form>
     </div>
@@ -246,18 +260,29 @@
       <h3>Hero Banner</h3>
       {% if hero_media %}
       <div class="fsite-media-preview-col mb-sm">
-        <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="Hero banner" class="fsite-admin-hero">
-        <form method="post" action="/website/media/{{ hero_media.id }}/delete" class="inline-form">
-          <button type="submit" class="btn sm danger">Remove banner</button>
-        </form>
+        <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.alt_text or hero_media.caption or 'Hero banner' }}" class="fsite-admin-hero" data-site-media-img="{{ hero_media.id }}" style="object-position: {{ hero_media.focal_x|default(50) }}% {{ hero_media.focal_y|default(50) }}%; object-fit: {{ hero_media.fit_mode|default('cover') }};">
+        <div class="row">
+          <button type="button" class="btn sm" data-site-frame-btn="{{ hero_media.id }}" data-media-id="{{ hero_media.id }}" data-slot="hero" data-version="{{ hero_media.version }}" data-focal-x="{{ hero_media.focal_x|default(50) }}" data-focal-y="{{ hero_media.focal_y|default(50) }}" data-fit-mode="{{ hero_media.fit_mode|default('cover') }}" data-caption="{{ hero_media.caption or '' }}" data-alt-text="{{ hero_media.alt_text or '' }}" onclick="openSiteMediaModal(this)">Frame / Edit</button>
+          <form method="post" action="/website/media/{{ hero_media.id }}/delete" class="inline-form">
+            <button type="submit" class="btn sm danger">Remove banner</button>
+          </form>
+        </div>
       </div>
       {% else %}
       <small class="muted mb-sm">No hero banner uploaded yet. Wide landscape photos look best.</small>
       {% endif %}
       <form method="post" action="/website/media" enctype="multipart/form-data" class="stack">
         <input type="hidden" name="slot" value="hero">
-        <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp" required class="fsite-file-input" aria-label="Upload hero banner">
-        <input type="text" name="caption" placeholder="Optional alt text / caption" maxlength="160">
+        <input type="hidden" name="focal_x" value="50">
+        <input type="hidden" name="focal_y" value="50">
+        <input type="hidden" name="fit_mode" value="cover">
+        <div class="me-picker" data-media-picker data-slot="hero">
+          <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp,image/*" required aria-label="Upload hero banner">
+        </div>
+        <div class="fgrid">
+          <input type="text" name="caption" placeholder="Optional caption" maxlength="160" aria-label="Hero caption">
+          <input type="text" name="alt_text" placeholder="Optional alt text" maxlength="240" aria-label="Hero alt text">
+        </div>
         <button type="submit" class="btn sm">{{ 'Replace banner' if hero_media else 'Upload banner' }}</button>
       </form>
     </div>
@@ -276,12 +301,15 @@
     <div class="fsite-admin-gallery mb-md">
       {% for item in gallery_media %}
       <div class="fsite-admin-gallery-card">
-        <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.caption or 'Farm gallery photo' }}" loading="lazy">
+        <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.alt_text or item.caption or 'Farm gallery photo' }}" loading="lazy" data-site-media-img="{{ item.id }}" style="object-position: {{ item.focal_x|default(50) }}% {{ item.focal_y|default(50) }}%; object-fit: {{ item.fit_mode|default('cover') }};">
         <div class="fsite-admin-gallery-foot">
-          <small class="muted">{{ item.caption or 'No caption' }}</small>
-          <form method="post" action="/website/media/{{ item.id }}/delete" class="inline-form">
-            <button type="submit" class="btn sm danger">Delete</button>
-          </form>
+          <small class="muted" data-site-media-caption="{{ item.id }}">{{ item.caption or 'No caption' }}</small>
+          <div class="fsite-admin-gallery-actions">
+            <button type="button" class="btn sm" data-site-frame-btn="{{ item.id }}" data-media-id="{{ item.id }}" data-slot="gallery" data-version="{{ item.version }}" data-focal-x="{{ item.focal_x|default(50) }}" data-focal-y="{{ item.focal_y|default(50) }}" data-fit-mode="{{ item.fit_mode|default('cover') }}" data-caption="{{ item.caption or '' }}" data-alt-text="{{ item.alt_text or '' }}" onclick="openSiteMediaModal(this)">Frame / Edit</button>
+            <form method="post" action="/website/media/{{ item.id }}/delete" class="inline-form">
+              <button type="submit" class="btn sm danger">Delete</button>
+            </form>
+          </div>
         </div>
       </div>
       {% endfor %}
@@ -293,9 +321,19 @@
     {% else %}
     <form method="post" action="/website/media" enctype="multipart/form-data" class="fsite-gallery-upload">
       <input type="hidden" name="slot" value="gallery">
-      <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp" required class="fsite-file-input" aria-label="Upload gallery photo">
-      <input type="text" name="caption" placeholder="Optional caption (e.g. Morning pasture check)" maxlength="160">
-      <button type="submit" class="btn sm primary">Add gallery photo</button>
+      <input type="hidden" name="focal_x" value="50">
+      <input type="hidden" name="focal_y" value="50">
+      <input type="hidden" name="fit_mode" value="cover">
+      <div class="me-picker" data-media-picker data-slot="gallery">
+        <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp,image/*" required aria-label="Upload gallery photo">
+      </div>
+      <div class="fgrid">
+        <input type="text" name="caption" placeholder="Optional caption (e.g. Morning pasture check)" maxlength="160" aria-label="Gallery caption">
+        <input type="text" name="alt_text" placeholder="Optional alt text (accessibility)" maxlength="240" aria-label="Gallery alt text">
+      </div>
+      <div>
+        <button type="submit" class="btn sm primary">Add gallery photo</button>
+      </div>
     </form>
     {% endif %}
   </div>
@@ -393,7 +431,62 @@
   {% endif %}
 </div>
 
+<script src="{{ shared_asset('media_editor.js') }}"></script>
 <script>
+function openSiteMediaModal(btn) {
+  if (!window.MediaEditor || !btn) return;
+  const mediaId = btn.dataset.mediaId;
+  const slot = btn.dataset.slot || 'gallery';
+  const ver = btn.dataset.version || '';
+  if (!mediaId) return;
+  const titles = { logo: 'Edit Farm Logo', hero: 'Frame / Edit Hero Banner', gallery: 'Frame / Edit Gallery Photo' };
+  window.MediaEditor.openReframeModal({
+    slot: slot,
+    imageUrl: `/site-media/${mediaId}?v=${encodeURIComponent(ver)}`,
+    focalX: btn.dataset.focalX,
+    focalY: btn.dataset.focalY,
+    fitMode: btn.dataset.fitMode || (slot === 'logo' ? 'contain' : 'cover'),
+    caption: btn.dataset.caption || '',
+    altText: btn.dataset.altText || '',
+    showCaption: slot !== 'logo',
+    showAltText: true,
+    allowReplace: true,
+    submitUrl: `/website/media/${mediaId}/update`,
+    title: titles[slot] || 'Frame / Edit Photo',
+    saveLabel: 'Save changes',
+    onSuccess: (data, saved) => {
+      const m = (data && data.media) ? data.media : {};
+      const fx = m.focal_x !== undefined ? m.focal_x : saved.focal_x;
+      const fy = m.focal_y !== undefined ? m.focal_y : saved.focal_y;
+      const fit = m.fit_mode || saved.fit_mode || (slot === 'logo' ? 'contain' : 'cover');
+      const cap = m.caption !== undefined ? m.caption : (saved.caption !== undefined ? saved.caption : (btn.dataset.caption || ''));
+      const alt = m.alt_text !== undefined ? m.alt_text : (saved.alt_text !== undefined ? saved.alt_text : (btn.dataset.altText || ''));
+      const newVer = m.version || ver;
+
+      btn.dataset.focalX = String(fx);
+      btn.dataset.focalY = String(fy);
+      btn.dataset.fitMode = fit;
+      btn.dataset.caption = cap;
+      btn.dataset.altText = alt;
+      btn.dataset.version = String(newVer);
+
+      document.querySelectorAll(`[data-site-media-img="${mediaId}"]`).forEach(img => {
+        img.style.objectPosition = `${fx}% ${fy}%`;
+        img.style.objectFit = fit;
+        if (alt || cap) img.alt = alt || cap;
+        if (newVer && String(newVer) !== String(ver)) {
+          img.src = `/site-media/${mediaId}?v=${encodeURIComponent(newVer)}`;
+        } else if (saved.compressed) {
+          img.src = `/site-media/${mediaId}?v=${encodeURIComponent(newVer)}&t=${Date.now()}`;
+        }
+      });
+      document.querySelectorAll(`[data-site-media-caption="${mediaId}"]`).forEach(el => {
+        el.textContent = cap || 'No caption';
+      });
+    },
+  });
+}
+
 async function copySiteUrl() {
   const input = document.getElementById('site-share-url');
   const btn = document.getElementById('site-copy-btn');

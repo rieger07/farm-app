@@ -861,11 +861,13 @@ class ShopStorefrontTest(unittest.TestCase):
         honey_row = next(r for r in list_stock(self.mid) if r["id"] == self.honey_id)
         self.assertTrue(honey_row["photo_version"])
 
-        # Owner sees photo (private cache since unlisted)
+        # Owner sees photo (private cache since unlisted, server-encoded WebP/JPEG)
         r_owner = self.owner_il.get(f"/sku-photo/{self.honey_id}?v={honey_row['photo_version']}")
         self.assertEqual(r_owner.status_code, 200)
-        self.assertEqual(r_owner.headers.get("content-type"), "image/png")
+        self.assertIn(r_owner.headers.get("content-type"), ("image/webp", "image/jpeg"))
         self.assertIn("private", r_owner.headers.get("cache-control", ""))
+        self.assertEqual(r_owner.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r_owner.headers.get("content-security-policy"), "default-src 'none'")
 
         # Anonymous user cannot view unlisted SKU photo
         r_anon_hidden = self.anon_il.get(f"/sku-photo/{self.honey_id}")

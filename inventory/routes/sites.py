@@ -16,6 +16,7 @@ from inventory.sites import (
     delete_site_media,
     get_public_site_by_slug,
     get_site_media_blob,
+    get_site_media_usage,
     get_site_settings,
     list_site_inquiries,
     list_site_marketplaces,
@@ -25,9 +26,14 @@ from inventory.sites import (
     save_site_settings,
     submit_site_inquiry,
     update_site_inquiry_status,
+    update_site_media,
 )
-from inventory.stock import MAX_PHOTO_BYTES
 from inventory.web import Ctx, NeedsLogin, _resolve_ctx, render, require, templates
+from shared.media import (
+    RAW_MAX_IMAGE_BYTES,
+    build_media_response_headers,
+    etag_matches,
+)
 from shared.web import safe_redirect
 
 router = APIRouter()
@@ -50,17 +56,10 @@ def _form_checked(value: object) -> bool:
     return str(value or "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _etag_matches(if_none_match: str, etag: str) -> bool:
-    if not if_none_match or not etag:
-        return False
-    target = etag.strip().removeprefix("W/").strip()
-    for token in if_none_match.split(","):
-        cand = token.strip()
-        if cand == "*":
-            return True
-        if cand.removeprefix("W/").strip() == target:
-            return True
-    return False
+def _wants_json(request: Request) -> bool:
+    accept = (request.headers.get("accept") or "").lower()
+    xrw = (request.headers.get("x-requested-with") or "").strip().lower()
+    return "application/json" in accept or xrw == "fetch"
 
 
 def _redirect_website(msg: str):
@@ -77,6 +76,7 @@ def website_admin_page(
     slug = (site.get("shop_slug") or "").strip()
     base = _base_url(request)
     media = list_site_media(ctx.merchant_id)
+    usage = get_site_media_usage(ctx.merchant_id)
     return render(
         request,
         "website_admin.html",
@@ -90,6 +90,8 @@ def website_admin_page(
         logo_media=media["logo"],
         hero_media=media["hero"],
         gallery_media=media["gallery"],
+        media_usage_bytes=usage["media_usage_bytes"],
+        media_quota_bytes=usage["media_quota_bytes"],
         marketplaces=list_site_marketplaces(ctx.merchant_id),
         inquiries=list_site_inquiries(ctx.merchant_id),
         new_inquiry_count=count_new_site_inquiries(ctx.merchant_id),
@@ -142,18 +144,111 @@ async def website_save_settings(
 
 @router.post("/website/media")
 async def website_upload_media(
+    request: Request,
     slot: str = Form(""),
     caption: str = Form(""),
+    alt_text: str = Form(""),
+    focal_x: str = Form(""),
+    focal_y: str = Form(""),
+    fit_mode: str = Form(""),
     photo_file: UploadFile | None = File(None),
     ctx: Ctx = Depends(require("website")),
 ):
+    wants_json = _wants_json(request)
     try:
         if photo_file is None or not photo_file.filename:
             raise ValueError("Please choose an image file to upload.")
-        raw_bytes = await photo_file.read(MAX_PHOTO_BYTES + 1)
-        saved = save_site_media(ctx.merchant_id, slot, raw_bytes, caption=caption)
+        raw_bytes = await photo_file.read(RAW_MAX_IMAGE_BYTES + 1)
+        saved = save_site_media(
+            ctx.merchant_id,
+            slot,
+            raw_bytes,
+            caption=caption,
+            focal_x=focal_x if focal_x.strip() else 50.0,
+            focal_y=focal_y if focal_y.strip() else 50.0,
+            fit_mode=fit_mode if fit_mode.strip() else None,
+            alt_text=alt_text,
+        )
+        if wants_json:
+            return JSONResponse({"ok": True, "media": saved})
         msg = f"Uploaded {saved['slot']} image."
     except ValueError as exc:
+        if wants_json:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.post("/website/media/{media_id}/update")
+async def website_update_media(
+    request: Request,
+    media_id: int,
+    ctx: Ctx = Depends(require("website")),
+):
+    wants_json = _wants_json(request)
+    content_type = (request.headers.get("content-type") or "").lower()
+    focal_x = None
+    focal_y = None
+    fit_mode = None
+    caption = None
+    alt_text = None
+    raw_photo: bytes | None = None
+    try:
+        if "application/json" in content_type:
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise ValueError("Invalid JSON request body.") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid update payload.")
+            if "focal_x" in payload:
+                focal_x = payload.get("focal_x")
+            if "focal_y" in payload:
+                focal_y = payload.get("focal_y")
+            if "fit_mode" in payload:
+                fit_mode = payload.get("fit_mode")
+            if "caption" in payload:
+                caption = str(payload.get("caption") or "")
+            if "alt_text" in payload:
+                alt_text = str(payload.get("alt_text") or "")
+        else:
+            form = await request.form()
+            if "focal_x" in form:
+                focal_x = form.get("focal_x")
+            if "focal_y" in form:
+                focal_y = form.get("focal_y")
+            if "fit_mode" in form:
+                fit_mode = str(form.get("fit_mode") or "")
+            if "caption" in form:
+                caption = str(form.get("caption") or "")
+            if "alt_text" in form:
+                alt_text = str(form.get("alt_text") or "")
+            upload = form.get("photo_file")
+            if upload is not None and hasattr(upload, "read"):
+                filename = getattr(upload, "filename", "") or ""
+                chunk = await upload.read(RAW_MAX_IMAGE_BYTES + 1)
+                if chunk:
+                    raw_photo = chunk
+                elif filename:
+                    raise ValueError("Uploaded image file is empty.")
+
+        updated = update_site_media(
+            ctx.merchant_id,
+            media_id,
+            focal_x=focal_x,
+            focal_y=focal_y,
+            fit_mode=fit_mode,
+            caption=caption,
+            alt_text=alt_text,
+            data=raw_photo,
+        )
+        if wants_json:
+            return JSONResponse({"ok": True, "media": updated})
+        msg = f"Updated {updated['slot']} image."
+    except ValueError as exc:
+        if wants_json:
+            status_code = 404 if "not found" in str(exc).lower() else 400
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
         msg = f"Error: {exc}"
     return _redirect_website(msg)
 
@@ -213,7 +308,7 @@ def public_farm_site(request: Request, slug: str):
         raise HTTPException(status_code=404, detail="Farm website not found.")
     etag = data["etag"]
     cache_ctrl = "public, max-age=60, stale-while-revalidate=300"
-    if _etag_matches(request.headers.get("if-none-match") or "", etag):
+    if etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cache_ctrl})
 
     site = data["site"]
@@ -261,9 +356,9 @@ def site_media_get(request: Request, media_id: int, v: str = ""):
         )
     else:
         cache_ctrl = "private, no-cache"
-    headers = {"Cache-Control": cache_ctrl}
-    if version:
-        headers["ETag"] = f'"{version}"'
+    headers = build_media_response_headers(version, cache_ctrl)
+    if version and etag_matches(request.headers.get("if-none-match"), version):
+        return Response(status_code=304, headers=headers)
     return Response(
         content=bytes(media["data"]),
         media_type=str(media["content_type"]),

@@ -18,6 +18,17 @@
   <link rel="stylesheet" href="{{ asset('style.css') }}">
 </head>
 <body class="fsite-body">
+{% macro sku_placeholder(name, category, cls='sku-ph-card', show_cat=true) -%}
+{%- set _alpha = 'abcdefghijklmnopqrstuvwxyz0123456789' -%}
+{%- set _key = ((category or name or 'farm')|string)|lower|trim -%}
+{%- set _c0 = _alpha.find(_key[0:1]) if _key|length >= 1 else 0 -%}
+{%- set _c1 = _alpha.find(_key[1:2]) if _key|length >= 2 else 0 -%}
+{%- set _c2 = _alpha.find(_key[-1:]) if _key|length >= 1 else 0 -%}
+{%- set _idx = ((_c0 + 1) + (_c1 + 2) * 3 + (_c2 + 3) * 7 + (_key|length) * 5) % 8 -%}
+{%- set _words = ((name or category or 'FP')|string).strip().split() -%}
+{%- set _mono = (_words[0][0:1] ~ _words[1][0:1])|upper if _words|length >= 2 else ((_words[0][0:2] if _words else 'FP')|upper) -%}
+<span class="{{ cls }} sku-ph sku-ph-{{ _idx }}" aria-hidden="true"><span class="sku-ph-mono">{{ _mono }}</span>{% if show_cat and category %}<span class="sku-ph-cat">{{ category }}</span>{% endif %}</span>
+{%- endmacro %}
 {% set _has_about = (site.about_paragraphs or site.about_body or site.highlights) %}
 {% set _has_shop = (site.show_shop_preview and shop_products) %}
 {% set _has_markets = (site.farm_address or site.farm_hours or site.maps_url or (site.show_markets and public_markets)) %}
@@ -38,7 +49,7 @@
     <div class="fsite-container fsite-header-inner">
       <a href="#top" class="fsite-brand">
         {% if logo_media %}
-        <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="{{ _farm_name }}" class="fsite-logo">
+        <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="{{ logo_media.alt_text or logo_media.caption or _farm_name }}" class="fsite-logo" style="object-position: {{ logo_media.focal_x|default(50) }}% {{ logo_media.focal_y|default(50) }}%; object-fit: {{ logo_media.fit_mode|default('contain') }};">
         {% endif %}
         <span class="fsite-brand-name">{{ _farm_name }}</span>
       </a>
@@ -57,7 +68,7 @@
     {% set _hero_style = site.hero_style or 'banner' %}
     {% if hero_media and _hero_style == 'banner' %}
     <section class="fsite-hero fsite-hero-banner">
-      <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.caption or _farm_name }}" class="fsite-hero-bg">
+      <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.alt_text or hero_media.caption or _farm_name }}" class="fsite-hero-bg" style="object-position: {{ hero_media.focal_x|default(50) }}% {{ hero_media.focal_y|default(50) }}%; object-fit: {{ hero_media.fit_mode|default('cover') }};">
       <div class="fsite-container fsite-hero-inner">
         <div class="fsite-hero-copy">
           <h1 class="fsite-hero-title">{{ _farm_name }}</h1>
@@ -80,7 +91,7 @@
     {% elif hero_media and _hero_style == 'above' %}
     <section class="fsite-hero fsite-hero-above">
       <div class="fsite-hero-strip">
-        <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.caption or _farm_name }}" class="fsite-hero-strip-img">
+        <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.alt_text or hero_media.caption or _farm_name }}" class="fsite-hero-strip-img" style="object-position: {{ hero_media.focal_x|default(50) }}% {{ hero_media.focal_y|default(50) }}%; object-fit: {{ hero_media.fit_mode|default('cover') }};">
       </div>
       <div class="fsite-container fsite-hero-inner fsite-hero-above-copy">
         <div class="fsite-hero-copy">
@@ -122,7 +133,7 @@
         </div>
         {% if hero_media %}
         <div class="fsite-hero-media">
-          <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.caption or _farm_name }}" class="fsite-hero-img">
+          <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.alt_text or hero_media.caption or _farm_name }}" class="fsite-hero-img" style="object-position: {{ hero_media.focal_x|default(50) }}% {{ hero_media.focal_y|default(50) }}%; object-fit: {{ hero_media.fit_mode|default('cover') }};">
         </div>
         {% endif %}
       </div>
@@ -170,11 +181,13 @@
         <div class="fsite-shop-grid">
           {% for p in shop_products[:6] %}
           <article class="fsite-prod-card">
-            {% if p.photo_version %}
             <div class="fsite-prod-media">
-              <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.name }}" loading="lazy">
+              {% if p.photo_version %}
+              <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.name }}" loading="lazy" style="object-position: {{ p.photo_focal_x|default(50) }}% {{ p.photo_focal_y|default(50) }}%; object-fit: {{ p.photo_fit_mode|default('cover') }};">
+              {% else %}
+              {{ sku_placeholder(p.name, p.category, 'sku-ph-card', true) }}
+              {% endif %}
             </div>
-            {% endif %}
             <div class="fsite-prod-body">
               {% if p.category %}<span class="fsite-prod-cat">{{ p.category }}</span>{% endif %}
               <h3 class="fsite-prod-name">{{ p.name }}{% if p.variant_name %} · {{ p.variant_name }}{% endif %}</h3>
@@ -202,7 +215,7 @@
         <div class="fsite-gallery-grid">
           {% for item in gallery_media %}
           <figure class="fsite-gallery-item">
-            <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.caption or _farm_name }}" loading="lazy">
+            <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.alt_text or item.caption or _farm_name }}" loading="lazy" style="object-position: {{ item.focal_x|default(50) }}% {{ item.focal_y|default(50) }}%; object-fit: {{ item.fit_mode|default('cover') }};">
             {% if item.caption %}
             <figcaption>{{ item.caption }}</figcaption>
             {% endif %}
