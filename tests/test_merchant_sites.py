@@ -21,14 +21,19 @@ from inventory.marketplaces import archive_marketplace, save_marketplace
 from inventory.merchants import MANAGER, OWNER, STAFF, add_member
 from inventory.shop import save_shop_settings
 from inventory.sites import (
+    DEFAULT_SECTION_ORDER,
+    SECTION_META,
     STAT_FIELDS,
+    build_sku_promo_fields,
     get_public_site_by_slug,
     get_site_daily_stats_summary,
     get_site_settings,
     is_bot_user_agent,
     list_merchant_sites_for_admin,
+    list_shop_products_for_website_admin,
     list_site_media,
     list_site_subscribers,
+    normalize_section_order,
     record_site_stat,
     reset_subscribe_rate_limits,
     save_site_settings,
@@ -2522,6 +2527,486 @@ class MerchantSitesTest(unittest.TestCase):
         self.assertEqual(r_admin.context["site_stats"], summary_30)
         self.assertIn("Site Activity", r_admin.text)
         self.assertIn(five_days_ago, r_admin.text)
+
+    def test_section_order_reorder_reset_normalization_etag_and_access(self):
+        # 1. Pure normalization edge cases
+        self.assertEqual(normalize_section_order(None), list(DEFAULT_SECTION_ORDER))
+        self.assertEqual(normalize_section_order(""), list(DEFAULT_SECTION_ORDER))
+        self.assertEqual(normalize_section_order("not-valid-json"), list(DEFAULT_SECTION_ORDER))
+        self.assertEqual(normalize_section_order([]), list(DEFAULT_SECTION_ORDER))
+        self.assertEqual(
+            normalize_section_order(["products", "bogus", "products", "contact"]),
+            [
+                "products",
+                "contact",
+                "about",
+                "seasonal_drops",
+                "gallery",
+                "markets",
+                "faq",
+                "drops",
+            ],
+        )
+        self.assertEqual(
+            normalize_section_order('["faq", "about", "faq", "unknown"]'),
+            [
+                "faq",
+                "about",
+                "products",
+                "seasonal_drops",
+                "gallery",
+                "markets",
+                "drops",
+                "contact",
+            ],
+        )
+
+        # 2. Seed site with multiple visible sections (about, products, markets, faq, contact)
+        _insert_sku(
+            self.mid,
+            name="Pasture Eggs",
+            sku_code="SEC-EGG-1",
+            price_cents=700,
+            on_hand=10,
+            listed_on_shop=1,
+        )
+        mp_id = save_marketplace(self.mid, "Saturday Valley Market", location="Town Square")
+        self.owner_il.post(
+            "/website/markets",
+            data={f"show_on_site_{mp_id}": "1", f"schedule_{mp_id}": "Sat 8am"},
+        )
+        slug = self._enable_site(
+            slug="section-order-farm",
+            extra={
+                "faq_q": ["Do you deliver?"],
+                "faq_a": ["Pickup at the farm stand and Saturday market."],
+            },
+        )
+
+        # GET /website exposes section_order, section_meta, and shop_admin_products
+        r_admin = self.owner_il.get("/website")
+        self.assertEqual(r_admin.status_code, 200)
+        self.assertEqual(r_admin.context["section_order"], list(DEFAULT_SECTION_ORDER))
+        self.assertEqual(r_admin.context["section_meta"], SECTION_META)
+        self.assertEqual(len(r_admin.context["shop_admin_products"]), 1)
+
+        r_pub_initial = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub_initial.status_code, 200)
+        etag_initial = r_pub_initial.headers.get("etag")
+        self.assertTrue(etag_initial)
+        self.assertEqual(
+            r_pub_initial.context["site"]["section_order"],
+            list(DEFAULT_SECTION_ORDER),
+        )
+
+        # 3. Staff rejected & cross-tenant isolated
+        r_staff = self.staff_il.post(
+            "/website/sections/reorder",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={"sections": ["contact", "about"]},
+        )
+        self.assertIn(r_staff.status_code, (303, 403))
+        self.assertEqual(
+            get_site_settings(self.mid)["section_order"],
+            list(DEFAULT_SECTION_ORDER),
+        )
+
+        r_other = self.other_il.post(
+            "/website/sections/reorder",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={"sections": ["contact", "products"]},
+        )
+        self.assertEqual(r_other.status_code, 200)
+        self.assertEqual(
+            get_site_settings(self.mid)["section_order"],
+            list(DEFAULT_SECTION_ORDER),
+        )
+        self.assertEqual(
+            get_site_settings(self.other_mid)["section_order"][:2],
+            ["contact", "products"],
+        )
+
+        # 4. Manager/Owner JSON reorder with duplicates & invalid keys normalizes cleanly
+        r_reord = self.mgr_il.post(
+            "/website/sections/reorder",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={"sections": ["products", "markets", "bogus", "about", "products"]},
+        )
+        self.assertEqual(r_reord.status_code, 200, r_reord.text)
+        expected_custom = [
+            "products",
+            "markets",
+            "about",
+            "seasonal_drops",
+            "gallery",
+            "faq",
+            "drops",
+            "contact",
+        ]
+        self.assertEqual(
+            r_reord.json(),
+            {"ok": True, "section_order": expected_custom},
+        )
+
+        # Saving /website/settings must preserve custom section_order
+        self._enable_site(
+            slug=slug,
+            extra={
+                "faq_q": ["Do you deliver?"],
+                "faq_a": ["Pickup at the farm stand and Saturday market."],
+            },
+        )
+        self.assertEqual(get_site_settings(self.mid)["section_order"], expected_custom)
+
+        # ETag invalidated and rendered HTML order on /f/{slug} reflects custom order
+        r_pub_reord = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub_reord.status_code, 200)
+        etag_reord = r_pub_reord.headers.get("etag")
+        self.assertNotEqual(etag_initial, etag_reord)
+        self.assertEqual(r_pub_reord.context["site"]["section_order"], expected_custom)
+        self.assertLess(
+            r_pub_reord.text.index('id="products"'),
+            r_pub_reord.text.index('id="markets"'),
+        )
+        self.assertLess(
+            r_pub_reord.text.index('id="markets"'),
+            r_pub_reord.text.index('id="about"'),
+        )
+
+        # 5. Form POST reorder returns 303 redirect and updates order
+        r_form = self.owner_il.post(
+            "/website/sections/reorder",
+            data={"sections": "faq,about"},
+        )
+        self.assertEqual(r_form.status_code, 303)
+        self.assertEqual(get_site_settings(self.mid)["section_order"][:2], ["faq", "about"])
+
+        # 6. Reset via JSON restores default order and invalidates ETag
+        r_reset = self.owner_il.post(
+            "/website/sections/reorder",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={"reset": True},
+        )
+        self.assertEqual(r_reset.status_code, 200)
+        self.assertEqual(
+            r_reset.json(),
+            {"ok": True, "section_order": list(DEFAULT_SECTION_ORDER)},
+        )
+        r_pub_reset = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub_reset.status_code, 200)
+        self.assertNotEqual(etag_reord, r_pub_reset.headers.get("etag"))
+        self.assertLess(
+            r_pub_reset.text.index('id="about"'),
+            r_pub_reset.text.index('id="products"'),
+        )
+
+        # Reset via form POST returns 303
+        self.owner_il.post("/website/sections/reorder", data={"sections": "contact,about"})
+        r_reset_form = self.owner_il.post("/website/sections/reorder", data={"reset": "1"})
+        self.assertEqual(r_reset_form.status_code, 303)
+        self.assertEqual(
+            get_site_settings(self.mid)["section_order"],
+            list(DEFAULT_SECTION_ORDER),
+        )
+
+    def test_product_reorder_survives_preview_limit_and_cross_tenant(self):
+        sku_apple = _insert_sku(
+            self.mid, name="Apple Butter", sku_code="ORD-A", price_cents=800, on_hand=5, category="Pantry", listed_on_shop=1
+        )
+        sku_berry = _insert_sku(
+            self.mid, name="Berry Jam", sku_code="ORD-B", price_cents=900, on_hand=5, category="Pantry", listed_on_shop=1
+        )
+        sku_cherry = _insert_sku(
+            self.mid, name="Cherry Syrup", sku_code="ORD-C", price_cents=1000, on_hand=5, category="Pantry", listed_on_shop=1
+        )
+        sku_date = _insert_sku(
+            self.mid, name="Date Honey", sku_code="ORD-D", price_cents=1100, on_hand=5, category="Pantry", listed_on_shop=1
+        )
+        sku_elder = _insert_sku(
+            self.mid, name="Elderberry Tonic", sku_code="ORD-E", price_cents=1200, on_hand=5, category="Pantry", listed_on_shop=1
+        )
+        sku_oos = _insert_sku(
+            self.mid, name="Fig Jam Zero Stock", sku_code="ORD-F", price_cents=950, on_hand=0, category="Pantry", listed_on_shop=1
+        )
+        _insert_sku(
+            self.mid, name="Unlisted Secret", sku_code="ORD-U", price_cents=500, on_hand=5, category="Pantry", listed_on_shop=0
+        )
+        _insert_sku(
+            self.mid, name="Card Fee", sku_code="ORD-FEE", price_cents=100, on_hand=5, category="Pantry", item_type="fee", listed_on_shop=1
+        )
+        other_sku = _insert_sku(
+            self.other_mid, name="Other Farm Eggs", sku_code="ORD-OTH", price_cents=600, on_hand=5, listed_on_shop=1
+        )
+
+        slug = self._enable_site(slug="product-order-farm", extra={"preview_limit": "3"})
+
+        # Website admin list includes ALL 6 active listed non-fee SKUs (including 0-stock)
+        admin_products = list_shop_products_for_website_admin(self.mid)
+        self.assertEqual(len(admin_products), 6)
+        self.assertIn(sku_oos, [p["id"] for p in admin_products])
+
+        # Default public preview (limit=3) shows alphabetical first 3 in-stock items
+        r_pub_before = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub_before.status_code, 200)
+        etag_before = r_pub_before.headers.get("etag")
+        self.assertEqual(
+            [p["name"] for p in r_pub_before.context["shop_products"]],
+            ["Apple Butter", "Berry Jam", "Cherry Syrup"],
+        )
+
+        # Staff rejected
+        r_staff = self.staff_il.post(
+            "/website/products/reorder",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={"sku_ids": [sku_elder, sku_date]},
+        )
+        self.assertIn(r_staff.status_code, (303, 403))
+
+        # Cross-tenant SKU ID rejected
+        r_cross = self.owner_il.post(
+            "/website/products/reorder",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={"sku_ids": [sku_elder, other_sku]},
+        )
+        self.assertIn(r_cross.status_code, (400, 404))
+        self.assertFalse(r_cross.json()["ok"])
+
+        # Reorder Elderberry, Date, Cherry to top -> must win preview_limit=3 on /f/{slug}
+        r_reord = self.owner_il.post(
+            "/website/products/reorder",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={"sku_ids": [sku_elder, sku_date, sku_cherry]},
+        )
+        self.assertEqual(r_reord.status_code, 200, r_reord.text)
+        body = r_reord.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["sku_ids"][:3], [sku_elder, sku_date, sku_cherry])
+        self.assertEqual(len(body["sku_ids"]), 6)
+
+        r_pub_after = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub_after.status_code, 200)
+        self.assertNotEqual(etag_before, r_pub_after.headers.get("etag"))
+        self.assertEqual(
+            [p["name"] for p in r_pub_after.context["shop_products"]],
+            ["Elderberry Tonic", "Date Honey", "Cherry Syrup"],
+        )
+        self.assertLess(
+            r_pub_after.text.index("Elderberry Tonic"),
+            r_pub_after.text.index("Date Honey"),
+        )
+        self.assertLess(
+            r_pub_after.text.index("Date Honey"),
+            r_pub_after.text.index("Cherry Syrup"),
+        )
+        self.assertNotIn("Apple Butter", r_pub_after.text)
+
+        # Form POST reorder returns 303 redirect and updates order
+        r_form = self.mgr_il.post(
+            "/website/products/reorder",
+            data={"sku_ids": f"{sku_berry},{sku_apple}"},
+        )
+        self.assertEqual(r_form.status_code, 303)
+        r_pub_form = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(
+            [p["name"] for p in r_pub_form.context["shop_products"][:2]],
+            ["Berry Jam", "Apple Butter"],
+        )
+
+    def test_sku_site_promo_deals_validation_jsonld_and_etag(self):
+        # 1. Helper unit checks
+        normal = build_sku_promo_fields(1200, "", "Ignored", 800)
+        self.assertEqual(normal["promo_kind"], "")
+        self.assertEqual(normal["promo_badge"], "")
+        self.assertEqual(normal["promo_badge_display"], "")
+        self.assertIsNone(normal["promo_price_cents"])
+        self.assertEqual(normal["effective_price_cents"], 1200)
+        self.assertFalse(normal["has_deal_price"])
+        self.assertEqual(normal["discount_pct"], 0)
+
+        feat = build_sku_promo_fields(1200, "featured", "", None)
+        self.assertEqual(feat["promo_badge_display"], "Featured")
+        self.assertFalse(feat["has_deal_price"])
+
+        deal = build_sku_promo_fields(1200, "hot_deal", "", 900)
+        self.assertEqual(deal["promo_badge_display"], "Hot Deal")
+        self.assertEqual(deal["effective_price_cents"], 900)
+        self.assertEqual(deal["effective_price_dollars"], 9.0)
+        self.assertTrue(deal["has_deal_price"])
+        self.assertEqual(deal["discount_pct"], 25)
+
+        long_badge = build_sku_promo_fields(1000, "hot_deal", "X" * 50, 1500)
+        self.assertEqual(len(long_badge["promo_badge"]), 32)
+        self.assertEqual(long_badge["effective_price_cents"], 1000)
+        self.assertFalse(long_badge["has_deal_price"])
+        self.assertEqual(long_badge["discount_pct"], 0)
+
+        # 2. Seed products & enable site
+        honey_id = _insert_sku(
+            self.mid, name="Raw Honey", sku_code="PRM-H", price_cents=1200, on_hand=8, category="Honey", listed_on_shop=1
+        )
+        eggs_id = _insert_sku(
+            self.mid, name="Pasture Eggs", sku_code="PRM-E", price_cents=800, on_hand=12, category="Eggs", listed_on_shop=1
+        )
+        other_sku_id = _insert_sku(
+            self.other_mid, name="Other SKU", sku_code="PRM-O", price_cents=1000, on_hand=5, listed_on_shop=1
+        )
+        slug = self._enable_site(slug="promo-deals-farm")
+
+        r_pub_0 = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub_0.status_code, 200)
+        etag_0 = r_pub_0.headers.get("etag")
+        self.assertFalse(r_pub_0.context["has_hot_deals"])
+        self.assertFalse(r_pub_0.context["has_featured"])
+
+        # 3. Access control & cross-tenant 404
+        r_staff = self.staff_il.post(
+            f"/website/products/{honey_id}/promo",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={"promo_kind": "hot_deal", "promo_badge": "Deal", "promo_price_dollars": "9.00"},
+        )
+        self.assertIn(r_staff.status_code, (303, 403))
+
+        r_cross = self.owner_il.post(
+            f"/website/products/{other_sku_id}/promo",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={"promo_kind": "hot_deal", "promo_badge": "Stolen", "promo_price_dollars": "5.00"},
+        )
+        self.assertEqual(r_cross.status_code, 404)
+        self.assertFalse(r_cross.json()["ok"])
+
+        # 4. Validation rejects invalid promo_kind, negative, >= regular price, NaN/Inf/non-numeric
+        for bad_payload in (
+            {"promo_kind": "bogus", "promo_badge": "", "promo_price_dollars": ""},
+            {"promo_kind": "hot_deal", "promo_badge": "Bad", "promo_price_dollars": "-1.00"},
+            {"promo_kind": "hot_deal", "promo_badge": "Bad", "promo_price_dollars": "12.00"},
+            {"promo_kind": "hot_deal", "promo_badge": "Bad", "promo_price_dollars": "14.50"},
+            {"promo_kind": "hot_deal", "promo_badge": "Bad", "promo_price_dollars": "NaN"},
+            {"promo_kind": "hot_deal", "promo_badge": "Bad", "promo_price_dollars": "Infinity"},
+            {"promo_kind": "hot_deal", "promo_badge": "Bad", "promo_price_dollars": "not-a-price"},
+        ):
+            r_bad = self.owner_il.post(
+                f"/website/products/{honey_id}/promo",
+                headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+                json=bad_payload,
+            )
+            self.assertEqual(r_bad.status_code, 400, f"Expected 400 for {bad_payload}: {r_bad.text}")
+            self.assertFalse(r_bad.json()["ok"])
+
+        # 5. Featured without deal price on Eggs
+        r_feat = self.owner_il.post(
+            f"/website/products/{eggs_id}/promo",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={
+                "promo_kind": "featured",
+                "promo_badge": "Farm Favorite",
+                "promo_price_dollars": "",
+            },
+        )
+        self.assertEqual(r_feat.status_code, 200, r_feat.text)
+        feat_prod = r_feat.json()["product"]
+        self.assertEqual(feat_prod["promo_kind"], "featured")
+        self.assertEqual(feat_prod["promo_badge_display"], "Farm Favorite")
+        self.assertFalse(feat_prod["has_deal_price"])
+        self.assertEqual(feat_prod["effective_price_cents"], 800)
+
+        # 6. Hot Deal with Clearance badge and deal price on Honey
+        r_deal = self.mgr_il.post(
+            f"/website/products/{honey_id}/promo",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={
+                "promo_kind": "hot_deal",
+                "promo_badge": "Clearance",
+                "promo_price_dollars": "9.00",
+            },
+        )
+        self.assertEqual(r_deal.status_code, 200, r_deal.text)
+        deal_prod = r_deal.json()["product"]
+        self.assertEqual(deal_prod["promo_kind"], "hot_deal")
+        self.assertEqual(deal_prod["promo_badge"], "Clearance")
+        self.assertEqual(deal_prod["promo_badge_display"], "Clearance")
+        self.assertEqual(deal_prod["price_cents"], 1200)
+        self.assertEqual(deal_prod["promo_price_cents"], 900)
+        self.assertEqual(deal_prod["effective_price_cents"], 900)
+        self.assertEqual(deal_prod["effective_price_dollars"], 9.0)
+        self.assertTrue(deal_prod["has_deal_price"])
+        self.assertEqual(deal_prod["discount_pct"], 25)
+
+        # Regular skus.price_cents remains untouched in DB
+        conn = get_connection()
+        try:
+            sku_row = conn.execute(
+                "SELECT price_cents, promo_kind, promo_badge, promo_price_cents FROM skus WHERE id = ?",
+                (honey_id,),
+            ).fetchone()
+            self.assertEqual(int(sku_row["price_cents"]), 1200)
+            self.assertEqual(sku_row["promo_kind"], "hot_deal")
+            self.assertEqual(sku_row["promo_badge"], "Clearance")
+            self.assertEqual(int(sku_row["promo_price_cents"]), 900)
+        finally:
+            conn.close()
+
+        # 7. Public /f/{slug}: ETag invalidated, flags True, JSON-LD Offer uses effective deal price
+        r_pub_1 = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub_1.status_code, 200)
+        etag_1 = r_pub_1.headers.get("etag")
+        self.assertNotEqual(etag_0, etag_1)
+        self.assertTrue(r_pub_1.context["has_hot_deals"])
+        self.assertTrue(r_pub_1.context["has_featured"])
+
+        ld_data = json.loads(r_pub_1.context["json_ld_json"].replace("<\\/", "</"))
+        offers_by_name = {
+            o["itemOffered"]["name"]: o["price"]
+            for o in ld_data.get("makesOffer", [])
+        }
+        self.assertEqual(offers_by_name["Raw Honey"], "9.00")
+        self.assertEqual(offers_by_name["Pasture Eggs"], "8.00")
+
+        # 8. Reset Honey back to Normal clears promo_badge & promo_price_cents, updates ETag & JSON-LD
+        r_clear = self.owner_il.post(
+            f"/website/products/{honey_id}/promo",
+            headers={"Accept": "application/json", "X-Requested-With": "fetch"},
+            json={
+                "promo_kind": "",
+                "promo_badge": "Should Clear",
+                "promo_price_dollars": "5.00",
+            },
+        )
+        self.assertEqual(r_clear.status_code, 200, r_clear.text)
+        cleared = r_clear.json()["product"]
+        self.assertEqual(cleared["promo_kind"], "")
+        self.assertEqual(cleared["promo_badge"], "")
+        self.assertIsNone(cleared["promo_price_cents"])
+        self.assertEqual(cleared["effective_price_cents"], 1200)
+        self.assertFalse(cleared["has_deal_price"])
+
+        r_pub_2 = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub_2.status_code, 200)
+        self.assertNotEqual(etag_1, r_pub_2.headers.get("etag"))
+        self.assertFalse(r_pub_2.context["has_hot_deals"])
+        self.assertTrue(r_pub_2.context["has_featured"])
+        ld_data_2 = json.loads(r_pub_2.context["json_ld_json"].replace("<\\/", "</"))
+        offers_by_name_2 = {
+            o["itemOffered"]["name"]: o["price"]
+            for o in ld_data_2.get("makesOffer", [])
+        }
+        self.assertEqual(offers_by_name_2["Raw Honey"], "12.00")
+
+        # 9. Form POST returns 303 redirect and persists promo
+        r_form_promo = self.owner_il.post(
+            f"/website/products/{honey_id}/promo",
+            data={
+                "promo_kind": "hot_deal",
+                "promo_badge": "Weekend Deal",
+                "promo_price_dollars": "10.50",
+            },
+        )
+        self.assertEqual(r_form_promo.status_code, 303)
+        refreshed = next(
+            p for p in list_shop_products_for_website_admin(self.mid) if p["id"] == honey_id
+        )
+        self.assertEqual(refreshed["promo_kind"], "hot_deal")
+        self.assertEqual(refreshed["promo_badge_display"], "Weekend Deal")
+        self.assertEqual(refreshed["promo_price_cents"], 1050)
 
 
 if __name__ == "__main__":

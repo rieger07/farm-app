@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import hmac
 import json
@@ -46,6 +47,44 @@ SITE_HERO_STYLES: dict[str, str] = {
     "above": "Wide banner above intro",
     "split": "Split side-by-side",
 }
+DEFAULT_SECTION_ORDER: tuple[str, ...] = (
+    "about",
+    "products",
+    "seasonal_drops",
+    "gallery",
+    "markets",
+    "faq",
+    "drops",
+    "contact",
+)
+SECTION_META: dict[str, dict[str, str]] = {
+    "about": {"label": "About / Our Story", "anchor": "about", "nav_label": "About"},
+    "products": {
+        "label": "Available Now (Sale Items)",
+        "anchor": "products",
+        "nav_label": "Products",
+    },
+    "seasonal_drops": {
+        "label": "Seasonal Pre-Orders & Picking Drops",
+        "anchor": "seasonal-drops",
+        "nav_label": "Seasonal Drops",
+    },
+    "gallery": {"label": "Photo Gallery", "anchor": "gallery", "nav_label": "Gallery"},
+    "markets": {
+        "label": "Where to Find Us & Markets",
+        "anchor": "markets",
+        "nav_label": "Markets",
+    },
+    "faq": {"label": "FAQ", "anchor": "faq", "nav_label": "FAQ"},
+    "drops": {
+        "label": "Drop-Alert Mailing List",
+        "anchor": "drops",
+        "nav_label": "Drop Alerts",
+    },
+    "contact": {"label": "Contact Us", "anchor": "contact", "nav_label": "Contact"},
+}
+PROMO_KINDS: tuple[str, ...] = ("", "featured", "hot_deal")
+MAX_PROMO_BADGE_LEN = 32
 SITE_MEDIA_SLOTS = ("logo", "hero", "gallery")
 MAX_GALLERY_MEDIA = 6
 MAX_HIGHLIGHTS = 12
@@ -300,6 +339,99 @@ def _split_paragraphs(body: str) -> list[str]:
     return [p.strip() for p in re.split(r"(?:\r?\n\s*){2,}", txt) if p.strip()]
 
 
+def normalize_section_order(raw: object) -> list[str]:
+    """Normalize a section order list or JSON string against DEFAULT_SECTION_ORDER."""
+    items: list = []
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if cleaned:
+            try:
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, list):
+                    items = parsed
+            except (TypeError, ValueError):
+                items = []
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+
+    valid_set = set(DEFAULT_SECTION_ORDER)
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for entry in items:
+        key = str(entry or "").strip().lower()
+        if key in valid_set and key not in seen:
+            seen.add(key)
+            ordered.append(key)
+    for key in DEFAULT_SECTION_ORDER:
+        if key not in seen:
+            ordered.append(key)
+    return ordered
+
+
+def build_sku_promo_fields(
+    price_cents: int,
+    promo_kind: str | None,
+    promo_badge: str | None,
+    promo_price_cents: int | None,
+) -> dict:
+    """Compute normalized promotion badge, effective deal price, and discount percentage."""
+    base_cents = int(price_cents or 0)
+    clean_kind = str(promo_kind or "").strip().lower()
+    if clean_kind not in PROMO_KINDS:
+        clean_kind = ""
+
+    if clean_kind == "":
+        clean_badge = ""
+        raw_promo_cents: int | None = None
+    else:
+        clean_badge = str(promo_badge or "").strip()[:MAX_PROMO_BADGE_LEN]
+        raw_promo_cents = None
+        if promo_price_cents is not None and str(promo_price_cents).strip() != "":
+            try:
+                raw_promo_cents = int(promo_price_cents)
+            except (TypeError, ValueError):
+                raw_promo_cents = None
+
+    has_valid_deal = (
+        clean_kind in ("featured", "hot_deal")
+        and raw_promo_cents is not None
+        and 0 <= raw_promo_cents < base_cents
+    )
+    effective_cents = raw_promo_cents if has_valid_deal else base_cents
+    stored_promo_cents = raw_promo_cents if has_valid_deal else None
+    has_deal_price = effective_cents < base_cents
+    discount_pct = (
+        int(round((base_cents - effective_cents) * 100 / base_cents))
+        if (has_deal_price and base_cents > 0)
+        else 0
+    )
+
+    if clean_kind == "":
+        badge_display = ""
+    elif clean_badge:
+        badge_display = clean_badge
+    elif clean_kind == "hot_deal":
+        badge_display = "Hot Deal"
+    else:
+        badge_display = "Featured"
+
+    return {
+        "promo_kind": clean_kind,
+        "promo_badge": clean_badge,
+        "promo_badge_display": badge_display,
+        "promo_price_cents": stored_promo_cents,
+        "promo_price_dollars": (
+            round(stored_promo_cents / 100.0, 2)
+            if stored_promo_cents is not None
+            else None
+        ),
+        "effective_price_cents": effective_cents,
+        "effective_price_dollars": round(effective_cents / 100.0, 2),
+        "has_deal_price": has_deal_price,
+        "discount_pct": discount_pct,
+    }
+
+
 def _bump_site_updated_at(conn: sqlite3.Connection, merchant_id: int, now_iso: str) -> None:
     conn.execute(
         "UPDATE merchant_sites SET updated_at = ? WHERE merchant_id = ?",
@@ -337,6 +469,7 @@ def _site_select_sql(where_clause: str) -> str:
             COALESCE(s.faq_json, '[]') AS faq_json,
             COALESCE(s.preview_limit, 12) AS preview_limit,
             COALESCE(s.show_homestead_drops, 1) AS show_homestead_drops,
+            COALESCE(s.section_order_json, '') AS section_order_json,
             COALESCE(s.suspended_at, '') AS suspended_at,
             COALESCE(s.suspended_reason, '') AS suspended_reason,
             COALESCE(s.updated_at, '') AS updated_at
@@ -406,6 +539,9 @@ def _build_site_dict(row: sqlite3.Row | dict, *, public_view: bool = False) -> d
         ),
         "show_homestead_drops": bool(
             int(row["show_homestead_drops"] if row["show_homestead_drops"] is not None else 1)
+        ),
+        "section_order": normalize_section_order(
+            row["section_order_json"] if "section_order_json" in row.keys() else ""
         ),
         "suspended_at": str(row["suspended_at"] or "").strip(),
         "suspended_reason": str(row["suspended_reason"] or "").strip(),
@@ -724,6 +860,42 @@ def save_site_settings(
     finally:
         conn.close()
     return get_site_settings(merchant_id)
+
+
+def reorder_site_sections(
+    merchant_id: int, sections: list[str] | None
+) -> list[str]:
+    """Validate, normalize, and persist homepage section order for merchant_id."""
+    normalized = (
+        list(DEFAULT_SECTION_ORDER)
+        if not sections
+        else normalize_section_order(sections)
+    )
+    serialized = json.dumps(normalized)
+    now = _now()
+    conn = get_connection()
+    try:
+        m_row = conn.execute(
+            "SELECT id FROM merchants WHERE id = ?",
+            (int(merchant_id),),
+        ).fetchone()
+        if not m_row:
+            raise ValueError("Merchant workspace not found.")
+        conn.execute(
+            """
+            INSERT INTO merchant_sites (
+                merchant_id, section_order_json, updated_at
+            ) VALUES (?, ?, ?)
+            ON CONFLICT(merchant_id) DO UPDATE SET
+                section_order_json = excluded.section_order_json,
+                updated_at = excluded.updated_at
+            """,
+            (int(merchant_id), serialized, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return normalized
 
 
 def list_site_media(merchant_id: int) -> dict:
@@ -1356,6 +1528,49 @@ def _count_in_stock_listed_skus(merchant_id: int) -> int:
         conn.close()
 
 
+def _build_site_product_dict(sr: sqlite3.Row | dict) -> dict:
+    sell_mode = str(sr["sell_mode"] or "unit")
+    raw_on_hand = float(sr["on_hand"] or 0)
+    on_hand = fmt_qty(sr["on_hand"])
+    low_stock_threshold = fmt_qty(sr["low_stock_threshold"])
+    price_cents = int(sr["price_cents"] or 0)
+    name = str(sr["name"] or "").strip()
+    variant = str(sr["variant_name"] or "").strip()
+    promo = build_sku_promo_fields(
+        price_cents,
+        sr["promo_kind"],
+        sr["promo_badge"],
+        sr["promo_price_cents"],
+    )
+    return {
+        "id": int(sr["id"]),
+        "name": name,
+        "variant_name": variant,
+        "label": name + (f" · {variant}" if variant else ""),
+        "category": str(sr["category"] or "").strip(),
+        "price_cents": price_cents,
+        "price_dollars": round(price_cents / 100.0, 2),
+        "sell_mode": sell_mode,
+        "stock_unit": "lb" if sell_mode == "lb_stock_lb" else "units",
+        "unit_label": "lb" if sell_mode in ("lb_stock_lb", "lb_stock_unit") else "each",
+        "priced_by_weight": sell_mode == "lb_stock_unit",
+        "low_stock_threshold": low_stock_threshold,
+        "photo_version": str(sr["photo_version"] or ""),
+        "photo_focal_x": clamp_focal(sr["photo_focal_x"], default=50.0),
+        "photo_focal_y": clamp_focal(sr["photo_focal_y"], default=50.0),
+        "photo_fit_mode": normalize_fit_mode(sr["photo_fit_mode"], default="cover"),
+        "photo_local_override": (
+            int(sr["photo_local_override"])
+            if sr["photo_local_override"] is not None
+            else 1
+        ),
+        "on_hand": on_hand,
+        "in_stock": raw_on_hand >= 1,
+        "site_sort_order": int(sr["site_sort_order"] or 0),
+        **promo,
+    }
+
+
 def _list_shop_preview_products(
     merchant_id: int, limit: int = DEFAULT_PREVIEW_LIMIT
 ) -> list[dict]:
@@ -1367,6 +1582,10 @@ def _list_shop_preview_products(
             SELECT s.id, s.name, s.variant_name, s.category, s.price_cents,
                    COALESCE(s.sell_mode, 'unit') AS sell_mode,
                    COALESCE(s.low_stock_threshold, 0) AS low_stock_threshold,
+                   COALESCE(s.site_sort_order, 0) AS site_sort_order,
+                   COALESCE(s.promo_kind, '') AS promo_kind,
+                   COALESCE(s.promo_badge, '') AS promo_badge,
+                   s.promo_price_cents,
                    COALESCE(s.photo_version, '') AS photo_version,
                    COALESCE(p.focal_x, 50) AS photo_focal_x,
                    COALESCE(p.focal_y, 50) AS photo_focal_y,
@@ -1382,7 +1601,11 @@ def _list_shop_preview_products(
               AND COALESCE(s.item_type, 'product') != 'fee'
             GROUP BY s.id
             HAVING COALESCE(SUM(l.delta), 0) >= 1
-            ORDER BY s.category ASC, s.name ASC, s.variant_name ASC
+            ORDER BY CASE WHEN COALESCE(s.site_sort_order, 0) > 0 THEN 0 ELSE 1 END,
+                     s.site_sort_order ASC,
+                     s.category ASC,
+                     s.name ASC,
+                     s.variant_name ASC
             LIMIT ?
             """,
             (int(merchant_id), clamped_limit),
@@ -1390,42 +1613,219 @@ def _list_shop_preview_products(
     finally:
         conn.close()
 
-    products: list[dict] = []
-    for sr in rows:
-        sell_mode = str(sr["sell_mode"] or "unit")
-        on_hand = fmt_qty(sr["on_hand"])
-        low_stock_threshold = fmt_qty(sr["low_stock_threshold"])
-        price_cents = int(sr["price_cents"] or 0)
-        name = str(sr["name"] or "").strip()
-        variant = str(sr["variant_name"] or "").strip()
-        products.append(
-            {
-                "id": int(sr["id"]),
-                "name": name,
-                "variant_name": variant,
-                "label": name + (f" · {variant}" if variant else ""),
-                "category": str(sr["category"] or "").strip(),
-                "price_cents": price_cents,
-                "price_dollars": round(price_cents / 100.0, 2),
-                "sell_mode": sell_mode,
-                "stock_unit": "lb" if sell_mode == "lb_stock_lb" else "units",
-                "unit_label": "lb" if sell_mode in ("lb_stock_lb", "lb_stock_unit") else "each",
-                "priced_by_weight": sell_mode == "lb_stock_unit",
-                "low_stock_threshold": low_stock_threshold,
-                "photo_version": str(sr["photo_version"] or ""),
-                "photo_focal_x": clamp_focal(sr["photo_focal_x"], default=50.0),
-                "photo_focal_y": clamp_focal(sr["photo_focal_y"], default=50.0),
-                "photo_fit_mode": normalize_fit_mode(sr["photo_fit_mode"], default="cover"),
-                "photo_local_override": (
-                    int(sr["photo_local_override"])
-                    if sr["photo_local_override"] is not None
-                    else 1
-                ),
-                "on_hand": on_hand,
-                "in_stock": True,
-            }
+    return [_build_site_product_dict(sr) for sr in rows]
+
+
+def list_shop_products_for_website_admin(merchant_id: int) -> list[dict]:
+    """Return all active listed_on_shop SKUs (including 0-stock) ordered by site_sort_order."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT s.id, s.name, s.variant_name, s.category, s.price_cents,
+                   COALESCE(s.sell_mode, 'unit') AS sell_mode,
+                   COALESCE(s.low_stock_threshold, 0) AS low_stock_threshold,
+                   COALESCE(s.site_sort_order, 0) AS site_sort_order,
+                   COALESCE(s.promo_kind, '') AS promo_kind,
+                   COALESCE(s.promo_badge, '') AS promo_badge,
+                   s.promo_price_cents,
+                   COALESCE(s.photo_version, '') AS photo_version,
+                   COALESCE(p.focal_x, 50) AS photo_focal_x,
+                   COALESCE(p.focal_y, 50) AS photo_focal_y,
+                   COALESCE(NULLIF(p.fit_mode, ''), 'cover') AS photo_fit_mode,
+                   COALESCE(p.local_override, 1) AS photo_local_override,
+                   COALESCE(SUM(l.delta), 0) AS on_hand
+            FROM skus s
+            LEFT JOIN stock_ledger l ON l.sku_id = s.id
+            LEFT JOIN sku_photos p ON p.sku_id = s.id
+            WHERE s.merchant_id = ?
+              AND s.active = 1
+              AND COALESCE(s.listed_on_shop, 0) = 1
+              AND COALESCE(s.item_type, 'product') != 'fee'
+            GROUP BY s.id
+            ORDER BY CASE WHEN COALESCE(s.site_sort_order, 0) > 0 THEN 0 ELSE 1 END,
+                     s.site_sort_order ASC,
+                     s.category ASC,
+                     s.name ASC,
+                     s.variant_name ASC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    return [_build_site_product_dict(sr) for sr in rows]
+
+
+def reorder_site_products(merchant_id: int, sku_ids: list[int]) -> list[int]:
+    """Validate and persist site_sort_order (1..N) for listed SKUs of merchant_id."""
+    parsed_ids: list[int] = []
+    seen: set[int] = set()
+    for raw in sku_ids:
+        if isinstance(raw, bool):
+            raise ValueError("Invalid product ID.")
+        try:
+            sid = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid product ID.") from exc
+        if sid <= 0:
+            raise ValueError("Invalid product ID.")
+        if sid not in seen:
+            seen.add(sid)
+            parsed_ids.append(sid)
+    if not parsed_ids:
+        raise ValueError("No products specified.")
+
+    now = _now()
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id
+            FROM skus
+            WHERE merchant_id = ?
+              AND active = 1
+              AND COALESCE(listed_on_shop, 0) = 1
+              AND COALESCE(item_type, 'product') != 'fee'
+            ORDER BY CASE WHEN COALESCE(site_sort_order, 0) > 0 THEN 0 ELSE 1 END,
+                     site_sort_order ASC,
+                     category ASC,
+                     name ASC,
+                     variant_name ASC,
+                     id ASC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+        existing_ids = [int(r["id"]) for r in rows]
+        existing_set = set(existing_ids)
+        for sid in parsed_ids:
+            if sid not in existing_set:
+                raise ValueError("Product not found.")
+
+        final_order = parsed_ids + [sid for sid in existing_ids if sid not in seen]
+        for idx, sid in enumerate(final_order, start=1):
+            conn.execute(
+                """
+                UPDATE skus
+                SET site_sort_order = ?, updated_at = ?
+                WHERE id = ? AND merchant_id = ?
+                """,
+                (idx, now, sid, int(merchant_id)),
+            )
+        _bump_site_updated_at(conn, merchant_id, now)
+        conn.commit()
+    finally:
+        conn.close()
+    return final_order
+
+
+def update_sku_site_promo(
+    merchant_id: int,
+    sku_id: int,
+    promo_kind: str = "",
+    promo_badge: str = "",
+    promo_price_dollars: str | float | None = None,
+) -> dict:
+    """Validate and persist promotion badge and optional deal price for a merchant SKU."""
+    clean_kind = str(promo_kind or "").strip().lower()
+    if clean_kind not in PROMO_KINDS:
+        raise ValueError("Invalid promotion type. Choose normal, featured, or hot_deal.")
+
+    now = _now()
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT id, price_cents
+            FROM skus
+            WHERE id = ? AND merchant_id = ? AND active = 1
+            """,
+            (int(sku_id), int(merchant_id)),
+        ).fetchone()
+        if not row:
+            raise LookupError("Product not found.")
+
+        price_cents = int(row["price_cents"] or 0)
+        if clean_kind == "":
+            clean_badge = ""
+            promo_price_cents: int | None = None
+        else:
+            clean_badge = str(promo_badge or "").strip()[:MAX_PROMO_BADGE_LEN]
+            if isinstance(promo_price_dollars, bool):
+                raise ValueError("Deal price must be a valid dollar amount.")
+            raw_price = (
+                ""
+                if promo_price_dollars is None
+                else str(promo_price_dollars).strip()
+            )
+            if raw_price:
+                if raw_price.startswith("$"):
+                    raw_price = raw_price[1:].strip()
+                try:
+                    dec = Decimal(raw_price)
+                except (InvalidOperation, ValueError) as exc:
+                    raise ValueError("Deal price must be a valid dollar amount.") from exc
+                if not dec.is_finite():
+                    raise ValueError("Deal price must be a valid dollar amount.")
+                cents = int(
+                    (dec * Decimal("100")).quantize(
+                        Decimal("1"), rounding=ROUND_HALF_UP
+                    )
+                )
+                if cents < 0:
+                    raise ValueError("Deal price cannot be negative.")
+                if cents >= price_cents:
+                    raise ValueError(
+                        f"Deal price must be lower than the regular price (${price_cents / 100:.2f})."
+                    )
+                promo_price_cents = cents
+            else:
+                promo_price_cents = None
+
+        conn.execute(
+            """
+            UPDATE skus
+            SET promo_kind = ?, promo_badge = ?, promo_price_cents = ?, updated_at = ?
+            WHERE id = ? AND merchant_id = ?
+            """,
+            (
+                clean_kind,
+                clean_badge,
+                promo_price_cents,
+                now,
+                int(sku_id),
+                int(merchant_id),
+            ),
         )
-    return products
+        _bump_site_updated_at(conn, merchant_id, now)
+        conn.commit()
+
+        updated_row = conn.execute(
+            """
+            SELECT s.id, s.name, s.variant_name, s.category, s.price_cents,
+                   COALESCE(s.sell_mode, 'unit') AS sell_mode,
+                   COALESCE(s.low_stock_threshold, 0) AS low_stock_threshold,
+                   COALESCE(s.site_sort_order, 0) AS site_sort_order,
+                   COALESCE(s.promo_kind, '') AS promo_kind,
+                   COALESCE(s.promo_badge, '') AS promo_badge,
+                   s.promo_price_cents,
+                   COALESCE(s.photo_version, '') AS photo_version,
+                   COALESCE(p.focal_x, 50) AS photo_focal_x,
+                   COALESCE(p.focal_y, 50) AS photo_focal_y,
+                   COALESCE(NULLIF(p.fit_mode, ''), 'cover') AS photo_fit_mode,
+                   COALESCE(p.local_override, 1) AS photo_local_override,
+                   COALESCE(SUM(l.delta), 0) AS on_hand
+            FROM skus s
+            LEFT JOIN stock_ledger l ON l.sku_id = s.id
+            LEFT JOIN sku_photos p ON p.sku_id = s.id
+            WHERE s.id = ? AND s.merchant_id = ?
+            GROUP BY s.id
+            """,
+            (int(sku_id), int(merchant_id)),
+        ).fetchone()
+        return _build_site_product_dict(updated_row)
+    finally:
+        conn.close()
 
 
 def _compute_public_site_etag(
@@ -1461,6 +1861,10 @@ def _compute_public_site_etag(
                 p["id"],
                 p["label"],
                 p["price_cents"],
+                p.get("site_sort_order", 0),
+                p.get("promo_kind", ""),
+                p.get("promo_badge", ""),
+                p.get("effective_price_cents", p["price_cents"]),
                 p["photo_version"],
                 p.get("photo_focal_x", 50.0),
                 p.get("photo_focal_y", 50.0),
@@ -1552,6 +1956,8 @@ def get_public_site_by_slug(
     preview_categories = sorted(
         {p["category"] for p in shop_products if p.get("category")}
     )
+    has_hot_deals = any(p.get("promo_kind") == "hot_deal" for p in shop_products)
+    has_featured = any(p.get("promo_kind") == "featured" for p in shop_products)
     public_markets = list_site_marketplaces(merchant_id, public_only=True) if site["show_markets"] else []
     etag = _compute_public_site_etag(
         site,
@@ -1569,6 +1975,8 @@ def get_public_site_by_slug(
         "gallery_media": media["gallery"],
         "shop_products": shop_products,
         "preview_categories": preview_categories,
+        "has_hot_deals": has_hot_deals,
+        "has_featured": has_featured,
         "total_listed_count": total_listed_count,
         "public_markets": public_markets,
         "homestead_drops": homestead_drops,

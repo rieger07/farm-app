@@ -86,19 +86,24 @@
 
   <!-- Catalog & Cart View -->
   <div id="shop-main">
-    {% if shop.categories|length > 1 %}
+    {% if shop.has_hot_deals or shop.categories|length > 1 %}
     <div class="chips" id="shop-cats">
-      <button type="button" class="chip on" data-cat="" onclick="filterCategory('')">All</button>
+      <button type="button" class="chip on" data-cat="" data-promo-filter="" onclick="filterCatalog('', '')">All</button>
+      {% if shop.has_hot_deals %}
+      <button type="button" class="chip" data-cat="" data-promo-filter="hot_deal" onclick="filterCatalog('', 'hot_deal')">Hot Deals</button>
+      {% endif %}
+      {% if shop.categories|length > 1 %}
       {% for cat in shop.categories %}
-      <button type="button" class="chip" data-cat="{{ cat }}" onclick='filterCategory({{ cat|tojson }})'>{{ cat }}</button>
+      <button type="button" class="chip" data-cat="{{ cat }}" data-promo-filter="" onclick='filterCatalog({{ cat|tojson }}, "")'>{{ cat }}</button>
       {% endfor %}
+      {% endif %}
     </div>
     {% endif %}
 
     {% if shop.products %}
     <div class="shop-grid" id="shop-grid">
       {% for p in shop.products %}
-      <div class="card shop-prod{{ '' if p.in_stock else ' out' }}" data-sku-id="{{ p.id }}" data-cat="{{ p.category or '' }}">
+      <div class="card shop-prod{{ '' if p.in_stock else ' out' }}{{ ' is-hot-deal' if p.promo_kind == 'hot_deal' else (' is-featured' if p.promo_kind == 'featured' else '') }}" data-sku-id="{{ p.id }}" data-cat="{{ p.category or '' }}" data-promo="{{ p.promo_kind or '' }}">
         <div>
           <div class="flex-between mb-sm">
             <small class="muted">{{ p.category or 'Farm Stand' }}</small>
@@ -110,6 +115,15 @@
               <span class="pill green">{{ p.max_order_qty }} in stock</span>
             {% endif %}
           </div>
+          {% if p.promo_badge_display %}
+          <div class="mb-sm">
+            {% if p.promo_kind == 'hot_deal' %}
+              <span class="pill red">{{ p.promo_badge_display }}{% if p.has_deal_price and p.discount_pct > 0 %} · -{{ p.discount_pct }}%{% endif %}</span>
+            {% elif p.promo_kind == 'featured' %}
+              <span class="pill blue">{{ p.promo_badge_display }}{% if p.has_deal_price and p.discount_pct > 0 %} · -{{ p.discount_pct }}%{% endif %}</span>
+            {% endif %}
+          </div>
+          {% endif %}
           <div class="shop-prod-body">
             {% if p.photo_version %}
             <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.label }}" class="shop-prod-img" loading="lazy" style="object-position: {{ p.photo_focal_x|default(50) }}% {{ p.photo_focal_y|default(50) }}%; object-fit: {{ p.photo_fit_mode|default('cover') }};">
@@ -126,7 +140,7 @@
           </div>
         </div>
         <div class="shop-prod-foot">
-          <span class="shop-prod-price">{{ p.price_cents|money }}<small class="inline">/{{ p.unit_label or 'each' }}</small></span>
+          <span class="shop-prod-price">{% if p.has_deal_price %}<s class="fsite-price-strike">${{ '%.2f' % p.price_dollars }}</s> <strong class="fsite-deal-price">${{ '%.2f' % p.effective_price_dollars }}</strong>{% else %}{{ p.price_cents|money }}{% endif %}<small class="inline">/{{ p.unit_label or 'each' }}</small></span>
           <div class="shop-stepper">
             <button type="button" aria-label="Remove one {{ p.label }}" onclick="adjustQty({{ p.id }}, -1)" id="dec-{{ p.id }}" disabled>−</button>
             <span id="qty-{{ p.id }}">0</span>
@@ -262,13 +276,23 @@ function showToast(msg, isErr) {
   el._t = setTimeout(() => { el.hidden = true; }, 5000);
 }
 
-function filterCategory(cat) {
+function filterCatalog(cat, promo) {
+  const wantCat = cat || '';
+  const wantPromo = promo || '';
   document.querySelectorAll('#shop-cats .chip').forEach(ch => {
-    ch.classList.toggle('on', (ch.dataset.cat || '') === cat);
+    const chCat = ch.dataset.cat || '';
+    const chPromo = ch.dataset.promoFilter || '';
+    ch.classList.toggle('on', chCat === wantCat && chPromo === wantPromo);
   });
   document.querySelectorAll('#shop-grid .shop-prod').forEach(card => {
-    card.hidden = Boolean(cat && card.dataset.cat !== cat);
+    const matchCat = !wantCat || card.dataset.cat === wantCat;
+    const matchPromo = !wantPromo || card.dataset.promo === wantPromo;
+    card.hidden = !(matchCat && matchPromo);
   });
+}
+
+function filterCategory(cat) {
+  filterCatalog(cat, '');
 }
 
 function adjustQty(skuId, delta) {
@@ -304,7 +328,7 @@ function renderCart() {
     if (card) card.classList.toggle('in-cart', qty > 0);
     if (qty > 0) {
       const byWeight = Boolean(p.priced_by_weight);
-      const priceCents = Number(p.price_cents || 0);
+      const priceCents = Number(p.effective_price_cents != null ? p.effective_price_cents : (p.price_cents || 0));
       const sub = byWeight ? 0 : qty * priceCents;
       if (byWeight) hasWeightItems = true;
       else hasFixedItems = true;

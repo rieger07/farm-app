@@ -2,6 +2,17 @@
 {% block title %}Website · iron ledger{% endblock %}
 {% block content %}
 {% set slug = site.shop_slug %}
+{% macro sku_placeholder(name, category, cls='sku-thumb') -%}
+{%- set _alpha = 'abcdefghijklmnopqrstuvwxyz0123456789' -%}
+{%- set _key = ((category or name or 'farm')|string)|lower|trim -%}
+{%- set _c0 = _alpha.find(_key[0:1]) if _key|length >= 1 else 0 -%}
+{%- set _c1 = _alpha.find(_key[1:2]) if _key|length >= 2 else 0 -%}
+{%- set _c2 = _alpha.find(_key[-1:]) if _key|length >= 1 else 0 -%}
+{%- set _idx = ((_c0 + 1) + (_c1 + 2) * 3 + (_c2 + 3) * 7 + (_key|length) * 5) % 8 -%}
+{%- set _words = ((name or category or 'FP')|string).strip().split() -%}
+{%- set _mono = (_words[0][0:1] ~ _words[1][0:1])|upper if _words|length >= 2 else ((_words[0][0:2] if _words else 'FP')|upper) -%}
+<span class="{{ cls }} sku-ph sku-ph-{{ _idx }}" aria-hidden="true"><span class="sku-ph-mono">{{ _mono }}</span></span>
+{%- endmacro %}
 <div class="eyebrow">PUBLIC FARM WEBSITE</div>
 <div class="pagehead">
   <div>
@@ -325,6 +336,121 @@
     </div>
   </div>
 </form>
+
+<!-- Homepage Section Order Card -->
+{% set _default_sec_meta = {
+  'about': {'label': 'About / Our Story', 'anchor': 'about', 'nav_label': 'About'},
+  'products': {'label': 'Available Now (Sale Items)', 'anchor': 'products', 'nav_label': 'Products'},
+  'seasonal_drops': {'label': 'Seasonal Pre-Orders & Picking Drops', 'anchor': 'seasonal-drops', 'nav_label': 'Seasonal Drops'},
+  'gallery': {'label': 'Photo Gallery', 'anchor': 'gallery', 'nav_label': 'Gallery'},
+  'markets': {'label': 'Where to Find Us & Markets', 'anchor': 'markets', 'nav_label': 'Markets'},
+  'faq': {'label': 'FAQ', 'anchor': 'faq', 'nav_label': 'FAQ'},
+  'drops': {'label': 'Drop-Alert Mailing List', 'anchor': 'drops', 'nav_label': 'Drop Alerts'},
+  'contact': {'label': 'Contact Us', 'anchor': 'contact', 'nav_label': 'Contact'}
+} %}
+{% set _section_meta = section_meta if (section_meta is defined and section_meta) else _default_sec_meta %}
+{% set _section_order = section_order if (section_order is defined and section_order) else (site.section_order if (site.section_order is defined and site.section_order) else ['about', 'products', 'seasonal_drops', 'gallery', 'markets', 'faq', 'drops', 'contact']) %}
+<div class="card" id="section-order-card">
+  <div class="flex-between mb-sm">
+    <div>
+      <h2 class="mb-0">Homepage Section Order</h2>
+      <small>Drag sections or use arrows to arrange how sections appear below your hero banner.</small>
+    </div>
+    <button type="button" class="btn sm" id="fsite-section-reset-btn">Reset Default Order</button>
+  </div>
+  <div id="fsite-sections-feedback" class="notice mb-sm" hidden role="status" aria-live="polite"></div>
+  <div id="fsite-section-order-list" class="fsite-sort-list">
+    {% for key in _section_order %}
+    {% set meta = _section_meta.get(key, {'label': key, 'anchor': key, 'nav_label': key}) %}
+    <div class="fsite-sort-row drag-card" data-section-key="{{ key }}" draggable="true">
+      <div class="fsite-sort-row-left">
+        <span class="fsite-drag-handle" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
+        <div>
+          <b>{{ meta.label }}</b>
+          <small class="muted">#{{ meta.anchor }} · Nav: {{ meta.nav_label }}</small>
+        </div>
+      </div>
+      <div class="fsite-gal-reorder">
+        <button type="button" class="btn sm fsite-sec-move" data-move="up" aria-label="Move {{ meta.label }} up" title="Move up"{{ ' disabled' if loop.first }}>↑</button>
+        <button type="button" class="btn sm fsite-sec-move" data-move="down" aria-label="Move {{ meta.label }} down" title="Move down"{{ ' disabled' if loop.last }}>↓</button>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+
+<!-- Homepage Sale Items, Order & Hot Deals Card -->
+{% set _shop_admin_products = shop_admin_products if (shop_admin_products is defined and shop_admin_products) else [] %}
+<div class="card" id="products-order-card">
+  <div class="flex-between mb-sm">
+    <div>
+      <h2 class="mb-0">Homepage Sale Items, Order &amp; Hot Deals</h2>
+      <small>Drag items or use arrows to set display order on your website &amp; Farm Stand, and configure Featured or Hot Deal pricing.</small>
+    </div>
+    <a href="/farm-stand" class="btn sm">Manage listings →</a>
+  </div>
+  <div id="fsite-products-feedback" class="notice mb-sm" hidden role="status" aria-live="polite"></div>
+  {% if _shop_admin_products %}
+  <div id="fsite-products-order-list" class="fsite-sort-list">
+    {% for p in _shop_admin_products %}
+    {% set _oh = (p.on_hand | default(0)) | float %}
+    {% set _oh_disp = (_oh | int) if _oh == (_oh | int) else p.on_hand %}
+    {% set _pkind = p.promo_kind | default('') %}
+    {% set _pbadge = p.promo_badge_display | default('') %}
+    {% set _has_deal = p.has_deal_price | default(false) %}
+    {% set _disc_pct = p.discount_pct | default(0) %}
+    {% set _price_d = p.price_dollars if (p.price_dollars is defined and p.price_dollars is not none) else ((p.price_cents | default(0)) / 100.0) %}
+    {% set _eff_d = p.effective_price_dollars if (p.effective_price_dollars is defined and p.effective_price_dollars is not none) else _price_d %}
+    {% set _prod_label = p.label or (p.name ~ (' · ' ~ p.variant_name if p.variant_name else '')) %}
+    <div class="fsite-sort-row fsite-prod-sort-row drag-card{{ ' is-hot-deal' if _pkind == 'hot_deal' else (' is-featured' if _pkind == 'featured' else '') }}" data-sku-id="{{ p.id }}" data-price-dollars="{{ '%.2f' % _price_d }}" data-sku-label="{{ _prod_label }}" draggable="true">
+      <div class="fsite-prod-sort-head">
+        <div class="fsite-sort-row-left">
+          <span class="fsite-drag-handle" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
+          {% if p.photo_version %}
+          <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ _prod_label }}" class="sku-thumb" loading="lazy" style="object-position: {{ p.photo_focal_x|default(50) }}% {{ p.photo_focal_y|default(50) }}%; object-fit: {{ p.photo_fit_mode|default('cover') }};">
+          {% else %}
+          {{ sku_placeholder(p.name, p.category, 'sku-thumb') }}
+          {% endif %}
+          <div class="fsite-prod-sort-info">
+            <div class="fsite-prod-sort-title">
+              <b>{{ _prod_label }}</b>
+              <span class="pill {{ 'red' if _pkind == 'hot_deal' else ('blue' if _pkind == 'featured' else 'gray') }}" data-promo-pill{% if not _pbadge %} hidden{% endif %}>{% if _pbadge %}{{ _pbadge }}{% if _pkind == 'hot_deal' and _has_deal and _disc_pct %} · -{{ _disc_pct }}%{% endif %}{% endif %}</span>
+            </div>
+            <div class="fsite-prod-sort-meta">
+              <span class="pill {{ 'red' if _oh <= 0 else 'green' }}">{{ _oh_disp }} in stock</span>
+              <span class="fsite-prod-sort-price" data-price-preview>
+                {% if _has_deal %}
+                <s class="fsite-price-strike">${{ '%.2f' % _price_d }}</s> <strong class="fsite-deal-price">${{ '%.2f' % _eff_d }}</strong>
+                {% else %}
+                <span>${{ '%.2f' % _price_d }}</span>
+                {% endif %}
+              </span>
+              {% if p.category %}<small class="inline muted">{{ p.category }}</small>{% endif %}
+            </div>
+          </div>
+        </div>
+        <div class="fsite-gal-reorder">
+          <button type="button" class="btn sm fsite-prod-move" data-move="up" aria-label="Move {{ _prod_label }} up" title="Move up"{{ ' disabled' if loop.first }}>↑</button>
+          <button type="button" class="btn sm fsite-prod-move" data-move="down" aria-label="Move {{ _prod_label }} down" title="Move down"{{ ' disabled' if loop.last }}>↓</button>
+        </div>
+      </div>
+      <div class="fsite-promo-controls">
+        <select name="promo_kind" aria-label="Promotion type for {{ _prod_label }}">
+          <option value=""{{ ' selected' if not _pkind }}>Normal</option>
+          <option value="featured"{{ ' selected' if _pkind == 'featured' }}>Featured</option>
+          <option value="hot_deal"{{ ' selected' if _pkind == 'hot_deal' }}>Hot Deal / Clearance</option>
+        </select>
+        <input type="text" name="promo_badge" value="{{ p.promo_badge or '' }}" maxlength="32" placeholder="Badge (e.g. Clearance, Last Few!)" aria-label="Promo badge for {{ _prod_label }}">
+        <input type="number" name="promo_price_dollars" value="{{ '%.2f' % p.promo_price_dollars if (p.promo_price_dollars is defined and p.promo_price_dollars is not none) else '' }}" step="0.01" min="0" placeholder="Deal $ (optional)" aria-label="Deal price in dollars for {{ _prod_label }}">
+        <button type="button" class="btn sm primary fsite-promo-save-btn">Save</button>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">No Farm Stand sale items listed yet. Enable items under <a href="/farm-stand">Farm Stand</a> to arrange homepage order and set Hot Deals here.</div>
+  {% endif %}
+</div>
 
 <!-- Photos Card -->
 <div class="card" id="fsite-photos-card">
@@ -1455,6 +1581,443 @@ async function copySiteUrl() {
         }
       }
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // 8. Homepage Section Order (Buttons + Drag-and-Drop + Reset)
+  // -------------------------------------------------------------------------
+  const sectionList = document.getElementById('fsite-section-order-list');
+  const sectionResetBtn = document.getElementById('fsite-section-reset-btn');
+
+  function getSectionRows() {
+    if (!sectionList) return [];
+    return Array.from(sectionList.querySelectorAll('.fsite-sort-row[data-section-key]'));
+  }
+
+  function syncSectionButtons() {
+    const rows = getSectionRows();
+    rows.forEach((row, idx) => {
+      const upBtn = row.querySelector('.fsite-sec-move[data-move="up"]');
+      const downBtn = row.querySelector('.fsite-sec-move[data-move="down"]');
+      if (upBtn) upBtn.disabled = idx === 0;
+      if (downBtn) downBtn.disabled = idx === rows.length - 1;
+    });
+  }
+
+  function restoreNodeOrder(container, previousNodes) {
+    if (!container || !Array.isArray(previousNodes)) return;
+    previousNodes.forEach(node => {
+      if (node && node.parentNode === container) {
+        container.appendChild(node);
+      }
+    });
+  }
+
+  async function persistSectionOrder(previousOrder, resetToDefault) {
+    if (!sectionList) return;
+    const keys = getSectionRows()
+      .map(row => row.dataset.sectionKey || '')
+      .filter(Boolean);
+    syncSectionButtons();
+    showInlineNotice('fsite-sections-feedback', '', false);
+
+    try {
+      const resp = await fetch('/website/sections/reorder', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
+        body: JSON.stringify(resetToDefault ? { reset: true } : { sections: keys }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok !== true) {
+        throw new Error((data && (data.error || data.detail)) || 'Could not save section order.');
+      }
+      if (Array.isArray(data.section_order)) {
+        const byKey = new Map(getSectionRows().map(row => [row.dataset.sectionKey, row]));
+        data.section_order.forEach(secKey => {
+          const node = byKey.get(secKey);
+          if (node) sectionList.appendChild(node);
+        });
+      }
+      syncSectionButtons();
+      showInlineNotice(
+        'fsite-sections-feedback',
+        resetToDefault ? 'Section order reset to default.' : 'Section order saved.',
+        false
+      );
+    } catch (err) {
+      restoreNodeOrder(sectionList, previousOrder);
+      syncSectionButtons();
+      showInlineNotice(
+        'fsite-sections-feedback',
+        (err && err.message) || 'Could not save section order.',
+        true
+      );
+    }
+  }
+
+  if (sectionList) {
+    sectionList.addEventListener('click', ev => {
+      const moveBtn = ev.target.closest('.fsite-sec-move');
+      if (!moveBtn || moveBtn.disabled) return;
+      const row = moveBtn.closest('.fsite-sort-row[data-section-key]');
+      if (!row) return;
+      const prevOrder = getSectionRows();
+      const dir = moveBtn.dataset.move;
+      if (dir === 'up' && row.previousElementSibling) {
+        sectionList.insertBefore(row, row.previousElementSibling);
+        persistSectionOrder(prevOrder, false);
+      } else if (dir === 'down' && row.nextElementSibling) {
+        sectionList.insertBefore(row.nextElementSibling, row);
+        persistSectionOrder(prevOrder, false);
+      }
+    });
+
+    let draggedSectionRow = null;
+
+    sectionList.addEventListener('dragstart', ev => {
+      if (ev.target && ev.target.closest('button, input, select, textarea, a')) {
+        ev.preventDefault();
+        return;
+      }
+      const row = ev.target.closest('.fsite-sort-row[data-section-key]');
+      if (!row) return;
+      draggedSectionRow = row;
+      row.classList.add('is-dragging');
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = 'move';
+        ev.dataTransfer.setData('text/plain', row.dataset.sectionKey || '');
+      }
+    });
+
+    sectionList.addEventListener('dragover', ev => {
+      if (!draggedSectionRow) return;
+      const target = ev.target.closest('.fsite-sort-row[data-section-key]');
+      if (!target || target === draggedSectionRow) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+      sectionList.querySelectorAll('.is-drag-over').forEach(el => {
+        if (el !== target) el.classList.remove('is-drag-over');
+      });
+      target.classList.add('is-drag-over');
+    });
+
+    sectionList.addEventListener('dragleave', ev => {
+      const target = ev.target.closest('.fsite-sort-row[data-section-key]');
+      if (target && !target.contains(ev.relatedTarget)) {
+        target.classList.remove('is-drag-over');
+      }
+    });
+
+    sectionList.addEventListener('drop', ev => {
+      if (!draggedSectionRow) return;
+      const target = ev.target.closest('.fsite-sort-row[data-section-key]');
+      ev.preventDefault();
+      sectionList.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+      if (!target || target === draggedSectionRow) return;
+
+      const prevOrder = getSectionRows();
+      const prevKeys = prevOrder.map(r => r.dataset.sectionKey).join(',');
+      const rect = target.getBoundingClientRect();
+      const insertAfter = ev.clientY > rect.top + rect.height / 2;
+      if (insertAfter) {
+        sectionList.insertBefore(draggedSectionRow, target.nextElementSibling);
+      } else {
+        sectionList.insertBefore(draggedSectionRow, target);
+      }
+      const nextKeys = getSectionRows().map(r => r.dataset.sectionKey).join(',');
+      if (nextKeys !== prevKeys) {
+        persistSectionOrder(prevOrder, false);
+      }
+    });
+
+    sectionList.addEventListener('dragend', () => {
+      if (draggedSectionRow) draggedSectionRow.classList.remove('is-dragging');
+      draggedSectionRow = null;
+      sectionList.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+    });
+
+    if (sectionResetBtn) {
+      sectionResetBtn.addEventListener('click', async () => {
+        const prevOrder = getSectionRows();
+        sectionResetBtn.disabled = true;
+        try {
+          await persistSectionOrder(prevOrder, true);
+        } finally {
+          sectionResetBtn.disabled = false;
+        }
+      });
+    }
+
+    syncSectionButtons();
+  }
+
+  // -------------------------------------------------------------------------
+  // 9. Homepage Sale Items Ordering & Inline Promotions (Hot Deals / Featured)
+  // -------------------------------------------------------------------------
+  const productsOrderList = document.getElementById('fsite-products-order-list');
+
+  function getProductRows() {
+    if (!productsOrderList) return [];
+    return Array.from(productsOrderList.querySelectorAll('.fsite-prod-sort-row[data-sku-id]'));
+  }
+
+  function syncProductButtons() {
+    const rows = getProductRows();
+    rows.forEach((row, idx) => {
+      const upBtn = row.querySelector('.fsite-prod-move[data-move="up"]');
+      const downBtn = row.querySelector('.fsite-prod-move[data-move="down"]');
+      if (upBtn) upBtn.disabled = idx === 0;
+      if (downBtn) downBtn.disabled = idx === rows.length - 1;
+    });
+  }
+
+  async function persistProductOrder(previousOrder) {
+    if (!productsOrderList) return;
+    const skuIds = getProductRows()
+      .map(row => Number(row.dataset.skuId))
+      .filter(id => Number.isFinite(id) && id > 0);
+    syncProductButtons();
+    showInlineNotice('fsite-products-feedback', '', false);
+
+    try {
+      const resp = await fetch('/website/products/reorder', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
+        body: JSON.stringify({ sku_ids: skuIds }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok !== true) {
+        throw new Error((data && (data.error || data.detail)) || 'Could not save product order.');
+      }
+      showInlineNotice('fsite-products-feedback', 'Product order saved.', false);
+    } catch (err) {
+      restoreNodeOrder(productsOrderList, previousOrder);
+      syncProductButtons();
+      showInlineNotice(
+        'fsite-products-feedback',
+        (err && err.message) || 'Could not save product order.',
+        true
+      );
+    }
+  }
+
+  function applyProductPromoToRow(row, prod) {
+    if (!row || !prod) return;
+    const kind = prod.promo_kind || '';
+    const badgeDisp = prod.promo_badge_display || '';
+    const hasDeal = Boolean(prod.has_deal_price);
+    const discPct = Number(prod.discount_pct || 0);
+
+    row.classList.toggle('is-hot-deal', kind === 'hot_deal');
+    row.classList.toggle('is-featured', kind === 'featured');
+
+    const kindSel = row.querySelector('select[name="promo_kind"]');
+    const badgeInput = row.querySelector('input[name="promo_badge"]');
+    const priceInput = row.querySelector('input[name="promo_price_dollars"]');
+    if (kindSel) kindSel.value = kind;
+    if (badgeInput) badgeInput.value = prod.promo_badge || '';
+    if (priceInput) {
+      priceInput.value = (prod.promo_price_dollars !== null && prod.promo_price_dollars !== undefined)
+        ? Number(prod.promo_price_dollars).toFixed(2)
+        : '';
+    }
+
+    const pill = row.querySelector('[data-promo-pill]');
+    if (pill) {
+      if (badgeDisp) {
+        pill.className = kind === 'hot_deal' ? 'pill red' : (kind === 'featured' ? 'pill blue' : 'pill gray');
+        pill.textContent = (kind === 'hot_deal' && hasDeal && discPct > 0)
+          ? `${badgeDisp} · -${discPct}%`
+          : badgeDisp;
+        pill.hidden = false;
+      } else {
+        pill.textContent = '';
+        pill.hidden = true;
+      }
+    }
+
+    const pricePreview = row.querySelector('[data-price-preview]');
+    if (pricePreview) {
+      pricePreview.textContent = '';
+      const regDollars = (typeof prod.price_dollars === 'number')
+        ? prod.price_dollars
+        : Number(row.dataset.priceDollars || 0);
+      if (hasDeal && typeof prod.effective_price_dollars === 'number') {
+        const strike = document.createElement('s');
+        strike.className = 'fsite-price-strike';
+        strike.textContent = `$${regDollars.toFixed(2)}`;
+        const deal = document.createElement('strong');
+        deal.className = 'fsite-deal-price';
+        deal.textContent = `$${prod.effective_price_dollars.toFixed(2)}`;
+        pricePreview.append(strike, document.createTextNode(' '), deal);
+      } else {
+        const plain = document.createElement('span');
+        plain.textContent = `$${regDollars.toFixed(2)}`;
+        pricePreview.appendChild(plain);
+      }
+    }
+  }
+
+  async function saveRowPromo(row) {
+    if (!row) return;
+    const skuId = row.dataset.skuId;
+    if (!skuId) return;
+    const kindSel = row.querySelector('select[name="promo_kind"]');
+    const badgeInput = row.querySelector('input[name="promo_badge"]');
+    const priceInput = row.querySelector('input[name="promo_price_dollars"]');
+    const saveBtn = row.querySelector('.fsite-promo-save-btn');
+    const origLabel = saveBtn ? saveBtn.textContent : 'Save';
+    const rawPrice = priceInput ? priceInput.value.trim() : '';
+
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+    }
+    showInlineNotice('fsite-products-feedback', '', false);
+
+    try {
+      const resp = await fetch(`/website/products/${encodeURIComponent(skuId)}/promo`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
+        body: JSON.stringify({
+          promo_kind: kindSel ? kindSel.value : '',
+          promo_badge: badgeInput ? badgeInput.value.trim() : '',
+          promo_price_dollars: rawPrice === '' ? null : rawPrice,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.ok !== true) {
+        throw new Error((data && (data.error || data.detail)) || 'Could not save item promotion.');
+      }
+      if (data.product) {
+        applyProductPromoToRow(row, data.product);
+      }
+      const label = row.dataset.skuLabel || 'item';
+      showInlineNotice('fsite-products-feedback', `Saved promotion for ${label}.`, false);
+    } catch (err) {
+      showInlineNotice(
+        'fsite-products-feedback',
+        (err && err.message) || 'Could not save item promotion.',
+        true
+      );
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origLabel;
+      }
+    }
+  }
+
+  if (productsOrderList) {
+    productsOrderList.addEventListener('click', ev => {
+      const saveBtn = ev.target.closest('.fsite-promo-save-btn');
+      if (saveBtn) {
+        const row = saveBtn.closest('.fsite-prod-sort-row[data-sku-id]');
+        if (row) saveRowPromo(row);
+        return;
+      }
+
+      const moveBtn = ev.target.closest('.fsite-prod-move');
+      if (!moveBtn || moveBtn.disabled) return;
+      const row = moveBtn.closest('.fsite-prod-sort-row[data-sku-id]');
+      if (!row) return;
+      const prevOrder = getProductRows();
+      const dir = moveBtn.dataset.move;
+      if (dir === 'up' && row.previousElementSibling) {
+        productsOrderList.insertBefore(row, row.previousElementSibling);
+        persistProductOrder(prevOrder);
+      } else if (dir === 'down' && row.nextElementSibling) {
+        productsOrderList.insertBefore(row.nextElementSibling, row);
+        persistProductOrder(prevOrder);
+      }
+    });
+
+    productsOrderList.addEventListener('keydown', ev => {
+      if (ev.key !== 'Enter') return;
+      const input = ev.target.closest('.fsite-promo-controls input');
+      if (!input) return;
+      ev.preventDefault();
+      const row = input.closest('.fsite-prod-sort-row[data-sku-id]');
+      if (row) saveRowPromo(row);
+    });
+
+    let draggedProdRow = null;
+
+    productsOrderList.addEventListener('dragstart', ev => {
+      if (ev.target && ev.target.closest('button, input, select, textarea, a')) {
+        ev.preventDefault();
+        return;
+      }
+      const row = ev.target.closest('.fsite-prod-sort-row[data-sku-id]');
+      if (!row) return;
+      draggedProdRow = row;
+      row.classList.add('is-dragging');
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = 'move';
+        ev.dataTransfer.setData('text/plain', row.dataset.skuId || '');
+      }
+    });
+
+    productsOrderList.addEventListener('dragover', ev => {
+      if (!draggedProdRow) return;
+      const target = ev.target.closest('.fsite-prod-sort-row[data-sku-id]');
+      if (!target || target === draggedProdRow) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+      productsOrderList.querySelectorAll('.is-drag-over').forEach(el => {
+        if (el !== target) el.classList.remove('is-drag-over');
+      });
+      target.classList.add('is-drag-over');
+    });
+
+    productsOrderList.addEventListener('dragleave', ev => {
+      const target = ev.target.closest('.fsite-prod-sort-row[data-sku-id]');
+      if (target && !target.contains(ev.relatedTarget)) {
+        target.classList.remove('is-drag-over');
+      }
+    });
+
+    productsOrderList.addEventListener('drop', ev => {
+      if (!draggedProdRow) return;
+      const target = ev.target.closest('.fsite-prod-sort-row[data-sku-id]');
+      ev.preventDefault();
+      productsOrderList.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+      if (!target || target === draggedProdRow) return;
+
+      const prevOrder = getProductRows();
+      const prevIds = prevOrder.map(r => r.dataset.skuId).join(',');
+      const rect = target.getBoundingClientRect();
+      const insertAfter = ev.clientY > rect.top + rect.height / 2;
+      if (insertAfter) {
+        productsOrderList.insertBefore(draggedProdRow, target.nextElementSibling);
+      } else {
+        productsOrderList.insertBefore(draggedProdRow, target);
+      }
+      const nextIds = getProductRows().map(r => r.dataset.skuId).join(',');
+      if (nextIds !== prevIds) {
+        persistProductOrder(prevOrder);
+      }
+    });
+
+    productsOrderList.addEventListener('dragend', () => {
+      if (draggedProdRow) draggedProdRow.classList.remove('is-dragging');
+      draggedProdRow = null;
+      productsOrderList.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+    });
+
+    syncProductButtons();
   }
 
   refreshInquiriesUI();
