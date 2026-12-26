@@ -5,18 +5,17 @@ Date: 2026-12-25.
 
 ## 1. Prerequisite Baseline
 
-Local `main` (`11e6759`, `0.69.3`) is 4 releases behind `origin/main` (`8eece24`, `0.73.1`).
-
-`origin/main` already ships these modules and migrations:
+`origin/main` (`e5ec586`, `0.74.0`) already ships these modules and migrations:
 - **Farm Stand** (`/shop/{slug}`): `shared/db/migrations/0020_farm_stand_shop_orders.py`, `0021_shop_security_and_access_gates.py`.
 - **SKU photos** (`/sku-photo/{sku_id}`): `shared/db/migrations/0022_sku_photos.py`.
 - **Merchant sites & site media** (`/f/{slug}`, `/website`, `/site-media/{media_id}`): `shared/db/migrations/0023_merchant_sites.py`.
 - **Hero banner styles**: `shared/db/migrations/0024_merchant_site_hero_style.py`.
+- **Combination product builds**: `shared/db/migrations/0025_sku_component_builds.py` (PR `#107`, `0.74.0`).
 
 Before starting Phase 1 implementation:
-1. Fast-forward local `main` to `origin/main` (`0.73.1`).
-2. Create a feature branch from `0.73.1`.
-3. Start all new migrations at `0025_*`.
+1. Fast-forward local `main` to `origin/main` (`0.74.0`).
+2. Create a feature branch from `0.74.0`.
+3. Start all new migrations at `0026_*`.
 
 ### Explicitly Deferred Scope
 - Native custom domain Host-header routing and automated TLS (keep path-only `/f/{slug}` and `/shop/{slug}`).
@@ -55,7 +54,7 @@ Follow strict migration rules:
 - Use individual `conn.execute(...)` calls only (never `conn.executescript(...)`).
 - Guard `ALTER TABLE` statements with `PRAGMA table_info(...)` for live production safety.
 
-### `0025_media_framing_and_zettle_photos.py`
+### `0026_media_framing_and_zettle_photos.py`
 - `sku_photos`: add columns:
   - `focal_x REAL NOT NULL DEFAULT 50`
   - `focal_y REAL NOT NULL DEFAULT 50`
@@ -70,7 +69,7 @@ Follow strict migration rules:
   - `alt_text TEXT NOT NULL DEFAULT ''`
   - `byte_size INTEGER NOT NULL DEFAULT 0` (backfill with `UPDATE merchant_site_media SET byte_size = length(data)`)
 
-### `0026_merchant_site_polish_and_growth.py`
+### `0027_merchant_site_polish_and_growth.py`
 - `merchant_sites`: add columns:
   - `preview_limit INTEGER NOT NULL DEFAULT 12`
   - `show_homestead_drops INTEGER NOT NULL DEFAULT 1`

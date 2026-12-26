@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-VERSION = 25
+VERSION = 26
 NAME = "media_framing_and_zettle_photos"
 
 

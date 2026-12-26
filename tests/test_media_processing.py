@@ -334,10 +334,10 @@ class MediaProcessingTest(unittest.TestCase):
                 os.environ["FARM_DB_PATH"] = prev_db
             tmp.cleanup()
 
-    def test_migration_0025_idempotent_and_backfills_byte_size(self):
+    def test_migration_0026_idempotent_and_backfills_byte_size(self):
         tmp = tempfile.TemporaryDirectory()
         prev_db = os.environ.get("FARM_DB_PATH")
-        os.environ["FARM_DB_PATH"] = os.path.join(tmp.name, "mig25.db")
+        os.environ["FARM_DB_PATH"] = os.path.join(tmp.name, "mig26.db")
         try:
             migrations = list_migrations()
             conn = get_connection(isolation_level=None)
@@ -347,9 +347,9 @@ class MediaProcessingTest(unittest.TestCase):
                     "CREATE TABLE IF NOT EXISTS schema_migrations ("
                     " version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
                 )
-                # Apply migrations 1..24 only
+                # Apply migrations 1..25 only
                 for version, name, mod in migrations:
-                    if version >= 25:
+                    if version >= 26:
                         continue
                     conn.execute("BEGIN IMMEDIATE")
                     mod.upgrade(conn)
@@ -359,7 +359,7 @@ class MediaProcessingTest(unittest.TestCase):
                     )
                     conn.execute("COMMIT")
 
-                # Seed pre-0025 rows in sku_photos and merchant_site_media
+                # Seed pre-0026 rows in sku_photos and merchant_site_media
                 now = "2026-12-26T00:00:00"
                 conn.execute("INSERT INTO merchants (id, name, created_at) VALUES (1, 'Valley Farm', ?)", (now,))
                 conn.execute(
@@ -383,7 +383,7 @@ class MediaProcessingTest(unittest.TestCase):
                 conn.close()
 
             applied = migrate()
-            self.assertIn(25, applied)
+            self.assertIn(26, applied)
 
             conn2 = get_connection()
             try:
@@ -417,9 +417,9 @@ class MediaProcessingTest(unittest.TestCase):
                 self.assertEqual(site_row["alt_text"], "")
                 self.assertEqual(site_row["byte_size"], len(site_blob))
 
-                # Re-running migration 0025 upgrade directly must be idempotent
-                mod25 = dict((v, m) for v, _, m in migrations)[25]
-                mod25.upgrade(conn2)
+                # Re-running migration 0026 upgrade directly must be idempotent
+                mod26 = dict((v, m) for v, _, m in migrations)[26]
+                mod26.upgrade(conn2)
                 conn2.commit()
                 sku_row_after = conn2.execute(
                     "SELECT byte_size FROM sku_photos WHERE sku_id = 101"
