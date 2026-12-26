@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import hashlib
 import json
+import logging
+import os
 import re
 import secrets
 import sqlite3
@@ -39,9 +41,11 @@ SITE_MEDIA_SLOTS = ("logo", "hero", "gallery")
 MAX_GALLERY_MEDIA = 6
 MAX_HIGHLIGHTS = 12
 MAX_FAQ_ITEMS = 12
-INQUIRY_STATUSES = ("new", "read", "archived")
+INQUIRY_STATUSES = ("new", "read", "replied", "archived")
 CONTACT_RATE_LIMIT = 5
 CONTACT_RATE_WINDOW_SECONDS = 600
+
+logger = logging.getLogger(__name__)
 
 
 class InquiryRateLimitError(ValueError):
@@ -50,6 +54,9 @@ class InquiryRateLimitError(ValueError):
 
 def _now() -> str:
     return datetime.utcnow().isoformat(timespec="seconds")
+
+
+_now_iso = _now
 
 
 def _validate_http_url(raw: str | None, field_label: str) -> str:
@@ -142,6 +149,10 @@ def _site_select_sql(where_clause: str) -> str:
             COALESCE(s.social_instagram, '') AS social_instagram,
             COALESCE(s.social_facebook, '') AS social_facebook,
             COALESCE(s.faq_json, '[]') AS faq_json,
+            COALESCE(s.preview_limit, 12) AS preview_limit,
+            COALESCE(s.show_homestead_drops, 1) AS show_homestead_drops,
+            COALESCE(s.suspended_at, '') AS suspended_at,
+            COALESCE(s.suspended_reason, '') AS suspended_reason,
             COALESCE(s.updated_at, '') AS updated_at
         FROM merchants m
         LEFT JOIN merchant_sites s ON s.merchant_id = m.id
@@ -204,6 +215,15 @@ def _build_site_dict(row: sqlite3.Row | dict, *, public_view: bool = False) -> d
         "social_instagram": str(row["social_instagram"] or "").strip(),
         "social_facebook": str(row["social_facebook"] or "").strip(),
         "faq": faq,
+        "preview_limit": max(
+            1,
+            min(12, int(row["preview_limit"] if row["preview_limit"] is not None else 12)),
+        ),
+        "show_homestead_drops": bool(
+            int(row["show_homestead_drops"] if row["show_homestead_drops"] is not None else 1)
+        ),
+        "suspended_at": str(row["suspended_at"] or "").strip(),
+        "suspended_reason": str(row["suspended_reason"] or "").strip(),
         "updated_at": str(row["updated_at"] or "").strip(),
     }
 
@@ -250,6 +270,97 @@ def get_site_settings(merchant_id: int) -> dict:
         if not row:
             raise ValueError("Merchant workspace not found.")
         return _build_site_dict(row, public_view=False)
+    finally:
+        conn.close()
+
+
+def suspend_merchant_site(merchant_id: int, reason: str = "") -> dict:
+    """Suspend a merchant's public farm website with an optional reason."""
+    clean_reason = str(reason or "").strip()[:300]
+    now = _now_iso()
+    conn = get_connection()
+    try:
+        m_row = conn.execute(
+            "SELECT id FROM merchants WHERE id = ?",
+            (int(merchant_id),),
+        ).fetchone()
+        if not m_row:
+            raise ValueError("Merchant workspace not found.")
+        conn.execute(
+            """
+            INSERT INTO merchant_sites (
+                merchant_id, suspended_at, suspended_reason, updated_at
+            ) VALUES (?, ?, ?, ?)
+            ON CONFLICT(merchant_id) DO UPDATE SET
+                suspended_at = excluded.suspended_at,
+                suspended_reason = excluded.suspended_reason,
+                updated_at = excluded.updated_at
+            """,
+            (int(merchant_id), now, clean_reason, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_site_settings(merchant_id)
+
+
+def unsuspend_merchant_site(merchant_id: int) -> dict:
+    """Clear suspension fields on a merchant's farm website."""
+    now = _now_iso()
+    conn = get_connection()
+    try:
+        m_row = conn.execute(
+            "SELECT id FROM merchants WHERE id = ?",
+            (int(merchant_id),),
+        ).fetchone()
+        if not m_row:
+            raise ValueError("Merchant workspace not found.")
+        conn.execute(
+            """
+            UPDATE merchant_sites
+            SET suspended_at = '', suspended_reason = '', updated_at = ?
+            WHERE merchant_id = ?
+            """,
+            (now, int(merchant_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_site_settings(merchant_id)
+
+
+def list_merchant_sites_for_admin() -> dict[int, dict]:
+    """Return site publication and moderation status keyed by merchant_id for Super Admin."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                m.id AS merchant_id,
+                COALESCE(m.shop_slug, '') AS shop_slug,
+                COALESCE(s.site_enabled, 0) AS site_enabled,
+                COALESCE(s.display_name, '') AS display_name,
+                COALESCE(s.suspended_at, '') AS suspended_at,
+                COALESCE(s.suspended_reason, '') AS suspended_reason,
+                COALESCE(s.updated_at, '') AS updated_at
+            FROM merchants m
+            LEFT JOIN merchant_sites s ON s.merchant_id = m.id
+            ORDER BY m.id ASC
+            """
+        ).fetchall()
+        out: dict[int, dict] = {}
+        for r in rows:
+            mid = int(r["merchant_id"])
+            out[mid] = {
+                "merchant_id": mid,
+                "shop_slug": str(r["shop_slug"] or "").strip(),
+                "site_enabled": bool(int(r["site_enabled"] or 0)),
+                "display_name": str(r["display_name"] or "").strip(),
+                "suspended_at": str(r["suspended_at"] or "").strip(),
+                "suspended_reason": str(r["suspended_reason"] or "").strip(),
+                "updated_at": str(r["updated_at"] or "").strip(),
+            }
+        return out
     finally:
         conn.close()
 
@@ -693,31 +804,91 @@ def update_site_media(
         conn.close()
 
 
-def delete_site_media(merchant_id: int, media_id: int) -> None:
-    """Delete a website media asset scoped to merchant_id."""
+def delete_site_media(merchant_id: int, media_id: int) -> str:
+    """Delete a website media asset scoped to merchant_id and return its slot."""
     now = _now()
     conn = get_connection()
     try:
-        cur = conn.execute(
+        row = conn.execute(
+            "SELECT slot FROM merchant_site_media WHERE id = ? AND merchant_id = ?",
+            (int(media_id), int(merchant_id)),
+        ).fetchone()
+        if not row:
+            raise ValueError("Media item not found.")
+        slot = str(row["slot"] or "")
+        conn.execute(
             "DELETE FROM merchant_site_media WHERE id = ? AND merchant_id = ?",
             (int(media_id), int(merchant_id)),
         )
-        if not cur.rowcount:
-            raise ValueError("Media item not found.")
         _bump_site_updated_at(conn, merchant_id, now)
         conn.commit()
+        return slot
     finally:
         conn.close()
 
 
+def reorder_site_gallery_media(merchant_id: int, media_ids: list[int]) -> list[dict]:
+    """Validate and persist sort_order for merchant gallery photos."""
+    parsed_ids: list[int] = []
+    seen: set[int] = set()
+    for raw in media_ids:
+        try:
+            mid = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid gallery media ID.") from exc
+        if mid <= 0:
+            raise ValueError("Invalid gallery media ID.")
+        if mid not in seen:
+            seen.add(mid)
+            parsed_ids.append(mid)
+    if not parsed_ids:
+        raise ValueError("No gallery photos specified.")
+
+    now = _now()
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id
+            FROM merchant_site_media
+            WHERE merchant_id = ? AND slot = 'gallery'
+            ORDER BY sort_order ASC, id ASC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+        existing_ids = [int(r["id"]) for r in rows]
+        existing_set = set(existing_ids)
+        for mid in parsed_ids:
+            if mid not in existing_set:
+                raise ValueError("Gallery media item not found.")
+
+        final_order = parsed_ids + [mid for mid in existing_ids if mid not in seen]
+        for idx, mid in enumerate(final_order):
+            conn.execute(
+                """
+                UPDATE merchant_site_media
+                SET sort_order = ?, updated_at = ?
+                WHERE id = ? AND merchant_id = ? AND slot = 'gallery'
+                """,
+                (idx, now, mid, int(merchant_id)),
+            )
+        _bump_site_updated_at(conn, merchant_id, now)
+        conn.commit()
+    finally:
+        conn.close()
+    return list_site_media(merchant_id)["gallery"]
+
+
 def get_site_media_blob(media_id: int) -> dict | None:
-    """Return site media bytes and visibility flag for GET /site-media/{media_id}."""
+    """Return site media bytes and visibility flags for GET /site-media/{media_id}."""
     conn = get_connection()
     try:
         row = conn.execute(
             """
             SELECT m.id, m.merchant_id, m.slot, m.caption, m.content_type, m.data,
-                   m.version, m.updated_at, COALESCE(s.site_enabled, 0) AS site_enabled
+                   m.version, m.updated_at,
+                   COALESCE(s.site_enabled, 0) AS site_enabled,
+                   COALESCE(s.suspended_at, '') AS suspended_at
             FROM merchant_site_media m
             LEFT JOIN merchant_sites s ON s.merchant_id = m.merchant_id
             WHERE m.id = ?
@@ -795,7 +966,7 @@ def list_site_inquiries(merchant_id: int, *, limit: int = 100) -> list[dict]:
                    message, status, created_at
             FROM merchant_site_inquiries
             WHERE merchant_id = ?
-            ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'read' THEN 1 ELSE 2 END,
+            ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'read' THEN 1 WHEN 'replied' THEN 2 ELSE 3 END,
                      created_at DESC, id DESC
             LIMIT ?
             """,
@@ -842,6 +1013,91 @@ def update_site_inquiry_status(
         return dict(row)
     finally:
         conn.close()
+
+
+def delete_site_inquiry(merchant_id: int, inquiry_id: int) -> bool:
+    """Delete a contact inquiry scoped to merchant_id. Returns True if deleted."""
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            "DELETE FROM merchant_site_inquiries WHERE id = ? AND merchant_id = ?",
+            (int(inquiry_id), int(merchant_id)),
+        )
+        conn.commit()
+        return bool(cur.rowcount)
+    finally:
+        conn.close()
+
+
+def forward_inquiry_email(site: dict, inquiry: dict) -> bool:
+    """Forward a website inquiry via Resend if RESEND_API_KEY and contact_email are set."""
+    api_key = os.environ.get("RESEND_API_KEY", "").strip()
+    to_addr = str(site.get("contact_email") or "").strip()
+    if not api_key or not to_addr or not _is_valid_email(to_addr):
+        return False
+
+    from_addr = (
+        os.environ.get("RESEND_FROM_EMAIL", "").strip()
+        or os.environ.get("CONTACT_FROM_EMAIL", "").strip()
+        or "Iron Ledger <onboarding@resend.dev>"
+    )
+    farm_name = str(
+        site.get("effective_name")
+        or site.get("display_name")
+        or site.get("merchant_name")
+        or "Your Farm"
+    ).strip()
+    sender_name = str(inquiry.get("name") or inquiry.get("sender_name") or "").strip()
+    sender_email = str(inquiry.get("email") or inquiry.get("sender_email") or "").strip()
+    sender_phone = str(inquiry.get("phone") or inquiry.get("sender_phone") or "").strip()
+    message = str(inquiry.get("message") or "").strip()
+    manage_url = str(inquiry.get("manage_url") or "").strip()
+
+    lines = [
+        f"New inquiry from your {farm_name} website:",
+        "",
+        f"Name: {sender_name}",
+        f"Email: {sender_email}",
+    ]
+    if sender_phone:
+        lines.append(f"Phone: {sender_phone}")
+    lines.extend(["", message, ""])
+    if manage_url:
+        lines.append(f"Manage inquiries: {manage_url}")
+
+    payload: dict[str, object] = {
+        "from": from_addr,
+        "to": [to_addr],
+        "subject": f"[{farm_name}] New website inquiry from {sender_name or 'a visitor'}",
+        "text": "\n".join(lines),
+    }
+    if sender_email and _is_valid_email(sender_email):
+        payload["reply_to"] = sender_email
+
+    try:
+        import httpx
+
+        resp = httpx.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=payload,
+            timeout=5,
+        )
+        if resp.status_code >= 400:
+            logger.warning(
+                "Resend inquiry forwarding failed with HTTP %s for merchant %s",
+                resp.status_code,
+                site.get("merchant_id"),
+            )
+            return False
+        return True
+    except Exception:
+        logger.warning(
+            "Resend inquiry forwarding raised an exception for merchant %s",
+            site.get("merchant_id"),
+            exc_info=True,
+        )
+        return False
 
 
 def count_listed_skus(merchant_id: int) -> int:
@@ -978,15 +1234,27 @@ def _compute_public_site_etag(
     return f'"{digest}"'
 
 
-def get_public_site_by_slug(slug: str) -> dict | None:
-    """Return full public website payload and ETag for an enabled farm site."""
+def get_public_site_by_slug(
+    slug: str,
+    *,
+    allow_unpublished: bool = False,
+    allow_suspended: bool = False,
+) -> dict | None:
+    """Return full public website payload and ETag for an enabled, non-suspended farm site."""
     clean_slug = str(slug or "").strip().lower()
     if not clean_slug:
         return None
+    clauses = ["LOWER(m.shop_slug) = ?"]
+    if not allow_unpublished:
+        clauses.append("COALESCE(s.site_enabled, 0) = 1")
+    if not allow_suspended:
+        clauses.append("COALESCE(s.suspended_at, '') = ''")
+    where_clause = "WHERE " + " AND ".join(clauses)
+
     conn = get_connection()
     try:
         row = conn.execute(
-            _site_select_sql("WHERE LOWER(m.shop_slug) = ? AND COALESCE(s.site_enabled, 0) = 1"),
+            _site_select_sql(where_clause),
             (clean_slug,),
         ).fetchone()
         if not row:
@@ -1044,7 +1312,11 @@ def submit_site_inquiry(
         site_row = conn.execute(
             """
             SELECT m.id AS merchant_id,
+                   m.name AS merchant_name,
                    COALESCE(s.site_enabled, 0) AS site_enabled,
+                   COALESCE(s.suspended_at, '') AS suspended_at,
+                   COALESCE(s.display_name, '') AS display_name,
+                   COALESCE(s.contact_email, '') AS contact_email,
                    COALESCE(s.contact_form_enabled, 1) AS contact_form_enabled
             FROM merchants m
             LEFT JOIN merchant_sites s ON s.merchant_id = m.id
@@ -1052,12 +1324,19 @@ def submit_site_inquiry(
             """,
             (clean_slug,),
         ).fetchone()
-        if not site_row or not int(site_row["site_enabled"] or 0):
+        if (
+            not site_row
+            or not int(site_row["site_enabled"] or 0)
+            or str(site_row["suspended_at"] or "").strip()
+        ):
             raise LookupError("Farm website not found.")
         if not int(site_row["contact_form_enabled"]):
             raise ValueError("Contact form is disabled for this farm.")
 
         merchant_id = int(site_row["merchant_id"])
+        merchant_name = str(site_row["merchant_name"] or "").strip()
+        display_name = str(site_row["display_name"] or "").strip()
+        contact_email = str(site_row["contact_email"] or "").strip()
 
         if clean_ip:
             rl_row = conn.execute(
@@ -1105,5 +1384,21 @@ def submit_site_inquiry(
             )
         except Exception:
             pass
+        forward_inquiry_email(
+            {
+                "merchant_id": merchant_id,
+                "merchant_name": merchant_name,
+                "display_name": display_name,
+                "effective_name": display_name or merchant_name,
+                "contact_email": contact_email,
+            },
+            {
+                "name": clean_name,
+                "email": clean_email,
+                "phone": clean_phone,
+                "message": clean_message,
+                "manage_url": manage_url,
+            },
+        )
 
     return {"ok": True}

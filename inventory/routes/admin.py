@@ -2,10 +2,10 @@
 
 from urllib.parse import quote_plus
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from inventory import billing, sync
+from inventory import billing, sites, sync
 from inventory.merchants import (
     ROLES,
     add_member,
@@ -50,6 +50,7 @@ def admin_page(
     for m in merchants:
         m["members"] = list_members(m["id"])
         m["last_sync_display"] = format_last_sync(m.get("last_sync_at"))
+    sites_by_merchant = sites.list_merchant_sites_for_admin()
     invites = list_invites()
     for inv in invites:
         inv["expires_at_local"] = local_date_str(inv.get("expires_at"))
@@ -64,6 +65,7 @@ def admin_page(
         ctx,
         "admin",
         merchants=merchants,
+        sites_by_merchant=sites_by_merchant,
         users=list_all_users_with_memberships(),
         invites=invites,
         active_invite_count=active_invite_count,
@@ -153,6 +155,46 @@ def admin_sync_merchant(
         if result["error"]
         else f"Synced {result['products']} products, {result['purchases']} new sales."
     )
+    return RedirectResponse(f"/admin?tab=workspaces&msg={quote_plus(msg)}", status_code=303)
+
+
+@router.post("/admin/merchants/{merchant_id}/site-suspend")
+def admin_suspend_merchant_site(
+    merchant_id: int,
+    reason: str = Form(""),
+    ctx: Ctx = Depends(require("admin")),
+):
+    merchant = next(
+        (m for m in list_all_merchants() if int(m["id"]) == int(merchant_id)),
+        None,
+    )
+    if not merchant:
+        raise HTTPException(status_code=404, detail="Merchant workspace not found.")
+    clean_reason = str(reason or "").strip()[:300]
+    try:
+        sites.suspend_merchant_site(int(merchant_id), clean_reason)
+        msg = f"Suspended public site for '{merchant['name']}'."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
+    return RedirectResponse(f"/admin?tab=workspaces&msg={quote_plus(msg)}", status_code=303)
+
+
+@router.post("/admin/merchants/{merchant_id}/site-unsuspend")
+def admin_unsuspend_merchant_site(
+    merchant_id: int,
+    ctx: Ctx = Depends(require("admin")),
+):
+    merchant = next(
+        (m for m in list_all_merchants() if int(m["id"]) == int(merchant_id)),
+        None,
+    )
+    if not merchant:
+        raise HTTPException(status_code=404, detail="Merchant workspace not found.")
+    try:
+        sites.unsuspend_merchant_site(int(merchant_id))
+        msg = f"Unsuspended public site for '{merchant['name']}'."
+    except ValueError as exc:
+        msg = f"Error: {exc}"
     return RedirectResponse(f"/admin?tab=workspaces&msg={quote_plus(msg)}", status_code=303)
 
 

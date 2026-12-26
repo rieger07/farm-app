@@ -5,6 +5,7 @@ import random
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 from PIL import Image
 from fastapi.testclient import TestClient
@@ -15,7 +16,14 @@ from inventory.db import get_connection, init_inventory_db
 from inventory.marketplaces import archive_marketplace, save_marketplace
 from inventory.merchants import MANAGER, OWNER, STAFF, add_member
 from inventory.shop import save_shop_settings
-from inventory.sites import get_public_site_by_slug, list_site_media
+from inventory.sites import (
+    get_public_site_by_slug,
+    get_site_settings,
+    list_merchant_sites_for_admin,
+    list_site_media,
+    suspend_merchant_site,
+    unsuspend_merchant_site,
+)
 from inventory.stock import add_ledger_entry, set_sku_photo
 from shared.auth import create_user
 from shared.demo import clear_demo_cache
@@ -105,6 +113,9 @@ class MerchantSitesTest(unittest.TestCase):
                 "DEMO_ENABLED",
                 "DEMO_RESET_HOURS",
                 "DEMO_RESET_COOLDOWN_SECONDS",
+                "RESEND_API_KEY",
+                "RESEND_FROM_EMAIL",
+                "CONTACT_FROM_EMAIL",
             )
         }
         os.environ["FARM_DB_PATH"] = os.path.join(self.tmp.name, "sites.db")
@@ -114,6 +125,9 @@ class MerchantSitesTest(unittest.TestCase):
         os.environ["DEMO_ENABLED"] = "1"
         os.environ["DEMO_RESET_HOURS"] = "4"
         os.environ["DEMO_RESET_COOLDOWN_SECONDS"] = "60"
+        os.environ.pop("RESEND_API_KEY", None)
+        os.environ.pop("RESEND_FROM_EMAIL", None)
+        os.environ.pop("CONTACT_FROM_EMAIL", None)
         clear_demo_cache()
         init_db()
         init_inventory_db()
@@ -1080,6 +1094,491 @@ class MerchantSitesTest(unittest.TestCase):
         self.assertEqual(prod["photo_focal_y"], 82.0)
         self.assertEqual(prod["photo_fit_mode"], "contain")
         self.assertEqual(prod["photo_local_override"], 1)
+
+    def test_draft_preview_authorization_and_cache_headers(self):
+        slug = "draft-meadow"
+        r_save = self.owner_il.post(
+            "/website/settings",
+            data={
+                "site_enabled": "0",
+                "shop_slug": slug,
+                "display_name": "Draft Meadow Farm",
+                "tagline": "Coming soon to pasture",
+            },
+        )
+        self.assertEqual(r_save.status_code, 303)
+
+        # Anonymous and other-merchant visitors receive 404 (no redirect to /login)
+        self.assertEqual(self.anon_il.get(f"/f/{slug}").status_code, 404)
+        r_anon_prev = self.anon_il.get(f"/f/{slug}?preview=1")
+        self.assertEqual(r_anon_prev.status_code, 404)
+        r_other_prev = self.other_il.get(f"/f/{slug}?preview=1")
+        self.assertEqual(r_other_prev.status_code, 404)
+
+        # Members of the owning merchant (owner, manager, staff) can preview with private, no-store
+        for client in (self.owner_il, self.mgr_il, self.staff_il):
+            r_prev = client.get(f"/f/{slug}?preview=1")
+            self.assertEqual(r_prev.status_code, 200, r_prev.text)
+            self.assertIn("Draft Meadow Farm", r_prev.text)
+            self.assertIn("fsite-preview-bar", r_prev.text)
+            self.assertIn("Draft Preview", r_prev.text)
+            self.assertEqual(r_prev.headers.get("cache-control"), "private, no-store")
+            self.assertIsNone(r_prev.headers.get("etag"))
+            self.assertTrue(r_prev.context.get("is_preview"))
+
+        # Even if client sends If-None-Match, preview bypasses 304
+        r_prev_inm = self.owner_il.get(
+            f"/f/{slug}?preview=1",
+            headers={"If-None-Match": '"anything"'},
+        )
+        self.assertEqual(r_prev_inm.status_code, 200)
+        self.assertEqual(r_prev_inm.headers.get("cache-control"), "private, no-store")
+
+        # Without ?preview=1, unpublished site still returns 404 even for owner
+        self.assertEqual(self.owner_il.get(f"/f/{slug}").status_code, 404)
+
+    def test_gallery_reorder_validation_and_public_order(self):
+        slug = self._enable_site(slug="gallery-order-farm")
+
+        # Upload logo and 3 gallery photos for merchant 1
+        self.assertEqual(
+            self.owner_il.post(
+                "/website/media",
+                data={"slot": "logo", "caption": "Crest Logo"},
+                files={"photo_file": ("logo.png", _TINY_PNG, "image/png")},
+            ).status_code,
+            303,
+        )
+        for label in ("First Photo", "Second Photo", "Third Photo"):
+            r_up = self.owner_il.post(
+                "/website/media",
+                data={"slot": "gallery", "caption": label},
+                files={"photo_file": ("gal.png", _TINY_PNG, "image/png")},
+            )
+            self.assertEqual(r_up.status_code, 303)
+
+        # Other merchant uploads a gallery photo
+        self.assertEqual(
+            self.other_il.post(
+                "/website/media",
+                data={"slot": "gallery", "caption": "Other Tenant Photo"},
+                files={"photo_file": ("other.png", _TINY_PNG, "image/png")},
+            ).status_code,
+            303,
+        )
+
+        media = list_site_media(self.mid)
+        logo_id = media["logo"]["id"]
+        g1, g2, g3 = media["gallery"]
+        other_g = list_site_media(self.other_mid)["gallery"][0]
+
+        # JSON reorder by owner
+        r_reord = self.owner_il.post(
+            "/website/media/reorder",
+            headers={"Accept": "application/json"},
+            json={"media_ids": [g3["id"], g1["id"], g2["id"]]},
+        )
+        self.assertEqual(r_reord.status_code, 200, r_reord.text)
+        body = r_reord.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(
+            [item["id"] for item in body["gallery"]],
+            [g3["id"], g1["id"], g2["id"]],
+        )
+        self.assertEqual([item["sort_order"] for item in body["gallery"]], [0, 1, 2])
+
+        # Public page reflects persisted gallery order
+        r_pub = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub.status_code, 200)
+        idx_third = r_pub.text.index("Third Photo")
+        idx_first = r_pub.text.index("First Photo")
+        idx_second = r_pub.text.index("Second Photo")
+        self.assertTrue(idx_third < idx_first < idx_second)
+
+        # Subset reorder places provided IDs first, remaining deterministically after
+        r_sub = self.mgr_il.post(
+            "/website/media/reorder",
+            headers={"X-Requested-With": "fetch"},
+            json={"media_ids": [g2["id"]]},
+        )
+        self.assertEqual(r_sub.status_code, 200, r_sub.text)
+        self.assertEqual(
+            [item["id"] for item in r_sub.json()["gallery"]],
+            [g2["id"], g3["id"], g1["id"]],
+        )
+
+        # Reject cross-tenant gallery ID and non-gallery (logo) ID
+        r_cross = self.owner_il.post(
+            "/website/media/reorder",
+            headers={"Accept": "application/json"},
+            json={"media_ids": [other_g["id"], g1["id"]]},
+        )
+        self.assertIn(r_cross.status_code, (400, 404))
+        self.assertFalse(r_cross.json()["ok"])
+
+        r_non_gal = self.owner_il.post(
+            "/website/media/reorder",
+            headers={"Accept": "application/json"},
+            json={"media_ids": [logo_id, g1["id"]]},
+        )
+        self.assertIn(r_non_gal.status_code, (400, 404))
+        self.assertFalse(r_non_gal.json()["ok"])
+
+        # Order unchanged after rejected attempts
+        self.assertEqual(
+            [item["id"] for item in list_site_media(self.mid)["gallery"]],
+            [g2["id"], g3["id"], g1["id"]],
+        )
+
+        # Staff cannot reorder
+        r_staff = self.staff_il.post(
+            "/website/media/reorder",
+            headers={"Accept": "application/json"},
+            json={"media_ids": [g1["id"], g2["id"], g3["id"]]},
+        )
+        self.assertIn(r_staff.status_code, (303, 403))
+
+        # Standard form comma-separated reorder redirects 303 and persists
+        r_form = self.owner_il.post(
+            "/website/media/reorder",
+            data={"media_ids": f"{g1['id']},{g2['id']},{g3['id']}"},
+        )
+        self.assertEqual(r_form.status_code, 303)
+        self.assertEqual(
+            [item["id"] for item in list_site_media(self.mid)["gallery"]],
+            [g1["id"], g2["id"], g3["id"]],
+        )
+
+    def test_ajax_json_admin_actions_and_inquiry_delete(self):
+        slug = self._enable_site(slug="ajax-farm")
+        mp_id = save_marketplace(self.mid, "Downtown Farmers Market", location="Town Square")
+
+        # 1. AJAX media upload returns media + quota bytes
+        r_up = self.owner_il.post(
+            "/website/media",
+            headers={"Accept": "application/json"},
+            data={"slot": "gallery", "caption": "AJAX Photo"},
+            files={"photo_file": ("ajax.png", _TINY_PNG, "image/png")},
+        )
+        self.assertEqual(r_up.status_code, 200, r_up.text)
+        up_json = r_up.json()
+        self.assertTrue(up_json["ok"])
+        media_id = int(up_json["media"]["id"])
+        self.assertGreater(up_json["media_usage_bytes"], 0)
+        self.assertEqual(up_json["media_quota_bytes"], MERCHANT_MEDIA_QUOTA_BYTES)
+
+        # 2. AJAX media update returns media + quota bytes
+        r_upd = self.owner_il.post(
+            f"/website/media/{media_id}/update",
+            headers={"X-Requested-With": "fetch"},
+            json={"caption": "AJAX Updated", "alt_text": "Fresh barn"},
+        )
+        self.assertEqual(r_upd.status_code, 200, r_upd.text)
+        upd_json = r_upd.json()
+        self.assertTrue(upd_json["ok"])
+        self.assertEqual(upd_json["media"]["caption"], "AJAX Updated")
+        self.assertGreater(upd_json["media_usage_bytes"], 0)
+        self.assertEqual(upd_json["media_quota_bytes"], MERCHANT_MEDIA_QUOTA_BYTES)
+
+        # 3. AJAX media delete returns deleted_id, slot, and reduced usage
+        r_del = self.owner_il.post(
+            f"/website/media/{media_id}/delete",
+            headers={"Accept": "application/json"},
+        )
+        self.assertEqual(r_del.status_code, 200, r_del.text)
+        del_json = r_del.json()
+        self.assertEqual(del_json["ok"], True)
+        self.assertEqual(del_json["deleted_id"], media_id)
+        self.assertEqual(del_json["slot"], "gallery")
+        self.assertEqual(del_json["media_usage_bytes"], 0)
+        self.assertEqual(del_json["media_quota_bytes"], MERCHANT_MEDIA_QUOTA_BYTES)
+
+        # Deleting missing media via AJAX returns 404 JSON
+        r_del_miss = self.owner_il.post(
+            f"/website/media/{media_id}/delete",
+            headers={"Accept": "application/json"},
+        )
+        self.assertEqual(r_del_miss.status_code, 404)
+        self.assertFalse(r_del_miss.json()["ok"])
+
+        # 4. AJAX markets update returns JSON message and persists
+        r_mkt = self.owner_il.post(
+            "/website/markets",
+            headers={"X-Requested-With": "fetch"},
+            data={
+                f"show_on_site_{mp_id}": "1",
+                f"schedule_{mp_id}": "Saturdays 9 AM - 1 PM",
+            },
+        )
+        self.assertEqual(r_mkt.status_code, 200, r_mkt.text)
+        self.assertEqual(
+            r_mkt.json(),
+            {"ok": True, "message": "Market schedule visibility updated."},
+        )
+        r_pub = self.anon_il.get(f"/f/{slug}")
+        self.assertIn("Downtown Farmers Market", r_pub.text)
+        self.assertIn("Saturdays 9 AM - 1 PM", r_pub.text)
+
+        # 5. Seed two inquiries for AJAX status update + delete + cross-tenant isolation
+        for idx in (1, 2):
+            r_inq = self.anon_il.post(
+                f"/api/site/{slug}/contact",
+                headers={"x-forwarded-for": f"198.51.100.{10 + idx}"},
+                json={
+                    "name": f"Sender {idx}",
+                    "email": f"sender{idx}@example.com",
+                    "message": f"Question {idx}",
+                },
+            )
+            self.assertEqual(r_inq.status_code, 200, r_inq.text)
+
+        conn = get_connection()
+        try:
+            inq_ids = [
+                int(r["id"])
+                for r in conn.execute(
+                    "SELECT id FROM merchant_site_inquiries WHERE merchant_id = ? ORDER BY id ASC",
+                    (self.mid,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+        self.assertEqual(len(inq_ids), 2)
+        inq1, inq2 = inq_ids
+
+        # AJAX status update (including 'replied')
+        r_st = self.owner_il.post(
+            f"/website/inquiries/{inq1}/status",
+            headers={"Accept": "application/json"},
+            data={"status": "replied"},
+        )
+        self.assertEqual(r_st.status_code, 200, r_st.text)
+        self.assertEqual(r_st.json(), {"ok": True, "inquiry_id": inq1, "status": "replied"})
+
+        # AJAX invalid status returns 400 JSON
+        r_st_bad = self.owner_il.post(
+            f"/website/inquiries/{inq1}/status",
+            headers={"Accept": "application/json"},
+            json={"status": "bogus"},
+        )
+        self.assertEqual(r_st_bad.status_code, 400)
+        self.assertFalse(r_st_bad.json()["ok"])
+
+        # Cross-tenant delete fails with 404 and leaves inquiry intact
+        r_other_del = self.other_il.post(
+            f"/website/inquiries/{inq1}/delete",
+            headers={"Accept": "application/json"},
+        )
+        self.assertEqual(r_other_del.status_code, 404)
+        self.assertFalse(r_other_del.json()["ok"])
+
+        # Staff cannot delete inquiries
+        self.assertIn(
+            self.staff_il.post(f"/website/inquiries/{inq1}/delete").status_code,
+            (303, 403),
+        )
+
+        # Owner deletes inq1 via AJAX JSON
+        r_inq_del = self.owner_il.post(
+            f"/website/inquiries/{inq1}/delete",
+            headers={"X-Requested-With": "fetch"},
+        )
+        self.assertEqual(r_inq_del.status_code, 200, r_inq_del.text)
+        self.assertEqual(r_inq_del.json(), {"ok": True, "deleted_id": inq1})
+
+        # Manager deletes inq2 via non-AJAX form submit (303 redirect)
+        r_inq_del_form = self.mgr_il.post(f"/website/inquiries/{inq2}/delete")
+        self.assertEqual(r_inq_del_form.status_code, 303)
+
+        conn = get_connection()
+        try:
+            remaining = conn.execute(
+                "SELECT COUNT(*) FROM merchant_site_inquiries WHERE merchant_id = ?",
+                (self.mid,),
+            ).fetchone()[0]
+            self.assertEqual(remaining, 0)
+        finally:
+            conn.close()
+
+    def test_resend_inquiry_email_forwarding(self):
+        slug = self._enable_site(
+            slug="resend-farm",
+            extra={
+                "display_name": "Resend Valley Farm",
+                "contact_email": "farmer@resendvalley.example",
+            },
+        )
+
+        # 1. When RESEND_API_KEY is unset, httpx.post is NOT called
+        with patch("httpx.post") as mock_post:
+            r_no_key = self.anon_il.post(
+                f"/api/site/{slug}/contact",
+                headers={"x-forwarded-for": "198.51.100.61"},
+                json={
+                    "name": "No Key Visitor",
+                    "email": "nokey@example.com",
+                    "message": "Hello without key",
+                },
+            )
+            self.assertEqual(r_no_key.status_code, 200)
+            mock_post.assert_not_called()
+
+        # 2. When RESEND_API_KEY and contact_email are set, Resend API is called with reply_to
+        os.environ["RESEND_API_KEY"] = "re_test_12345"
+        os.environ["RESEND_FROM_EMAIL"] = "Iron Ledger <noreply@ironledger.example>"
+        ok_resp = MagicMock(status_code=200)
+        with patch("httpx.post", return_value=ok_resp) as mock_post:
+            r_ok = self.anon_il.post(
+                f"/api/site/{slug}/contact",
+                headers={"x-forwarded-for": "198.51.100.62"},
+                json={
+                    "name": "Alice Shopper",
+                    "email": "alice@example.com",
+                    "phone": "555-0199",
+                    "message": "Do you have whole chickens?",
+                },
+            )
+            self.assertEqual(r_ok.status_code, 200, r_ok.text)
+            mock_post.assert_called_once()
+            args, kwargs = mock_post.call_args
+            self.assertEqual(args[0], "https://api.resend.com/emails")
+            self.assertEqual(kwargs["headers"]["Authorization"], "Bearer re_test_12345")
+            payload = kwargs["json"]
+            self.assertEqual(payload["from"], "Iron Ledger <noreply@ironledger.example>")
+            self.assertEqual(payload["to"], ["farmer@resendvalley.example"])
+            self.assertEqual(payload["reply_to"], "alice@example.com")
+            self.assertIn("Resend Valley Farm", payload["subject"])
+            self.assertIn("Alice Shopper", payload["subject"])
+            self.assertIn("Do you have whole chickens?", payload["text"])
+
+        # 3. Resend HTTP 500 is non-fatal: inquiry still succeeds and persists
+        err_resp = MagicMock(status_code=500)
+        with patch("httpx.post", return_value=err_resp) as mock_post:
+            r_500 = self.anon_il.post(
+                f"/api/site/{slug}/contact",
+                headers={"x-forwarded-for": "198.51.100.63"},
+                json={
+                    "name": "Bob Resilient",
+                    "email": "bob@example.com",
+                    "message": "Should still save on 500",
+                },
+            )
+            self.assertEqual(r_500.status_code, 200, r_500.text)
+            self.assertEqual(r_500.json(), {"ok": True})
+            mock_post.assert_called_once()
+
+        # 4. Blank contact_email skips Resend even when RESEND_API_KEY is set
+        self._enable_site(slug=slug, extra={"contact_email": ""})
+        with patch("httpx.post") as mock_post:
+            r_no_email = self.anon_il.post(
+                f"/api/site/{slug}/contact",
+                headers={"x-forwarded-for": "198.51.100.64"},
+                json={
+                    "name": "Carol",
+                    "email": "carol@example.com",
+                    "message": "No contact email on site",
+                },
+            )
+            self.assertEqual(r_no_email.status_code, 200)
+            mock_post.assert_not_called()
+
+        conn = get_connection()
+        try:
+            saved_names = {
+                r["sender_name"]
+                for r in conn.execute(
+                    "SELECT sender_name FROM merchant_site_inquiries WHERE merchant_id = ?",
+                    (self.mid,),
+                ).fetchall()
+            }
+            self.assertIn("Bob Resilient", saved_names)
+            self.assertIn("Alice Shopper", saved_names)
+        finally:
+            conn.close()
+
+    def test_suspended_site_blocks_all_public_endpoints_and_unsuspend_restores(self):
+        slug = self._enable_site(slug="suspended-farm")
+        r_up = self.owner_il.post(
+            "/website/media",
+            headers={"Accept": "application/json"},
+            data={"slot": "hero", "caption": "Public Hero"},
+            files={"photo_file": ("hero.png", _TINY_PNG, "image/png")},
+        )
+        self.assertEqual(r_up.status_code, 200)
+        hero_id = int(r_up.json()["media"]["id"])
+
+        # Before suspension: all public endpoints succeed
+        self.assertEqual(self.anon_il.get(f"/f/{slug}").status_code, 200)
+        self.assertEqual(self.anon_il.get(f"/f/{slug}/robots.txt").status_code, 200)
+        self.assertEqual(self.anon_il.get(f"/f/{slug}/sitemap.xml").status_code, 200)
+        self.assertEqual(self.anon_il.get(f"/site-media/{hero_id}").status_code, 200)
+
+        # Suspend merchant site
+        sus = suspend_merchant_site(self.mid, "Pending compliance check")
+        self.assertTrue(sus["suspended_at"])
+        self.assertEqual(sus["suspended_reason"], "Pending compliance check")
+        self.assertEqual(sus["preview_limit"], 12)
+        self.assertTrue(sus["show_homestead_drops"])
+
+        admin_map = list_merchant_sites_for_admin()
+        self.assertIn(self.mid, admin_map)
+        self.assertEqual(admin_map[self.mid]["shop_slug"], slug)
+        self.assertTrue(admin_map[self.mid]["site_enabled"])
+        self.assertEqual(admin_map[self.mid]["suspended_at"], sus["suspended_at"])
+        self.assertEqual(admin_map[self.mid]["suspended_reason"], "Pending compliance check")
+
+        # All public endpoints return 404 while suspended (even though site_enabled == 1)
+        self.assertEqual(self.anon_il.get(f"/f/{slug}").status_code, 404)
+        self.assertEqual(self.anon_il.get(f"/f/{slug}/robots.txt").status_code, 404)
+        self.assertEqual(self.anon_il.get(f"/f/{slug}/sitemap.xml").status_code, 404)
+        self.assertEqual(self.anon_il.get(f"/site-media/{hero_id}").status_code, 404)
+        self.assertEqual(self.other_il.get(f"/site-media/{hero_id}").status_code, 404)
+        r_contact_sus = self.anon_il.post(
+            f"/api/site/{slug}/contact",
+            headers={"x-forwarded-for": "198.51.100.88"},
+            json={
+                "name": "Blocked Visitor",
+                "email": "blocked@example.com",
+                "message": "Should be 404",
+            },
+        )
+        self.assertEqual(r_contact_sus.status_code, 404)
+
+        # Owner can still access own media (private) and preview suspended site with ?preview=1
+        r_own_media = self.owner_il.get(f"/site-media/{hero_id}")
+        self.assertEqual(r_own_media.status_code, 200)
+        self.assertIn("private", r_own_media.headers.get("cache-control", "").lower())
+        r_own_prev = self.owner_il.get(f"/f/{slug}?preview=1")
+        self.assertEqual(r_own_prev.status_code, 200)
+        self.assertEqual(r_own_prev.headers.get("cache-control"), "private, no-store")
+        self.assertTrue(r_own_prev.context.get("is_preview"))
+        self.assertIn("Draft Preview", r_own_prev.text)
+        self.assertIn("suspended publicly", r_own_prev.text)
+        self.assertEqual(self.anon_il.get(f"/f/{slug}?preview=1").status_code, 404)
+
+        # Saving settings does not clear suspension
+        self._enable_site(slug=slug, extra={"tagline": "Updated while suspended"})
+        self.assertTrue(get_site_settings(self.mid)["suspended_at"])
+        self.assertEqual(self.anon_il.get(f"/f/{slug}").status_code, 404)
+
+        # Unsuspend restores all public endpoints
+        unsus = unsuspend_merchant_site(self.mid)
+        self.assertEqual(unsus["suspended_at"], "")
+        self.assertEqual(unsus["suspended_reason"], "")
+        self.assertEqual(self.anon_il.get(f"/f/{slug}").status_code, 200)
+        self.assertEqual(self.anon_il.get(f"/f/{slug}/robots.txt").status_code, 200)
+        self.assertEqual(self.anon_il.get(f"/f/{slug}/sitemap.xml").status_code, 200)
+        self.assertEqual(self.anon_il.get(f"/site-media/{hero_id}").status_code, 200)
+        r_contact_ok = self.anon_il.post(
+            f"/api/site/{slug}/contact",
+            headers={"x-forwarded-for": "198.51.100.89"},
+            json={
+                "name": "Restored Visitor",
+                "email": "restored@example.com",
+                "message": "Back online!",
+            },
+        )
+        self.assertEqual(r_contact_ok.status_code, 200)
 
 
 if __name__ == "__main__":
