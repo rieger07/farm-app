@@ -1,6 +1,6 @@
 # Merchant Site & Inventory Pictures Implementation Plan
 
-Status: Approved specification (not yet implemented).
+Status: Phases 1–2 complete (`0.75.0`, `0.76.0`); Phases 3–4 pending.
 Date: 2026-12-25.
 
 ## 1. Prerequisite Baseline
@@ -12,10 +12,7 @@ Date: 2026-12-25.
 - **Hero banner styles**: `shared/db/migrations/0024_merchant_site_hero_style.py`.
 - **Combination product builds**: `shared/db/migrations/0025_sku_component_builds.py` (PR `#107`, `0.74.0`).
 
-Before starting Phase 1 implementation:
-1. Fast-forward local `main` to `origin/main` (`0.74.0`).
-2. Create a feature branch from `0.74.0`.
-3. Start all new migrations at `0026_*`.
+Local `main` is synced to `0.75.0` (`99a391f`), which ships `0026_media_framing_and_zettle_photos.py` and Phase 1. Release `0.76.0` ships `0027_merchant_site_polish_and_growth.py` and Phase 2 (no additional migrations are required for Phases 3–4 unless new fields are added).
 
 ### Explicitly Deferred Scope
 - Native custom domain Host-header routing and automated TLS (keep path-only `/f/{slug}` and `/shop/{slug}`).
@@ -54,7 +51,7 @@ Follow strict migration rules:
 - Use individual `conn.execute(...)` calls only (never `conn.executescript(...)`).
 - Guard `ALTER TABLE` statements with `PRAGMA table_info(...)` for live production safety.
 
-### `0026_media_framing_and_zettle_photos.py`
+### `0026_media_framing_and_zettle_photos.py` [SHIPPED — 0.75.0]
 - `sku_photos`: add columns:
   - `focal_x REAL NOT NULL DEFAULT 50`
   - `focal_y REAL NOT NULL DEFAULT 50`
@@ -69,7 +66,7 @@ Follow strict migration rules:
   - `alt_text TEXT NOT NULL DEFAULT ''`
   - `byte_size INTEGER NOT NULL DEFAULT 0` (backfill with `UPDATE merchant_site_media SET byte_size = length(data)`)
 
-### `0027_merchant_site_polish_and_growth.py`
+### `0027_merchant_site_polish_and_growth.py` [SHIPPED — 0.76.0]
 - `merchant_sites`: add columns:
   - `preview_limit INTEGER NOT NULL DEFAULT 12`
   - `show_homestead_drops INTEGER NOT NULL DEFAULT 1`
@@ -98,7 +95,7 @@ Follow strict migration rules:
 
 ## 4. Phased Implementation Plan
 
-### Phase 1 — Shared Image Processing, Framing Modal & Media Hardening
+### Phase 1 — Shared Image Processing, Framing Modal & Media Hardening [COMPLETE — 0.75.0]
 
 1. **Server image pipeline (`requirements.txt`, `shared/media.py`)**
    - Add `Pillow` to shared `requirements.txt`. Verify prebuilt wheel install on `python:3.15-slim` for both `Dockerfile` and `Dockerfile.inventory`.
@@ -149,7 +146,7 @@ Follow strict migration rules:
 
 ---
 
-### Phase 2 — Website Admin UX (`/website`) & Super Admin Moderation (`/admin`)
+### Phase 2 — Website Admin UX (`/website`) & Super Admin Moderation (`/admin`) [COMPLETE — 0.76.0]
 
 1. **Draft preview**
    - Allow authenticated members of the owning merchant to view `/f/{slug}?preview=1` while `site_enabled = 0`.

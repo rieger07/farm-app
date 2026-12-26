@@ -1,12 +1,15 @@
 {% extends "base.html" %}
 {% block title %}Website · iron ledger{% endblock %}
 {% block content %}
+{% set slug = site.shop_slug %}
 <div class="eyebrow">PUBLIC FARM WEBSITE</div>
 <div class="pagehead">
   <div>
     <div class="row">
       <h1 class="mb-0">Website</h1>
-      {% if site.site_enabled %}
+      {% if site.suspended_at %}
+        <span class="pill red">Suspended</span>
+      {% elif site.site_enabled %}
         <span class="pill green">● Live</span>
       {% else %}
         <span class="pill gray">Paused</span>
@@ -15,32 +18,46 @@
     <p class="sub">Share your farm story, photos, market schedule, and contact form at one clean link.</p>
   </div>
   <div class="row">
-    <a href="#inquiries" class="pill {{ 'amber' if new_inquiry_count else 'gray' }}">
+    <a href="#inquiries" id="fsite-top-unread-pill" class="pill {{ 'amber' if new_inquiry_count else 'gray' }}">
       {{ new_inquiry_count }} unread inquir{{ 'y' if new_inquiry_count == 1 else 'ies' }}
     </a>
     <span class="pill gray">{{ listed_sku_count }} listed SKU{{ '' if listed_sku_count == 1 else 's' }}</span>
   </div>
 </div>
 
+{% if site.suspended_at %}
+<div class="notice err" role="alert">
+  <b>Site suspended by an administrator.</b> Your public farm website is currently hidden from visitors{% if site.suspended_reason %} — Reason: {{ site.suspended_reason }}{% endif %}.
+</div>
+{% endif %}
+
 {% if msg %}<div class="notice{{ ' err' if msg.startswith('Error:') else '' }}">{{ msg }}</div>{% endif %}
 
 <!-- Public Website Link Card -->
-<div class="card shop-link-card{{ '' if site.site_enabled else ' shop-paused' }}">
+<div class="card shop-link-card{{ '' if (site.site_enabled and not site.suspended_at) else ' shop-paused' }}">
   <div class="flex-between">
     <div>
       <b>Public Website Link</b>
       <small>
-        {% if site.site_enabled and site_url %}
+        {% if site.suspended_at and slug %}
+          Your website is suspended publicly. Use Preview Draft to review your page while hidden.
+        {% elif site.site_enabled and site_url %}
           Visitors can view your story, available items, markets, and contact form with no account required.
         {% elif site_url %}
-          Your website is paused. Enable it below to publish this link.
+          Your website is paused. Preview your draft or enable it below to publish this link.
         {% else %}
           Choose a short URL slug and enable your website below to get a shareable link.
         {% endif %}
       </small>
     </div>
-    {% if site_url %}
-      <a href="{{ site_url }}" target="_blank" rel="noopener" class="btn sm{{ ' primary' if site.site_enabled else '' }}">Open ↗</a>
+    {% if slug %}
+      <div class="row">
+        {% if site.site_enabled and not site.suspended_at %}
+          <a href="{{ site_url }}" target="_blank" rel="noopener" class="btn sm primary">View Live Site ↗</a>
+        {% else %}
+          <a href="/f/{{ slug }}?preview=1" target="_blank" rel="noopener" class="btn sm">Preview Draft ↗</a>
+        {% endif %}
+      </div>
     {% endif %}
   </div>
   {% if site_url %}
@@ -51,7 +68,7 @@
   {% endif %}
   <div class="row mt-sm">
     <small class="muted">
-      Slug is shared with your Farm Stand link{% if site.shop_slug %} (<code>/shop/{{ site.shop_slug }}</code>){% endif %}.
+      Slug is shared with your Farm Stand link{% if slug %} (<code>/shop/{{ slug }}</code>){% endif %}.
     </small>
     {% if shop_url %}
       <a href="{{ shop_url }}" target="_blank" rel="noopener" class="btn sm">Open Farm Stand ↗</a>
@@ -59,14 +76,36 @@
   </div>
 </div>
 
+{% if slug and site_url %}
+<!-- Printable QR Code Sign Card -->
+<div class="card">
+  <div class="flex-between mb-sm">
+    <div>
+      <h2 class="mb-0">Printable QR Code Sign</h2>
+      <small>Print for your farm stand, market table, or flyers linking straight to <code>/f/{{ slug }}</code>.</small>
+    </div>
+  </div>
+  <div class="qr-sign-card"
+       data-qr-sign
+       data-qr-url="{{ site_url }}"
+       data-qr-title="{{ site.display_name or site.merchant_name }}"
+       data-qr-subtitle="Scan to visit our farm website"
+       data-qr-filename="{{ slug }}-website-qr">
+  </div>
+</div>
+{% endif %}
+
 <!-- Main Website Settings Form -->
-<form method="post" action="/website/settings" class="card stack" id="fsite-settings-form">
+<form method="post" action="/website/settings" class="card stack" id="site-settings-form">
   <div class="flex-between">
     <div>
       <h2 class="mb-0">Site Settings &amp; Content</h2>
       <small>Customize your farm story, theme colors, location details, and FAQs.</small>
     </div>
-    <button type="submit" class="btn primary">Save website</button>
+    <div class="row">
+      <span class="pill amber" id="site-unsaved-badge" hidden>Unsaved changes</span>
+      <button type="submit" class="btn primary">Save website</button>
+    </div>
   </div>
 
   <div class="fsite-admin-section">
@@ -105,10 +144,10 @@
         <input type="text" name="display_name" value="{{ site.display_name }}" placeholder="{{ site.merchant_name }}" maxlength="120">
       </label>
       <label>Tagline
-        <input type="text" name="tagline" value="{{ site.tagline }}" placeholder="Pasture-raised poultry, heritage pork &amp; farm eggs" maxlength="200">
+        <input type="text" name="tagline" value="{{ site.tagline }}" placeholder="Pasture-raised poultry, heritage pork &amp; farm eggs" maxlength="240">
       </label>
       <label>Announcement banner (optional)
-        <input type="text" name="announcement_text" value="{{ site.announcement_text }}" placeholder="e.g. Spring broiler pre-orders are open!" maxlength="200">
+        <input type="text" name="announcement_text" value="{{ site.announcement_text }}" placeholder="e.g. Spring broiler pre-orders are open!" maxlength="280">
       </label>
       <label>Announcement link URL (optional)
         <input type="url" name="announcement_url" value="{{ site.announcement_url }}" placeholder="https://...">
@@ -160,10 +199,10 @@
         <input type="url" name="maps_url" value="{{ site.maps_url }}" placeholder="https://maps.google.com/...">
       </label>
       <label>Contact phone
-        <input type="tel" name="contact_phone" value="{{ site.contact_phone }}" placeholder="(555) 234-5678" maxlength="60">
+        <input type="tel" name="contact_phone" value="{{ site.contact_phone }}" placeholder="(555) 234-5678" maxlength="40">
       </label>
       <label>Contact email
-        <input type="email" name="contact_email" value="{{ site.contact_email }}" placeholder="hello@yourfarm.com" maxlength="160">
+        <input type="email" name="contact_email" value="{{ site.contact_email }}" placeholder="hello@yourfarm.com" maxlength="120">
       </label>
       <label>Instagram URL
         <input type="url" name="social_instagram" value="{{ site.social_instagram }}" placeholder="https://instagram.com/yourfarm">
@@ -209,40 +248,47 @@
 
   <div class="flex-between">
     <small class="muted">Changes appear immediately on your public website once saved.</small>
-    <button type="submit" class="btn primary">Save website</button>
+    <div class="row">
+      <span class="pill amber" data-site-unsaved-mirror hidden>Unsaved changes</span>
+      <button type="submit" class="btn primary">Save website</button>
+    </div>
   </div>
 </form>
 
 <!-- Photos Card -->
-<div class="card">
+<div class="card" id="fsite-photos-card">
   <div class="flex-between mb-md">
     <div>
       <h2 class="mb-0">Photos</h2>
       <small>Upload a logo, hero banner, and up to 6 gallery photos (JPEG, PNG, or WebP — auto-optimized for fast loading).</small>
     </div>
-    {% if media_quota_bytes is defined and media_quota_bytes %}
-    <span class="pill gray">{{ '%.1f'|format((media_usage_bytes or 0) / (1024 * 1024)) }} / {{ (media_quota_bytes // (1024 * 1024)) }} MB used</span>
-    {% endif %}
+    <span class="pill gray" id="fsite-media-quota"{% if not (media_quota_bytes is defined and media_quota_bytes) %} hidden{% endif %}>
+      {% if media_quota_bytes is defined and media_quota_bytes %}{{ '%.1f'|format((media_usage_bytes or 0) / (1024 * 1024)) }} / {{ (media_quota_bytes // (1024 * 1024)) }} MB used{% endif %}
+    </span>
   </div>
+
+  <div id="fsite-photos-feedback" class="notice mb-md" hidden role="status" aria-live="polite"></div>
 
   <div class="cards two mb-md">
     <!-- Logo -->
     <div class="fsite-media-slot">
       <h3>Farm Logo</h3>
-      {% if logo_media %}
-      <div class="fsite-media-preview-row mb-sm">
-        <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="{{ logo_media.alt_text or logo_media.caption or 'Farm logo' }}" class="fsite-admin-logo" data-site-media-img="{{ logo_media.id }}" style="object-position: {{ logo_media.focal_x|default(50) }}% {{ logo_media.focal_y|default(50) }}%; object-fit: {{ logo_media.fit_mode|default('contain') }};">
-        <div class="row">
-          <button type="button" class="btn sm" data-site-frame-btn="{{ logo_media.id }}" data-media-id="{{ logo_media.id }}" data-slot="logo" data-version="{{ logo_media.version }}" data-focal-x="{{ logo_media.focal_x|default(50) }}" data-focal-y="{{ logo_media.focal_y|default(50) }}" data-fit-mode="{{ logo_media.fit_mode|default('contain') }}" data-caption="{{ logo_media.caption or '' }}" data-alt-text="{{ logo_media.alt_text or '' }}" onclick="openSiteMediaModal(this)">Frame / Edit</button>
-          <form method="post" action="/website/media/{{ logo_media.id }}/delete" class="inline-form">
-            <button type="submit" class="btn sm danger">Remove logo</button>
-          </form>
+      <div id="fsite-logo-preview">
+        {% if logo_media %}
+        <div class="fsite-media-preview-row mb-sm">
+          <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="{{ logo_media.alt_text or logo_media.caption or 'Farm logo' }}" class="fsite-admin-logo" data-site-media-img="{{ logo_media.id }}" style="object-position: {{ logo_media.focal_x|default(50) }}% {{ logo_media.focal_y|default(50) }}%; object-fit: {{ logo_media.fit_mode|default('contain') }};">
+          <div class="row">
+            <button type="button" class="btn sm" data-site-frame-btn="{{ logo_media.id }}" data-media-id="{{ logo_media.id }}" data-slot="logo" data-version="{{ logo_media.version }}" data-focal-x="{{ logo_media.focal_x|default(50) }}" data-focal-y="{{ logo_media.focal_y|default(50) }}" data-fit-mode="{{ logo_media.fit_mode|default('contain') }}" data-caption="{{ logo_media.caption or '' }}" data-alt-text="{{ logo_media.alt_text or '' }}" onclick="openSiteMediaModal(this)">Frame / Edit</button>
+            <form method="post" action="/website/media/{{ logo_media.id }}/delete" class="inline-form fsite-ajax-media-delete" data-media-id="{{ logo_media.id }}" data-slot="logo">
+              <button type="submit" class="btn sm danger">Remove logo</button>
+            </form>
+          </div>
         </div>
+        {% else %}
+        <small class="muted mb-sm">No logo uploaded yet.</small>
+        {% endif %}
       </div>
-      {% else %}
-      <small class="muted mb-sm">No logo uploaded yet.</small>
-      {% endif %}
-      <form method="post" action="/website/media" enctype="multipart/form-data" class="stack">
+      <form method="post" action="/website/media" enctype="multipart/form-data" class="stack fsite-ajax-media-upload" id="fsite-logo-upload-form" data-slot="logo">
         <input type="hidden" name="slot" value="logo">
         <input type="hidden" name="focal_x" value="50">
         <input type="hidden" name="focal_y" value="50">
@@ -251,27 +297,29 @@
           <input type="file" name="photo_file" accept="image/jpeg,image/png,image/webp,image/*" required aria-label="Upload farm logo">
         </div>
         <input type="text" name="alt_text" placeholder="Optional alt text (e.g. Farm crest logo)" maxlength="240" aria-label="Logo alt text">
-        <button type="submit" class="btn sm">{{ 'Replace logo' if logo_media else 'Upload logo' }}</button>
+        <button type="submit" class="btn sm" id="fsite-logo-submit-btn">{{ 'Replace logo' if logo_media else 'Upload logo' }}</button>
       </form>
     </div>
 
     <!-- Hero -->
     <div class="fsite-media-slot">
       <h3>Hero Banner</h3>
-      {% if hero_media %}
-      <div class="fsite-media-preview-col mb-sm">
-        <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.alt_text or hero_media.caption or 'Hero banner' }}" class="fsite-admin-hero" data-site-media-img="{{ hero_media.id }}" style="object-position: {{ hero_media.focal_x|default(50) }}% {{ hero_media.focal_y|default(50) }}%; object-fit: {{ hero_media.fit_mode|default('cover') }};">
-        <div class="row">
-          <button type="button" class="btn sm" data-site-frame-btn="{{ hero_media.id }}" data-media-id="{{ hero_media.id }}" data-slot="hero" data-version="{{ hero_media.version }}" data-focal-x="{{ hero_media.focal_x|default(50) }}" data-focal-y="{{ hero_media.focal_y|default(50) }}" data-fit-mode="{{ hero_media.fit_mode|default('cover') }}" data-caption="{{ hero_media.caption or '' }}" data-alt-text="{{ hero_media.alt_text or '' }}" onclick="openSiteMediaModal(this)">Frame / Edit</button>
-          <form method="post" action="/website/media/{{ hero_media.id }}/delete" class="inline-form">
-            <button type="submit" class="btn sm danger">Remove banner</button>
-          </form>
+      <div id="fsite-hero-preview">
+        {% if hero_media %}
+        <div class="fsite-media-preview-col mb-sm">
+          <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.alt_text or hero_media.caption or 'Hero banner' }}" class="fsite-admin-hero" data-site-media-img="{{ hero_media.id }}" style="object-position: {{ hero_media.focal_x|default(50) }}% {{ hero_media.focal_y|default(50) }}%; object-fit: {{ hero_media.fit_mode|default('cover') }};">
+          <div class="row">
+            <button type="button" class="btn sm" data-site-frame-btn="{{ hero_media.id }}" data-media-id="{{ hero_media.id }}" data-slot="hero" data-version="{{ hero_media.version }}" data-focal-x="{{ hero_media.focal_x|default(50) }}" data-focal-y="{{ hero_media.focal_y|default(50) }}" data-fit-mode="{{ hero_media.fit_mode|default('cover') }}" data-caption="{{ hero_media.caption or '' }}" data-alt-text="{{ hero_media.alt_text or '' }}" onclick="openSiteMediaModal(this)">Frame / Edit</button>
+            <form method="post" action="/website/media/{{ hero_media.id }}/delete" class="inline-form fsite-ajax-media-delete" data-media-id="{{ hero_media.id }}" data-slot="hero">
+              <button type="submit" class="btn sm danger">Remove banner</button>
+            </form>
+          </div>
         </div>
+        {% else %}
+        <small class="muted mb-sm">No hero banner uploaded yet. Wide landscape photos look best.</small>
+        {% endif %}
       </div>
-      {% else %}
-      <small class="muted mb-sm">No hero banner uploaded yet. Wide landscape photos look best.</small>
-      {% endif %}
-      <form method="post" action="/website/media" enctype="multipart/form-data" class="stack">
+      <form method="post" action="/website/media" enctype="multipart/form-data" class="stack fsite-ajax-media-upload" id="fsite-hero-upload-form" data-slot="hero">
         <input type="hidden" name="slot" value="hero">
         <input type="hidden" name="focal_x" value="50">
         <input type="hidden" name="focal_y" value="50">
@@ -283,7 +331,7 @@
           <input type="text" name="caption" placeholder="Optional caption" maxlength="160" aria-label="Hero caption">
           <input type="text" name="alt_text" placeholder="Optional alt text" maxlength="240" aria-label="Hero alt text">
         </div>
-        <button type="submit" class="btn sm">{{ 'Replace banner' if hero_media else 'Upload banner' }}</button>
+        <button type="submit" class="btn sm" id="fsite-hero-submit-btn">{{ 'Replace banner' if hero_media else 'Upload banner' }}</button>
       </form>
     </div>
   </div>
@@ -293,33 +341,36 @@
     <div class="flex-between mb-sm">
       <div>
         <h3 class="mb-0">Photo Gallery</h3>
-        <small>{{ gallery_media|length }} of 6 photos used.</small>
+        <small id="fsite-gallery-count">{{ gallery_media|length }} of 6 photos used. Drag cards or use arrows to reorder.</small>
       </div>
     </div>
 
-    {% if gallery_media %}
-    <div class="fsite-admin-gallery mb-md">
-      {% for item in gallery_media %}
-      <div class="fsite-admin-gallery-card">
-        <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.alt_text or item.caption or 'Farm gallery photo' }}" loading="lazy" data-site-media-img="{{ item.id }}" style="object-position: {{ item.focal_x|default(50) }}% {{ item.focal_y|default(50) }}%; object-fit: {{ item.fit_mode|default('cover') }};">
+    <div id="gallery-grid" class="fsite-admin-gallery fsite-gal-admin-grid mb-md"{% if not gallery_media %} hidden{% endif %}>
+      {% for g in gallery_media %}
+      <div class="fsite-admin-gallery-card drag-card" data-media-id="{{ g.id }}" draggable="true">
+        <img src="/site-media/{{ g.id }}?v={{ g.version }}" alt="{{ g.alt_text or g.caption or 'Farm gallery photo' }}" loading="lazy" data-site-media-img="{{ g.id }}" style="object-position: {{ g.focal_x|default(50) }}% {{ g.focal_y|default(50) }}%; object-fit: {{ g.fit_mode|default('cover') }};">
         <div class="fsite-admin-gallery-foot">
-          <small class="muted" data-site-media-caption="{{ item.id }}">{{ item.caption or 'No caption' }}</small>
+          <small class="muted" data-site-media-caption="{{ g.id }}">{{ g.caption or 'No caption' }}</small>
           <div class="fsite-admin-gallery-actions">
-            <button type="button" class="btn sm" data-site-frame-btn="{{ item.id }}" data-media-id="{{ item.id }}" data-slot="gallery" data-version="{{ item.version }}" data-focal-x="{{ item.focal_x|default(50) }}" data-focal-y="{{ item.focal_y|default(50) }}" data-fit-mode="{{ item.fit_mode|default('cover') }}" data-caption="{{ item.caption or '' }}" data-alt-text="{{ item.alt_text or '' }}" onclick="openSiteMediaModal(this)">Frame / Edit</button>
-            <form method="post" action="/website/media/{{ item.id }}/delete" class="inline-form">
-              <button type="submit" class="btn sm danger">Delete</button>
-            </form>
+            <div class="fsite-gal-reorder">
+              <button type="button" class="btn sm fsite-gal-move" data-move="up" aria-label="Move photo up" title="Move up"{{ ' disabled' if loop.first }}>↑</button>
+              <button type="button" class="btn sm fsite-gal-move" data-move="down" aria-label="Move photo down" title="Move down"{{ ' disabled' if loop.last }}>↓</button>
+            </div>
+            <div class="row">
+              <button type="button" class="btn sm" data-site-frame-btn="{{ g.id }}" data-media-id="{{ g.id }}" data-slot="gallery" data-version="{{ g.version }}" data-focal-x="{{ g.focal_x|default(50) }}" data-focal-y="{{ g.focal_y|default(50) }}" data-fit-mode="{{ g.fit_mode|default('cover') }}" data-caption="{{ g.caption or '' }}" data-alt-text="{{ g.alt_text or '' }}" onclick="openSiteMediaModal(this)">Frame / Edit</button>
+              <form method="post" action="/website/media/{{ g.id }}/delete" class="inline-form fsite-ajax-media-delete" data-media-id="{{ g.id }}" data-slot="gallery">
+                <button type="submit" class="btn sm danger">Delete</button>
+              </form>
+            </div>
           </div>
         </div>
       </div>
       {% endfor %}
     </div>
-    {% endif %}
 
-    {% if gallery_media|length >= 6 %}
-    <div class="notice warn mb-0">Gallery limit reached (6 of 6 photos). Delete an existing photo to upload another.</div>
-    {% else %}
-    <form method="post" action="/website/media" enctype="multipart/form-data" class="fsite-gallery-upload">
+    <div id="fsite-gallery-limit-notice" class="notice warn mb-0"{% if gallery_media|length < 6 %} hidden{% endif %}>Gallery limit reached (6 of 6 photos). Delete an existing photo to upload another.</div>
+
+    <form method="post" action="/website/media" enctype="multipart/form-data" class="fsite-gallery-upload fsite-ajax-media-upload" id="fsite-gallery-upload-form" data-slot="gallery"{% if gallery_media|length >= 6 %} hidden{% endif %}>
       <input type="hidden" name="slot" value="gallery">
       <input type="hidden" name="focal_x" value="50">
       <input type="hidden" name="focal_y" value="50">
@@ -335,12 +386,11 @@
         <button type="submit" class="btn sm primary">Add gallery photo</button>
       </div>
     </form>
-    {% endif %}
   </div>
 </div>
 
 <!-- Public Markets Form -->
-<form method="post" action="/website/markets" class="card stack">
+<form method="post" action="/website/markets" class="card stack" id="fsite-markets-form">
   <div class="flex-between">
     <div>
       <h2 class="mb-0">Public Markets</h2>
@@ -350,6 +400,7 @@
     <button type="submit" class="btn primary">Save markets</button>
     {% endif %}
   </div>
+  <div id="fsite-markets-feedback" class="notice mb-0" hidden role="status" aria-live="polite"></div>
   {% if marketplaces %}
   <div class="fsite-market-admin-list">
     {% for m in marketplaces %}
@@ -371,29 +422,58 @@
 </form>
 
 <!-- Inquiries Inbox -->
+{% set _inq_all = inquiries|length %}
+{% set _inq_new = inquiries|selectattr('status', 'equalto', 'new')|list|length %}
+{% set _inq_read = inquiries|selectattr('status', 'equalto', 'read')|list|length %}
+{% set _inq_replied = inquiries|selectattr('status', 'equalto', 'replied')|list|length %}
+{% set _inq_archived = inquiries|selectattr('status', 'equalto', 'archived')|list|length %}
 <div class="card" id="inquiries">
-  <div class="flex-between mb-md">
+  <div class="flex-between mb-sm">
     <div>
       <h2 class="mb-0">Inquiries Inbox</h2>
       <small>Messages submitted through your website contact form.</small>
     </div>
-    <span class="pill {{ 'amber' if new_inquiry_count else 'gray' }}">
+    <span class="pill {{ 'amber' if new_inquiry_count else 'gray' }}" id="fsite-inq-new-pill">
       {{ new_inquiry_count }} new
     </span>
   </div>
-  {% if inquiries %}
-  <div class="fsite-inq-list">
+
+  <div class="tab-bar">
+    <div class="seg-group" id="fsite-inq-tabs" role="tablist" aria-label="Filter website inquiries by status">
+      <button type="button" class="seg-btn on" role="tab" aria-selected="true" data-inq-filter="all">
+        All <span class="seg-badge" data-inq-count="all">{{ _inq_all }}</span>
+      </button>
+      <button type="button" class="seg-btn" role="tab" aria-selected="false" data-inq-filter="new">
+        New <span class="seg-badge" data-inq-count="new">{{ _inq_new }}</span>
+      </button>
+      <button type="button" class="seg-btn" role="tab" aria-selected="false" data-inq-filter="read">
+        Read <span class="seg-badge" data-inq-count="read">{{ _inq_read }}</span>
+      </button>
+      <button type="button" class="seg-btn" role="tab" aria-selected="false" data-inq-filter="replied">
+        Replied <span class="seg-badge" data-inq-count="replied">{{ _inq_replied }}</span>
+      </button>
+      <button type="button" class="seg-btn" role="tab" aria-selected="false" data-inq-filter="archived">
+        Archived <span class="seg-badge" data-inq-count="archived">{{ _inq_archived }}</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="fsite-inquiries-feedback" class="notice mb-sm" hidden role="status" aria-live="polite"></div>
+
+  <div class="fsite-inq-list" id="fsite-inq-list"{% if not inquiries %} hidden{% endif %}>
     {% for inq in inquiries %}
-    <div class="fsite-inq-card{{ ' fsite-inq-new' if inq.status == 'new' else '' }}">
+    <div class="fsite-inq-card{{ ' fsite-inq-new' if inq.status == 'new' else '' }}" data-inquiry-id="{{ inq.id }}" data-inq-status="{{ inq.status }}">
       <div class="flex-between">
         <div class="row">
           <b>{{ inq.sender_name }}</b>
           {% if inq.status == 'new' %}
-            <span class="pill amber">New</span>
+            <span class="pill amber" data-inq-pill>New</span>
           {% elif inq.status == 'read' %}
-            <span class="pill green">Read</span>
+            <span class="pill green" data-inq-pill>Read</span>
+          {% elif inq.status == 'replied' %}
+            <span class="pill blue" data-inq-pill>Replied</span>
           {% else %}
-            <span class="pill gray">Archived</span>
+            <span class="pill gray" data-inq-pill>Archived</span>
           {% endif %}
         </div>
         <small class="muted">{{ (inq.created_at or '')[:16].replace('T', ' ') }}</small>
@@ -403,36 +483,69 @@
         {% if inq.sender_phone %}<a href="tel:{{ inq.sender_phone }}">{{ inq.sender_phone }}</a>{% endif %}
       </div>
       <p class="fsite-inq-msg">{{ inq.message }}</p>
-      <div class="row">
-        {% if inq.status != 'read' %}
-        <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form">
-          <input type="hidden" name="status" value="read">
-          <button type="submit" class="btn sm">Mark read</button>
+      <div class="fsite-inq-actions">
+        <div class="row">
+          <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form fsite-ajax-inq-status" data-target-status="read"{{ ' hidden' if inq.status == 'read' }}>
+            <input type="hidden" name="status" value="read">
+            <button type="submit" class="btn sm">Mark read</button>
+          </form>
+          <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form fsite-ajax-inq-status" data-target-status="replied"{{ ' hidden' if inq.status == 'replied' }}>
+            <input type="hidden" name="status" value="replied">
+            <button type="submit" class="btn sm">Mark replied</button>
+          </form>
+          <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form fsite-ajax-inq-status" data-target-status="new"{{ ' hidden' if inq.status == 'new' }}>
+            <input type="hidden" name="status" value="new">
+            <button type="submit" class="btn sm">Mark new</button>
+          </form>
+          <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form fsite-ajax-inq-status" data-target-status="archived"{{ ' hidden' if inq.status == 'archived' }}>
+            <input type="hidden" name="status" value="archived">
+            <button type="submit" class="btn sm">Archive</button>
+          </form>
+        </div>
+        <form method="post" action="/website/inquiries/{{ inq.id }}/delete" class="inline-form fsite-ajax-inq-delete" data-inquiry-id="{{ inq.id }}">
+          <button type="submit" class="btn sm danger">Delete</button>
         </form>
-        {% endif %}
-        {% if inq.status != 'new' %}
-        <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form">
-          <input type="hidden" name="status" value="new">
-          <button type="submit" class="btn sm">Mark new</button>
-        </form>
-        {% endif %}
-        {% if inq.status != 'archived' %}
-        <form method="post" action="/website/inquiries/{{ inq.id }}/status" class="inline-form">
-          <input type="hidden" name="status" value="archived">
-          <button type="submit" class="btn sm">Archive</button>
-        </form>
-        {% endif %}
       </div>
     </div>
     {% endfor %}
   </div>
-  {% else %}
-  <div class="empty">No inquiries yet. Messages from your website contact form will appear here.</div>
-  {% endif %}
+  <div class="empty" id="fsite-inq-empty-all"{% if inquiries %} hidden{% endif %}>No inquiries yet. Messages from your website contact form will appear here.</div>
+  <div class="empty" id="fsite-inq-empty-filter" hidden>No inquiries match this status filter.</div>
 </div>
 
+<script src="{{ shared_asset('qrcode.min.js') }}"></script>
+<script src="{{ shared_asset('qr_sign.js') }}"></script>
 <script src="{{ shared_asset('media_editor.js') }}"></script>
 <script>
+const FETCH_JSON_HEADERS = {
+  'Accept': 'application/json',
+  'X-Requested-With': 'fetch',
+};
+
+function updateMediaQuota(usageBytes, quotaBytes) {
+  const pill = document.getElementById('fsite-media-quota');
+  if (!pill) return;
+  if (typeof usageBytes === 'number' && typeof quotaBytes === 'number' && quotaBytes > 0) {
+    const usedMb = (usageBytes / (1024 * 1024)).toFixed(1);
+    const totalMb = Math.floor(quotaBytes / (1024 * 1024));
+    pill.textContent = `${usedMb} / ${totalMb} MB used`;
+    pill.hidden = false;
+  }
+}
+
+function showInlineNotice(elId, message, isError) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (!message) {
+    el.hidden = true;
+    el.textContent = '';
+    return;
+  }
+  el.textContent = message;
+  el.className = isError ? 'notice err mb-sm' : 'notice mb-sm';
+  el.hidden = false;
+}
+
 function openSiteMediaModal(btn) {
   if (!window.MediaEditor || !btn) return;
   const mediaId = btn.dataset.mediaId;
@@ -483,6 +596,10 @@ function openSiteMediaModal(btn) {
       document.querySelectorAll(`[data-site-media-caption="${mediaId}"]`).forEach(el => {
         el.textContent = cap || 'No caption';
       });
+      if (data) {
+        updateMediaQuota(data.media_usage_bytes, data.media_quota_bytes);
+      }
+      showInlineNotice('fsite-photos-feedback', 'Photo updated.', false);
     },
   });
 }
@@ -507,6 +624,35 @@ async function copySiteUrl() {
 }
 
 (function() {
+  // -------------------------------------------------------------------------
+  // 1. Dirty-Form Guard on Main Settings Form
+  // -------------------------------------------------------------------------
+  const settingsForm = document.getElementById('site-settings-form');
+  const unsavedBadge = document.getElementById('site-unsaved-badge');
+  const unsavedMirrors = document.querySelectorAll('[data-site-unsaved-mirror]');
+  let settingsDirty = false;
+
+  function setSettingsDirty(dirty) {
+    settingsDirty = Boolean(dirty);
+    if (unsavedBadge) unsavedBadge.hidden = !settingsDirty;
+    unsavedMirrors.forEach(el => { el.hidden = !settingsDirty; });
+  }
+
+  if (settingsForm) {
+    settingsForm.addEventListener('input', () => setSettingsDirty(true));
+    settingsForm.addEventListener('change', () => setSettingsDirty(true));
+    settingsForm.addEventListener('submit', () => setSettingsDirty(false));
+  }
+
+  window.addEventListener('beforeunload', ev => {
+    if (!settingsDirty) return;
+    ev.preventDefault();
+    ev.returnValue = '';
+  });
+
+  // -------------------------------------------------------------------------
+  // 2. Theme Swatches & FAQ Editor
+  // -------------------------------------------------------------------------
   const sel = document.getElementById('fsite-theme-select');
   const btns = document.querySelectorAll('.fsite-swatch-btn');
   function syncSwatches() {
@@ -519,6 +665,7 @@ async function copySiteUrl() {
       if (!sel) return;
       sel.value = b.dataset.theme || 'meadow';
       syncSwatches();
+      setSettingsDirty(true);
     });
   });
 
@@ -535,6 +682,7 @@ async function copySiteUrl() {
         if (q) q.value = '';
         if (a) a.value = '';
       }
+      setSettingsDirty(true);
     });
   }
 
@@ -584,10 +732,607 @@ async function copySiteUrl() {
       if (faqList.querySelectorAll('.fsite-faq-row').length >= 12) return;
       const row = createFaqRow();
       faqList.appendChild(row);
+      setSettingsDirty(true);
       const q = row.querySelector('input[name="faq_q"]');
       if (q) q.focus();
     });
   }
+
+  // -------------------------------------------------------------------------
+  // 3. Safe DOM Builders for Media Previews & Gallery Cards (Zero innerHTML)
+  // -------------------------------------------------------------------------
+  function buildFrameButton(media, slot) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn sm';
+    btn.textContent = 'Frame / Edit';
+    btn.dataset.siteFrameBtn = String(media.id);
+    btn.dataset.mediaId = String(media.id);
+    btn.dataset.slot = slot;
+    btn.dataset.version = String(media.version || '');
+    btn.dataset.focalX = String(media.focal_x !== undefined ? media.focal_x : 50);
+    btn.dataset.focalY = String(media.focal_y !== undefined ? media.focal_y : 50);
+    btn.dataset.fitMode = media.fit_mode || (slot === 'logo' ? 'contain' : 'cover');
+    btn.dataset.caption = media.caption || '';
+    btn.dataset.altText = media.alt_text || '';
+    btn.addEventListener('click', () => openSiteMediaModal(btn));
+    return btn;
+  }
+
+  function buildDeleteMediaForm(mediaId, slot, label) {
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.action = `/website/media/${encodeURIComponent(String(mediaId))}/delete`;
+    form.className = 'inline-form fsite-ajax-media-delete';
+    form.dataset.mediaId = String(mediaId);
+    form.dataset.slot = slot;
+
+    const btn = document.createElement('button');
+    btn.type = 'submit';
+    btn.className = 'btn sm danger';
+    btn.textContent = label;
+    form.appendChild(btn);
+    return form;
+  }
+
+  function renderSlotPreview(slot, media) {
+    const wrap = document.getElementById(slot === 'logo' ? 'fsite-logo-preview' : 'fsite-hero-preview');
+    const submitBtn = document.getElementById(slot === 'logo' ? 'fsite-logo-submit-btn' : 'fsite-hero-submit-btn');
+    if (!wrap) return;
+    wrap.textContent = '';
+
+    if (!media) {
+      const emptyNote = document.createElement('small');
+      emptyNote.className = 'muted mb-sm';
+      emptyNote.textContent = slot === 'logo'
+        ? 'No logo uploaded yet.'
+        : 'No hero banner uploaded yet. Wide landscape photos look best.';
+      wrap.appendChild(emptyNote);
+      if (submitBtn) submitBtn.textContent = slot === 'logo' ? 'Upload logo' : 'Upload banner';
+      return;
+    }
+
+    const row = document.createElement('div');
+    row.className = slot === 'logo' ? 'fsite-media-preview-row mb-sm' : 'fsite-media-preview-col mb-sm';
+
+    const img = document.createElement('img');
+    img.src = `/site-media/${encodeURIComponent(String(media.id))}?v=${encodeURIComponent(String(media.version || ''))}`;
+    img.alt = media.alt_text || media.caption || (slot === 'logo' ? 'Farm logo' : 'Hero banner');
+    img.className = slot === 'logo' ? 'fsite-admin-logo' : 'fsite-admin-hero';
+    img.dataset.siteMediaImg = String(media.id);
+    const fx = media.focal_x !== undefined ? media.focal_x : 50;
+    const fy = media.focal_y !== undefined ? media.focal_y : 50;
+    const fit = media.fit_mode || (slot === 'logo' ? 'contain' : 'cover');
+    img.style.objectPosition = `${fx}% ${fy}%`;
+    img.style.objectFit = fit;
+
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    actions.append(
+      buildFrameButton(media, slot),
+      buildDeleteMediaForm(media.id, slot, slot === 'logo' ? 'Remove logo' : 'Remove banner')
+    );
+
+    row.append(img, actions);
+    wrap.appendChild(row);
+    if (submitBtn) submitBtn.textContent = slot === 'logo' ? 'Replace logo' : 'Replace banner';
+  }
+
+  function buildGalleryCard(media) {
+    const card = document.createElement('div');
+    card.className = 'fsite-admin-gallery-card drag-card';
+    card.dataset.mediaId = String(media.id);
+    card.draggable = true;
+
+    const img = document.createElement('img');
+    img.src = `/site-media/${encodeURIComponent(String(media.id))}?v=${encodeURIComponent(String(media.version || ''))}`;
+    img.alt = media.alt_text || media.caption || 'Farm gallery photo';
+    img.loading = 'lazy';
+    img.dataset.siteMediaImg = String(media.id);
+    const fx = media.focal_x !== undefined ? media.focal_x : 50;
+    const fy = media.focal_y !== undefined ? media.focal_y : 50;
+    const fit = media.fit_mode || 'cover';
+    img.style.objectPosition = `${fx}% ${fy}%`;
+    img.style.objectFit = fit;
+
+    const foot = document.createElement('div');
+    foot.className = 'fsite-admin-gallery-foot';
+
+    const cap = document.createElement('small');
+    cap.className = 'muted';
+    cap.dataset.siteMediaCaption = String(media.id);
+    cap.textContent = media.caption || 'No caption';
+
+    const actions = document.createElement('div');
+    actions.className = 'fsite-admin-gallery-actions';
+
+    const reorderGroup = document.createElement('div');
+    reorderGroup.className = 'fsite-gal-reorder';
+
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'btn sm fsite-gal-move';
+    upBtn.dataset.move = 'up';
+    upBtn.setAttribute('aria-label', 'Move photo up');
+    upBtn.title = 'Move up';
+    upBtn.textContent = '↑';
+
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'btn sm fsite-gal-move';
+    downBtn.dataset.move = 'down';
+    downBtn.setAttribute('aria-label', 'Move photo down');
+    downBtn.title = 'Move down';
+    downBtn.textContent = '↓';
+
+    reorderGroup.append(upBtn, downBtn);
+
+    const rightRow = document.createElement('div');
+    rightRow.className = 'row';
+    rightRow.append(
+      buildFrameButton(media, 'gallery'),
+      buildDeleteMediaForm(media.id, 'gallery', 'Delete')
+    );
+
+    actions.append(reorderGroup, rightRow);
+    foot.append(cap, actions);
+    card.append(img, foot);
+    return card;
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. Gallery Reorder (Buttons + HTML5 Drag-and-Drop) & Count Sync
+  // -------------------------------------------------------------------------
+  const galleryGrid = document.getElementById('gallery-grid');
+  const galleryCountEl = document.getElementById('fsite-gallery-count');
+  const galleryLimitNotice = document.getElementById('fsite-gallery-limit-notice');
+  const galleryUploadForm = document.getElementById('fsite-gallery-upload-form');
+
+  function getGalleryCards() {
+    if (!galleryGrid) return [];
+    return Array.from(galleryGrid.querySelectorAll('.fsite-admin-gallery-card[data-media-id]'));
+  }
+
+  function syncGalleryState() {
+    const cards = getGalleryCards();
+    const count = cards.length;
+    if (galleryGrid) galleryGrid.hidden = count === 0;
+    if (galleryCountEl) {
+      galleryCountEl.textContent = `${count} of 6 photos used. Drag cards or use arrows to reorder.`;
+    }
+    if (galleryLimitNotice) galleryLimitNotice.hidden = count < 6;
+    if (galleryUploadForm) galleryUploadForm.hidden = count >= 6;
+
+    cards.forEach((card, idx) => {
+      const upBtn = card.querySelector('.fsite-gal-move[data-move="up"]');
+      const downBtn = card.querySelector('.fsite-gal-move[data-move="down"]');
+      if (upBtn) upBtn.disabled = idx === 0;
+      if (downBtn) downBtn.disabled = idx === count - 1;
+    });
+  }
+
+  async function persistGalleryOrder(previousOrder) {
+    if (!galleryGrid) return;
+    const mediaIds = getGalleryCards()
+      .map(card => Number(card.dataset.mediaId))
+      .filter(id => Number.isFinite(id) && id > 0);
+    syncGalleryState();
+
+    try {
+      const resp = await fetch('/website/media/reorder', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-Requested-With': 'fetch',
+        },
+        body: JSON.stringify({ media_ids: mediaIds }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        throw new Error((data && (data.error || data.detail)) || 'Could not save gallery order.');
+      }
+      showInlineNotice('fsite-photos-feedback', 'Gallery order saved.', false);
+    } catch (err) {
+      // Roll back DOM order on failure
+      if (Array.isArray(previousOrder)) {
+        previousOrder.forEach(node => {
+          if (node && node.parentNode === galleryGrid) {
+            galleryGrid.appendChild(node);
+          }
+        });
+      }
+      syncGalleryState();
+      showInlineNotice('fsite-photos-feedback', (err && err.message) || 'Could not save gallery order.', true);
+    }
+  }
+
+  if (galleryGrid) {
+    // Move Up / Move Down buttons
+    galleryGrid.addEventListener('click', ev => {
+      const moveBtn = ev.target.closest('.fsite-gal-move');
+      if (!moveBtn || moveBtn.disabled) return;
+      const card = moveBtn.closest('.fsite-admin-gallery-card[data-media-id]');
+      if (!card) return;
+      const prevOrder = getGalleryCards();
+      const dir = moveBtn.dataset.move;
+      if (dir === 'up' && card.previousElementSibling) {
+        galleryGrid.insertBefore(card, card.previousElementSibling);
+        persistGalleryOrder(prevOrder);
+      } else if (dir === 'down' && card.nextElementSibling) {
+        galleryGrid.insertBefore(card.nextElementSibling, card);
+        persistGalleryOrder(prevOrder);
+      }
+    });
+
+    // HTML5 Drag-and-Drop
+    let draggedCard = null;
+
+    galleryGrid.addEventListener('dragstart', ev => {
+      if (ev.target && ev.target.closest('button, input, textarea, a')) {
+        ev.preventDefault();
+        return;
+      }
+      const card = ev.target.closest('.fsite-admin-gallery-card[data-media-id]');
+      if (!card) return;
+      draggedCard = card;
+      card.classList.add('is-dragging');
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = 'move';
+        ev.dataTransfer.setData('text/plain', card.dataset.mediaId || '');
+      }
+    });
+
+    galleryGrid.addEventListener('dragover', ev => {
+      if (!draggedCard) return;
+      const target = ev.target.closest('.fsite-admin-gallery-card[data-media-id]');
+      if (!target || target === draggedCard) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+      galleryGrid.querySelectorAll('.is-drag-over').forEach(el => {
+        if (el !== target) el.classList.remove('is-drag-over');
+      });
+      target.classList.add('is-drag-over');
+    });
+
+    galleryGrid.addEventListener('dragleave', ev => {
+      const target = ev.target.closest('.fsite-admin-gallery-card[data-media-id]');
+      if (target && !target.contains(ev.relatedTarget)) {
+        target.classList.remove('is-drag-over');
+      }
+    });
+
+    galleryGrid.addEventListener('drop', ev => {
+      if (!draggedCard) return;
+      const target = ev.target.closest('.fsite-admin-gallery-card[data-media-id]');
+      ev.preventDefault();
+      galleryGrid.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+      if (!target || target === draggedCard) return;
+
+      const prevOrder = getGalleryCards();
+      const prevIds = prevOrder.map(c => c.dataset.mediaId).join(',');
+      const rect = target.getBoundingClientRect();
+      const insertAfter = (ev.clientX > rect.left + rect.width / 2) || (ev.clientY > rect.top + rect.height * 0.75);
+      if (insertAfter) {
+        galleryGrid.insertBefore(draggedCard, target.nextElementSibling);
+      } else {
+        galleryGrid.insertBefore(draggedCard, target);
+      }
+      const nextIds = getGalleryCards().map(c => c.dataset.mediaId).join(',');
+      if (nextIds !== prevIds) {
+        persistGalleryOrder(prevOrder);
+      }
+    });
+
+    galleryGrid.addEventListener('dragend', () => {
+      if (draggedCard) draggedCard.classList.remove('is-dragging');
+      draggedCard = null;
+      galleryGrid.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+    });
+
+    syncGalleryState();
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. AJAX Media Upload & Delete (No Reload — Preserves Unsaved Settings)
+  // -------------------------------------------------------------------------
+  const photosCard = document.getElementById('fsite-photos-card');
+
+  if (photosCard) {
+    photosCard.addEventListener('submit', async ev => {
+      const uploadForm = ev.target.closest('form.fsite-ajax-media-upload');
+      if (uploadForm) {
+        if (ev.defaultPrevented || uploadForm.dataset.meCompressing === '1') return;
+        ev.preventDefault();
+
+        const fileInput = uploadForm.querySelector('input[type="file"][name="photo_file"]');
+        if (!fileInput || !fileInput.files || !fileInput.files.length) {
+          showInlineNotice('fsite-photos-feedback', 'Please choose an image file to upload.', true);
+          return;
+        }
+
+        const submitBtn = uploadForm.querySelector('button[type="submit"]');
+        const origLabel = submitBtn ? submitBtn.textContent : '';
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Uploading…';
+        }
+        showInlineNotice('fsite-photos-feedback', '', false);
+
+        try {
+          const resp = await fetch(uploadForm.action, {
+            method: 'POST',
+            headers: FETCH_JSON_HEADERS,
+            body: new FormData(uploadForm),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            throw new Error((data && (data.error || data.detail)) || 'Could not upload photo.');
+          }
+          const media = data.media || {};
+          const slot = media.slot || uploadForm.dataset.slot || 'gallery';
+          updateMediaQuota(data.media_usage_bytes, data.media_quota_bytes);
+
+          if (slot === 'logo' || slot === 'hero') {
+            renderSlotPreview(slot, media);
+          } else if (slot === 'gallery' && galleryGrid) {
+            galleryGrid.appendChild(buildGalleryCard(media));
+            syncGalleryState();
+          }
+
+          // Clear caption/alt fields & reset media picker
+          uploadForm.querySelectorAll('input[type="text"]').forEach(inp => { inp.value = ''; });
+          const pickerEl = uploadForm.querySelector('[data-media-picker]');
+          if (pickerEl && pickerEl._mediaPicker) {
+            pickerEl._mediaPicker.reset();
+          } else if (fileInput) {
+            fileInput.value = '';
+          }
+
+          showInlineNotice('fsite-photos-feedback', `Uploaded ${slot} image.`, false);
+        } catch (err) {
+          showInlineNotice('fsite-photos-feedback', (err && err.message) || 'Could not upload photo.', true);
+        } finally {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            if (submitBtn.textContent === 'Uploading…') {
+              submitBtn.textContent = origLabel;
+            }
+          }
+        }
+        return;
+      }
+
+      const deleteForm = ev.target.closest('form.fsite-ajax-media-delete');
+      if (deleteForm) {
+        ev.preventDefault();
+        const submitBtn = deleteForm.querySelector('button[type="submit"]');
+        const origLabel = submitBtn ? submitBtn.textContent : '';
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Removing…';
+        }
+        showInlineNotice('fsite-photos-feedback', '', false);
+
+        try {
+          const resp = await fetch(deleteForm.action, {
+            method: 'POST',
+            headers: FETCH_JSON_HEADERS,
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            throw new Error((data && (data.error || data.detail)) || 'Could not delete photo.');
+          }
+          updateMediaQuota(data.media_usage_bytes, data.media_quota_bytes);
+          const slot = data.slot || deleteForm.dataset.slot || 'gallery';
+          const deletedId = String(data.deleted_id || deleteForm.dataset.mediaId || '');
+
+          if (slot === 'logo' || slot === 'hero') {
+            renderSlotPreview(slot, null);
+          } else if (galleryGrid && deletedId) {
+            const card = galleryGrid.querySelector(`.fsite-admin-gallery-card[data-media-id="${deletedId}"]`);
+            if (card) card.remove();
+            syncGalleryState();
+          }
+          showInlineNotice('fsite-photos-feedback', 'Deleted website image.', false);
+        } catch (err) {
+          showInlineNotice('fsite-photos-feedback', (err && err.message) || 'Could not delete photo.', true);
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = origLabel;
+          }
+        }
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. AJAX Markets Visibility Form
+  // -------------------------------------------------------------------------
+  const marketsForm = document.getElementById('fsite-markets-form');
+  if (marketsForm) {
+    marketsForm.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const submitBtn = marketsForm.querySelector('button[type="submit"]');
+      const origLabel = submitBtn ? submitBtn.textContent : '';
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Saving…';
+      }
+      showInlineNotice('fsite-markets-feedback', '', false);
+
+      try {
+        const resp = await fetch(marketsForm.action, {
+          method: 'POST',
+          headers: FETCH_JSON_HEADERS,
+          body: new FormData(marketsForm),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          throw new Error((data && (data.error || data.detail)) || 'Could not save market schedule.');
+        }
+        showInlineNotice('fsite-markets-feedback', data.message || 'Market schedule visibility updated.', false);
+      } catch (err) {
+        showInlineNotice('fsite-markets-feedback', (err && err.message) || 'Could not save market schedule.', true);
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = origLabel;
+        }
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. Inquiries Inbox Filter Tabs, AJAX Status Updates & AJAX Delete
+  // -------------------------------------------------------------------------
+  const inqCardRoot = document.getElementById('inquiries');
+  const inqTabs = document.getElementById('fsite-inq-tabs');
+  const inqList = document.getElementById('fsite-inq-list');
+  const inqEmptyAll = document.getElementById('fsite-inq-empty-all');
+  const inqEmptyFilter = document.getElementById('fsite-inq-empty-filter');
+  const inqNewPill = document.getElementById('fsite-inq-new-pill');
+  const topUnreadPill = document.getElementById('fsite-top-unread-pill');
+  let activeInqFilter = 'all';
+
+  const INQ_PILL_META = {
+    new: { cls: 'pill amber', label: 'New' },
+    read: { cls: 'pill green', label: 'Read' },
+    replied: { cls: 'pill blue', label: 'Replied' },
+    archived: { cls: 'pill gray', label: 'Archived' },
+  };
+
+  function refreshInquiriesUI() {
+    if (!inqList) return;
+    const cards = Array.from(inqList.querySelectorAll('.fsite-inq-card[data-inquiry-id]'));
+    const counts = { all: cards.length, new: 0, read: 0, replied: 0, archived: 0 };
+    let visibleCount = 0;
+
+    cards.forEach(card => {
+      const st = card.dataset.inqStatus || 'new';
+      if (Object.prototype.hasOwnProperty.call(counts, st)) {
+        counts[st] += 1;
+      }
+      const show = activeInqFilter === 'all' || st === activeInqFilter;
+      card.hidden = !show;
+      if (show) visibleCount += 1;
+    });
+
+    if (inqTabs) {
+      inqTabs.querySelectorAll('[data-inq-count]').forEach(badge => {
+        const key = badge.dataset.inqCount;
+        if (Object.prototype.hasOwnProperty.call(counts, key)) {
+          badge.textContent = String(counts[key]);
+        }
+      });
+    }
+
+    if (inqNewPill) {
+      inqNewPill.textContent = `${counts.new} new`;
+      inqNewPill.className = counts.new ? 'pill amber' : 'pill gray';
+    }
+    if (topUnreadPill) {
+      topUnreadPill.textContent = `${counts.new} unread inquir${counts.new === 1 ? 'y' : 'ies'}`;
+      topUnreadPill.className = counts.new ? 'pill amber' : 'pill gray';
+    }
+
+    inqList.hidden = counts.all === 0;
+    if (inqEmptyAll) inqEmptyAll.hidden = counts.all > 0;
+    if (inqEmptyFilter) inqEmptyFilter.hidden = counts.all === 0 || visibleCount > 0;
+  }
+
+  function applyInquiryCardStatus(card, newStatus) {
+    const st = INQ_PILL_META[newStatus] ? newStatus : 'archived';
+    card.dataset.inqStatus = st;
+    card.classList.toggle('fsite-inq-new', st === 'new');
+
+    const pill = card.querySelector('[data-inq-pill]');
+    if (pill) {
+      pill.className = INQ_PILL_META[st].cls;
+      pill.textContent = INQ_PILL_META[st].label;
+    }
+
+    card.querySelectorAll('form.fsite-ajax-inq-status').forEach(form => {
+      form.hidden = form.dataset.targetStatus === st;
+    });
+  }
+
+  if (inqTabs) {
+    inqTabs.addEventListener('click', ev => {
+      const tab = ev.target.closest('.seg-btn[data-inq-filter]');
+      if (!tab) return;
+      activeInqFilter = tab.dataset.inqFilter || 'all';
+      inqTabs.querySelectorAll('.seg-btn[data-inq-filter]').forEach(btn => {
+        const on = btn === tab;
+        btn.classList.toggle('on', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      refreshInquiriesUI();
+    });
+  }
+
+  if (inqCardRoot) {
+    inqCardRoot.addEventListener('submit', async ev => {
+      const statusForm = ev.target.closest('form.fsite-ajax-inq-status');
+      if (statusForm) {
+        ev.preventDefault();
+        const card = statusForm.closest('.fsite-inq-card[data-inquiry-id]');
+        const btn = statusForm.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        showInlineNotice('fsite-inquiries-feedback', '', false);
+
+        try {
+          const resp = await fetch(statusForm.action, {
+            method: 'POST',
+            headers: FETCH_JSON_HEADERS,
+            body: new FormData(statusForm),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            throw new Error((data && (data.error || data.detail)) || 'Could not update inquiry status.');
+          }
+          if (card) {
+            applyInquiryCardStatus(card, data.status || statusForm.dataset.targetStatus);
+          }
+          refreshInquiriesUI();
+        } catch (err) {
+          showInlineNotice('fsite-inquiries-feedback', (err && err.message) || 'Could not update inquiry status.', true);
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+        return;
+      }
+
+      const deleteForm = ev.target.closest('form.fsite-ajax-inq-delete');
+      if (deleteForm) {
+        ev.preventDefault();
+        if (!window.confirm('Delete this inquiry permanently?')) return;
+        const card = deleteForm.closest('.fsite-inq-card[data-inquiry-id]');
+        const btn = deleteForm.querySelector('button[type="submit"]');
+        if (btn) btn.disabled = true;
+        showInlineNotice('fsite-inquiries-feedback', '', false);
+
+        try {
+          const resp = await fetch(deleteForm.action, {
+            method: 'POST',
+            headers: FETCH_JSON_HEADERS,
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data.ok) {
+            throw new Error((data && (data.error || data.detail)) || 'Could not delete inquiry.');
+          }
+          if (card) card.remove();
+          refreshInquiriesUI();
+          showInlineNotice('fsite-inquiries-feedback', 'Inquiry deleted.', false);
+        } catch (err) {
+          showInlineNotice('fsite-inquiries-feedback', (err && err.message) || 'Could not delete inquiry.', true);
+          if (btn) btn.disabled = false;
+        }
+      }
+    });
+  }
+
+  refreshInquiriesUI();
 })();
 </script>
 {% endblock %}

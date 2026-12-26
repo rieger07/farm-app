@@ -73,6 +73,25 @@
   </div>
 </div>
 
+{% if shop_cfg.shop_slug and shop_url %}
+<!-- Printable Farm Stand QR Sign -->
+<div class="card">
+  <div class="flex-between mb-sm">
+    <div>
+      <h2 class="mb-0">Printable QR Code Sign</h2>
+      <small>Post on your porch cooler or market booth so customers can scan straight to <code>/shop/{{ shop_cfg.shop_slug }}</code>.</small>
+    </div>
+  </div>
+  <div class="qr-sign-card"
+       data-qr-sign
+       data-qr-url="{{ shop_url }}"
+       data-qr-title="{{ ctx.membership.merchant_name or 'Farm Stand' }}"
+       data-qr-subtitle="Scan to reserve items from our Farm Stand"
+       data-qr-filename="{{ shop_cfg.shop_slug }}-farm-stand-qr">
+  </div>
+</div>
+{% endif %}
+
 <!-- Status Filter Tabs -->
 <div class="tab-bar">
   <div class="seg-group" role="tablist" aria-label="Filter Farm Stand orders">
@@ -320,6 +339,8 @@
 </details>
 {% endif %}
 
+<script src="{{ shared_asset('qrcode.min.js') }}"></script>
+<script src="{{ shared_asset('qr_sign.js') }}"></script>
 <script>
 async function copyShopUrl() {
   const input = document.getElementById('shop-share-url');

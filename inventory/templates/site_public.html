@@ -35,6 +35,19 @@
 {% set _has_faq = (site.faq and site.faq|length > 0) %}
 {% set _has_contact = (site.contact_phone or site.contact_email or site.social_instagram or site.social_facebook or site.contact_form_enabled) %}
 <div class="fsite-page fsite-theme-{{ site.theme_key or 'meadow' }}">
+  {% if is_preview %}
+  <div class="fsite-preview-bar" role="status">
+    <div class="fsite-preview-bar-inner">
+      <div class="fsite-preview-bar-text">
+        <span class="fsite-preview-badge">Preview</span>
+        <span>
+          Draft Preview — only signed-in workspace members can see this page.{% if site.suspended_at %} This site is currently suspended publicly.{% endif %}
+        </span>
+      </div>
+      <a href="/website" class="fsite-preview-link">← Back to Website Admin</a>
+    </div>
+  </div>
+  {% endif %}
   {% if site.announcement_text %}
   <div class="fsite-announcement">
     {% if site.announcement_url %}
@@ -325,7 +338,7 @@
                   <input type="tel" name="phone" id="fc-phone" maxlength="40" placeholder="(555) 123-4567">
                 </label>
                 <label class="full">Message *
-                  <textarea name="message" id="fc-message" required rows="4" maxlength="2000" placeholder="How can we help?"></textarea>
+                  <textarea name="message" id="fc-message" required rows="4" maxlength="4000" placeholder="How can we help?"></textarea>
                 </label>
               </div>
               <div class="fsite-hp" aria-hidden="true">

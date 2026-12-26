@@ -311,6 +311,19 @@ class SchemaGuardrailsTest(unittest.TestCase):
             fs_cols = {r["name"] for r in c2.execute("PRAGMA table_info(fiber_shearings)").fetchall()}
             self.assertTrue({"fiber_grade", "fleece_factors"}.issubset(fs_cols))
 
+            ms_cols = {r["name"] for r in c2.execute("PRAGMA table_info(merchant_sites)").fetchall()}
+            self.assertTrue(
+                {
+                    "preview_limit",
+                    "show_homestead_drops",
+                    "suspended_at",
+                    "suspended_reason",
+                }.issubset(ms_cols)
+            )
+            self.assertTrue(
+                {"merchant_site_subscribers", "merchant_site_daily_stats"}.issubset(tables)
+            )
+
             b1 = c2.execute("SELECT picking_slug, starter_weeks, lifecycle_type FROM batches WHERE id = 1").fetchone()
             self.assertEqual(b1["picking_slug"], "live-turkey-2026")
             self.assertIsNotNone(b1["starter_weeks"])
@@ -320,6 +333,71 @@ class SchemaGuardrailsTest(unittest.TestCase):
             self.assertTrue(b2["picking_slug"])
         finally:
             c2.close()
+
+    def test_migration_0027_merchant_site_polish_and_growth_idempotent(self):
+        from shared.db.migrations import __name__ as migrations_pkg
+        import importlib
+
+        applied = migrate()
+        self.assertIn(27, applied)
+
+        m0027 = importlib.import_module(f"{migrations_pkg}.0027_merchant_site_polish_and_growth")
+
+        conn = get_connection()
+        try:
+            ms_cols = {r["name"] for r in conn.execute("PRAGMA table_info(merchant_sites)").fetchall()}
+            self.assertTrue(
+                {
+                    "preview_limit",
+                    "show_homestead_drops",
+                    "suspended_at",
+                    "suspended_reason",
+                }.issubset(ms_cols)
+            )
+
+            sub_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(merchant_site_subscribers)").fetchall()
+            }
+            self.assertEqual(
+                sub_cols,
+                {
+                    "id",
+                    "merchant_id",
+                    "email",
+                    "name",
+                    "unsubscribe_token",
+                    "created_at",
+                    "unsubscribed_at",
+                },
+            )
+            sub_indexes = {
+                r["name"]
+                for r in conn.execute("PRAGMA index_list(merchant_site_subscribers)").fetchall()
+            }
+            self.assertIn("idx_merchant_site_subscribers_active", sub_indexes)
+
+            stats_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(merchant_site_daily_stats)").fetchall()
+            }
+            self.assertEqual(
+                stats_cols,
+                {
+                    "merchant_id",
+                    "stat_date",
+                    "site_views",
+                    "shop_clicks",
+                    "contact_submits",
+                    "drop_signups",
+                },
+            )
+
+            # Re-running migration 0027 directly must be safe and idempotent.
+            m0027.upgrade(conn)
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(migrate(), [])
 
     def test_dockerfile_inventory_copies_shared_and_rules_exist(self):
         df_inv = (REPO_ROOT / "Dockerfile.inventory").read_text(encoding="utf-8")

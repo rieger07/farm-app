@@ -63,6 +63,7 @@
 
 <section id="tab-workspaces"{{ ' hidden' if active_tab != 'workspaces' }}>
   {% for m in merchants %}
+  {% set site = sites_by_merchant.get(m.id) or {} %}
   <div class="card ws-card">
     <div class="ws-head">
       <div>
@@ -87,6 +88,17 @@
           {% endif %}
           {% if m.last_error %}
             <span class="pill red" title="{{ m.last_error }}">Sync error</span>
+          {% endif %}
+          {% if site.suspended_at %}
+            <span class="pill red">Site · Suspended</span>
+          {% elif site.site_enabled %}
+            {% if site.shop_slug %}
+              <a class="pill green" href="/f/{{ site.shop_slug }}" target="_blank" rel="noopener">Site · Published</a>
+            {% else %}
+              <span class="pill green">Site · Published</span>
+            {% endif %}
+          {% else %}
+            <span class="pill gray">Site · Draft</span>
           {% endif %}
           <span class="pill gray">{{ m.timezone }}</span>
           <span><b>{{ m.sku_count }}</b> SKUs · <b>{{ m.sale_count }}</b> sales</span>
@@ -172,6 +184,52 @@
       {% else %}
       <small class="muted">No members assigned yet.</small>
       {% endif %}
+
+      <div class="modal-section">
+        <div class="member-row">
+          <div class="member-info">
+            <div class="member-name">
+              <small><b>Public Website</b></small>
+              {% if site.suspended_at %}
+                <span class="pill red">Suspended</span>
+              {% elif site.site_enabled %}
+                <span class="pill green">Published</span>
+                {% if site.shop_slug %}
+                  <a class="btn sm" href="/f/{{ site.shop_slug }}" target="_blank" rel="noopener">/f/{{ site.shop_slug }}</a>
+                {% endif %}
+              {% else %}
+                <span class="pill gray">Draft</span>
+                {% if site.shop_slug %}
+                  <small class="inline muted">/f/{{ site.shop_slug }}</small>
+                {% endif %}
+              {% endif %}
+            </div>
+            {% if site.suspended_at %}
+              <small class="text-red">
+                {% if site.suspended_reason %}Reason: {{ site.suspended_reason }}{% else %}Site suspended publicly.{% endif %}
+              </small>
+            {% endif %}
+          </div>
+          <div class="member-controls">
+            {% if site.suspended_at %}
+            <form method="post" action="/admin/merchants/{{ m.id }}/site-unsuspend" class="inline-form">
+              <button type="submit" class="btn sm primary">Unsuspend site</button>
+            </form>
+            {% else %}
+            <form method="post" action="/admin/merchants/{{ m.id }}/site-suspend" class="row">
+              <input
+                type="text"
+                name="reason"
+                maxlength="300"
+                placeholder="Suspension reason (optional)"
+                aria-label="Suspension reason for {{ m.name }}"
+              >
+              <button type="submit" class="btn sm danger">Suspend site</button>
+            </form>
+            {% endif %}
+          </div>
+        </div>
+      </div>
     </div>
   </div>
   {% else %}

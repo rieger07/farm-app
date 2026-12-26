@@ -13,6 +13,7 @@ from inventory.sites import (
     SITE_THEMES,
     count_listed_skus,
     count_new_site_inquiries,
+    delete_site_inquiry,
     delete_site_media,
     get_public_site_by_slug,
     get_site_media_blob,
@@ -21,6 +22,7 @@ from inventory.sites import (
     list_site_inquiries,
     list_site_marketplaces,
     list_site_media,
+    reorder_site_gallery_media,
     save_site_marketplaces,
     save_site_media,
     save_site_settings,
@@ -64,6 +66,18 @@ def _wants_json(request: Request) -> bool:
 
 def _redirect_website(msg: str):
     return safe_redirect("/website", fallback="/website", msg=msg)
+
+
+def _is_member_of_merchant(request: Request, merchant_id: int) -> bool:
+    """Return True if the request has a valid session belonging to merchant_id (or super admin)."""
+    try:
+        ctx = _resolve_ctx(request)
+    except NeedsLogin:
+        return False
+    target_mid = int(merchant_id)
+    if ctx.is_admin or int(ctx.merchant_id) == target_mid:
+        return True
+    return any(int(ws.get("merchant_id") or 0) == target_mid for ws in (ctx.workspaces or []))
 
 
 @router.get("/website")
@@ -170,7 +184,8 @@ async def website_upload_media(
             alt_text=alt_text,
         )
         if wants_json:
-            return JSONResponse({"ok": True, "media": saved})
+            usage = get_site_media_usage(ctx.merchant_id)
+            return JSONResponse({"ok": True, "media": saved, **usage})
         msg = f"Uploaded {saved['slot']} image."
     except ValueError as exc:
         if wants_json:
@@ -243,8 +258,45 @@ async def website_update_media(
             data=raw_photo,
         )
         if wants_json:
-            return JSONResponse({"ok": True, "media": updated})
+            usage = get_site_media_usage(ctx.merchant_id)
+            return JSONResponse({"ok": True, "media": updated, **usage})
         msg = f"Updated {updated['slot']} image."
+    except ValueError as exc:
+        if wants_json:
+            status_code = 404 if "not found" in str(exc).lower() else 400
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
+        msg = f"Error: {exc}"
+    return _redirect_website(msg)
+
+
+@router.post("/website/media/reorder")
+async def website_reorder_media(
+    request: Request,
+    ctx: Ctx = Depends(require("website")),
+):
+    wants_json = _wants_json(request)
+    content_type = (request.headers.get("content-type") or "").lower()
+    raw_ids: list = []
+    try:
+        if "application/json" in content_type:
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise ValueError("Invalid JSON request body.") from exc
+            if not isinstance(payload, dict) or not isinstance(payload.get("media_ids"), list):
+                raise ValueError("media_ids must be a list of gallery photo IDs.")
+            raw_ids = payload["media_ids"]
+        else:
+            form = await request.form()
+            for val in form.getlist("media_ids"):
+                for part in str(val or "").split(","):
+                    cleaned = part.strip()
+                    if cleaned:
+                        raw_ids.append(cleaned)
+        gallery = reorder_site_gallery_media(ctx.merchant_id, raw_ids)
+        if wants_json:
+            return JSONResponse({"ok": True, "gallery": gallery})
+        msg = "Gallery order updated."
     except ValueError as exc:
         if wants_json:
             status_code = 404 if "not found" in str(exc).lower() else 400
@@ -255,13 +307,23 @@ async def website_update_media(
 
 @router.post("/website/media/{media_id}/delete")
 def website_delete_media(
+    request: Request,
     media_id: int,
     ctx: Ctx = Depends(require("website")),
 ):
+    wants_json = _wants_json(request)
     try:
-        delete_site_media(ctx.merchant_id, media_id)
+        slot = delete_site_media(ctx.merchant_id, media_id)
+        if wants_json:
+            usage = get_site_media_usage(ctx.merchant_id)
+            return JSONResponse(
+                {"ok": True, "deleted_id": int(media_id), "slot": slot, **usage}
+            )
         msg = "Deleted website image."
     except ValueError as exc:
+        if wants_json:
+            status_code = 404 if "not found" in str(exc).lower() else 400
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
         msg = f"Error: {exc}"
     return _redirect_website(msg)
 
@@ -271,44 +333,113 @@ async def website_save_markets(
     request: Request,
     ctx: Ctx = Depends(require("website")),
 ):
-    form = await request.form()
+    wants_json = _wants_json(request)
+    content_type = (request.headers.get("content-type") or "").lower()
     active_markets = list_site_marketplaces(ctx.merchant_id)
     updates: dict[int, tuple[bool, str]] = {}
-    for mp in active_markets:
-        mp_id = mp["id"]
-        show_on_site = _form_checked(form.get(f"show_on_site_{mp_id}"))
-        schedule = str(form.get(f"schedule_{mp_id}") or "")
-        updates[mp_id] = (show_on_site, schedule)
     try:
+        if "application/json" in content_type:
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise ValueError("Invalid JSON request body.") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid market schedule payload.")
+            source = payload
+        else:
+            source = await request.form()
+
+        for mp in active_markets:
+            mp_id = mp["id"]
+            show_on_site = _form_checked(source.get(f"show_on_site_{mp_id}"))
+            schedule = str(source.get(f"schedule_{mp_id}") or "")
+            updates[mp_id] = (show_on_site, schedule)
+
         count = save_site_marketplaces(ctx.merchant_id, updates)
+        if wants_json:
+            return JSONResponse({"ok": True, "message": "Market schedule visibility updated."})
         msg = f"Updated public market schedule ({count} venue{'s' if count != 1 else ''})."
     except ValueError as exc:
+        if wants_json:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         msg = f"Error: {exc}"
     return _redirect_website(msg)
 
 
 @router.post("/website/inquiries/{inquiry_id}/status")
-def website_update_inquiry_status(
+async def website_update_inquiry_status(
+    request: Request,
     inquiry_id: int,
-    status: str = Form(""),
     ctx: Ctx = Depends(require("website")),
 ):
+    wants_json = _wants_json(request)
+    content_type = (request.headers.get("content-type") or "").lower()
     try:
+        if "application/json" in content_type:
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise ValueError("Invalid JSON request body.") from exc
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid status payload.")
+            status = str(payload.get("status") or "")
+        else:
+            form = await request.form()
+            status = str(form.get("status") or "")
         updated = update_site_inquiry_status(ctx.merchant_id, inquiry_id, status)
+        if wants_json:
+            return JSONResponse(
+                {"ok": True, "inquiry_id": int(updated["id"]), "status": updated["status"]}
+            )
         msg = f"Inquiry marked {updated['status']}."
     except ValueError as exc:
+        if wants_json:
+            status_code = 404 if "not found" in str(exc).lower() else 400
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=status_code)
         msg = f"Error: {exc}"
     return _redirect_website(msg)
 
 
+@router.post("/website/inquiries/{inquiry_id}/delete")
+def website_delete_inquiry(
+    request: Request,
+    inquiry_id: int,
+    ctx: Ctx = Depends(require("website")),
+):
+    wants_json = _wants_json(request)
+    deleted = delete_site_inquiry(ctx.merchant_id, inquiry_id)
+    if not deleted:
+        if wants_json:
+            return JSONResponse({"ok": False, "error": "Inquiry not found."}, status_code=404)
+        return _redirect_website("Error: Inquiry not found.")
+    if wants_json:
+        return JSONResponse({"ok": True, "deleted_id": int(inquiry_id)})
+    return _redirect_website("Inquiry deleted.")
+
+
 @router.get("/f/{slug}")
 def public_farm_site(request: Request, slug: str):
-    data = get_public_site_by_slug(slug)
+    preview_requested = request.query_params.get("preview") == "1"
+    is_preview = False
+    if preview_requested:
+        data = get_public_site_by_slug(slug, allow_unpublished=True, allow_suspended=True)
+        if data:
+            site = data["site"]
+            is_publicly_live = bool(site.get("site_enabled")) and not bool(site.get("suspended_at"))
+            if not is_publicly_live:
+                if _is_member_of_merchant(request, int(site["merchant_id"])):
+                    is_preview = True
+                else:
+                    data = None
+    else:
+        data = get_public_site_by_slug(slug)
+
     if not data:
         raise HTTPException(status_code=404, detail="Farm website not found.")
+
     etag = data["etag"]
     cache_ctrl = "public, max-age=60, stale-while-revalidate=300"
-    if etag_matches(request.headers.get("if-none-match"), etag):
+    if not is_preview and etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": cache_ctrl})
 
     site = data["site"]
@@ -326,10 +457,15 @@ def public_farm_site(request: Request, slug: str):
             "public_markets": data["public_markets"],
             "site_url": f"{base}/f/{canonical_slug}",
             "shop_url": f"{base}/shop/{canonical_slug}",
+            "is_preview": is_preview,
         },
     )
-    resp.headers["ETag"] = etag
-    resp.headers["Cache-Control"] = cache_ctrl
+    if is_preview:
+        resp.headers["Cache-Control"] = "private, no-store"
+        resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    else:
+        resp.headers["ETag"] = etag
+        resp.headers["Cache-Control"] = cache_ctrl
     return resp
 
 
@@ -338,13 +474,11 @@ def site_media_get(request: Request, media_id: int, v: str = ""):
     media = get_site_media_blob(media_id)
     if not media:
         raise HTTPException(status_code=404, detail="Media not found.")
-    is_public = bool(int(media.get("site_enabled") or 0))
+    is_public = bool(int(media.get("site_enabled") or 0)) and not str(
+        media.get("suspended_at") or ""
+    ).strip()
     if not is_public:
-        try:
-            ctx = _resolve_ctx(request)
-        except NeedsLogin:
-            raise HTTPException(status_code=404, detail="Media not found.")
-        if not ctx.is_admin and int(ctx.merchant_id) != int(media["merchant_id"]):
+        if not _is_member_of_merchant(request, int(media["merchant_id"])):
             raise HTTPException(status_code=404, detail="Media not found.")
 
     version = str(media.get("version") or "")

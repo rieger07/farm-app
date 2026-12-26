@@ -303,12 +303,15 @@ details.collapse-card[open]>summary .chev{transform:rotate(180deg)}
 .fsite-admin-hero{width:100%;max-height:150px;object-fit:cover;border-radius:10px;border:1px solid var(--line);background:#fff}
 .fsite-file-input{border:0;padding:0;background:transparent;font-size:13px;width:100%}
 .fsite-file-input::file-selector-button{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:6px 10px;font:600 12px/1.2 inherit;margin-right:8px;cursor:pointer}
-.fsite-admin-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.fsite-admin-gallery,.fsite-gal-admin-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:10px}
 .fsite-admin-gallery-card{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--surface-soft);display:flex;flex-direction:column}
 .fsite-admin-gallery-card img{width:100%;height:120px;object-fit:cover;display:block;background:#fff}
 .fsite-admin-gallery-foot{padding:8px 10px;display:flex;flex-direction:column;gap:6px}
 .fsite-admin-gallery-foot small{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fsite-admin-gallery-actions{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+.fsite-gal-reorder{display:inline-flex;gap:4px;align-items:center}
+.fsite-gal-reorder .btn.sm{padding:4px 8px;min-width:30px;justify-content:center}
+.fsite-gal-reorder .btn.sm:disabled{opacity:.38;cursor:not-allowed}
 .fsite-gallery-upload{display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--surface-soft);border:1px solid var(--line);border-radius:10px}
 .fsite-market-admin-list{display:flex;flex-direction:column;gap:8px}
 .fsite-market-admin-row{display:grid;grid-template-columns:minmax(180px,1fr) minmax(220px,1.3fr);gap:10px;align-items:center;padding:10px 12px;background:var(--surface-soft);border:1px solid var(--line);border-radius:10px}
@@ -316,6 +319,7 @@ details.collapse-card[open]>summary .chev{transform:rotate(180deg)}
 .fsite-inq-card{border:1px solid var(--line);border-radius:10px;padding:14px;background:var(--surface-soft);display:flex;flex-direction:column;gap:8px}
 .fsite-inq-card.fsite-inq-new{background:#fff;border-color:#d8c18b}
 .fsite-inq-msg{margin:0;white-space:pre-wrap;font-size:14px;line-height:1.45;color:var(--ink)}
+.fsite-inq-actions{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
 
 /* Public Farm Website (/f/<slug>) themes */
 .fsite-body{margin:0}

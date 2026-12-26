@@ -290,6 +290,29 @@ dialog.me-dialog{max-width:700px;width:calc(100vw - 24px);padding:18px 20px}
 
 .me-footer{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 
+/* Shared Printable QR Code Sign card (qr_sign.js) */
+.qr-sign-card{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface-soft)}
+.qr-sign-preview{width:144px;height:144px;flex-shrink:0;padding:8px;border:1px solid var(--line);border-radius:10px;background:#fff;display:flex;align-items:center;justify-content:center}
+.qr-sign-preview svg{width:100%;height:100%;display:block}
+.qr-sign-meta{flex:1;min-width:200px;display:flex;flex-direction:column;gap:6px}
+.qr-sign-title{font:600 17px/1.2 Georgia,serif;color:var(--ink)}
+.qr-sign-url{font-size:13px;color:var(--green);background:#fff;border:1px solid var(--line);border-radius:7px;padding:4px 8px;display:inline-block;align-self:flex-start}
+.qr-sign-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+
+/* Shared Draft Preview bar */
+.fsite-preview-bar{background:var(--amber);color:var(--amberink);border-bottom:1px solid #e2c68f;padding:10px 18px;font-size:13px}
+.fsite-preview-bar-inner{max-width:1040px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.fsite-preview-bar-text{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.fsite-preview-badge{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;background:var(--amberink);color:#fff;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;flex-shrink:0}
+.fsite-preview-link{display:inline-flex;align-items:center;padding:5px 11px;border-radius:7px;border:1px solid var(--amberink);background:#fff;color:var(--amberink);font-weight:600;text-decoration:none;font-size:12px;white-space:nowrap}
+.fsite-preview-link:hover{background:var(--surface-soft)}
+
+/* Shared Drag-and-Drop reorder utility */
+.drag-card{cursor:grab;transition:opacity .15s,border-color .15s,box-shadow .15s}
+.drag-card:active{cursor:grabbing}
+.drag-card.is-dragging{opacity:.48;border-style:dashed;border-color:var(--green)}
+.drag-card.is-drag-over{border-color:var(--green);box-shadow:0 0 0 2px var(--sage)}
+
 /* Responsive breakpoint (shared across both apps) */
 @media(max-width:860px){
   dialog.me-dialog{padding:14px}
