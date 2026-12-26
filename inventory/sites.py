@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import secrets
 import sqlite3
+import threading
+import time
 from urllib.parse import urlsplit
 
 from inventory.db import get_connection
@@ -44,12 +47,40 @@ MAX_FAQ_ITEMS = 12
 INQUIRY_STATUSES = ("new", "read", "replied", "archived")
 CONTACT_RATE_LIMIT = 5
 CONTACT_RATE_WINDOW_SECONDS = 600
+MIN_PREVIEW_LIMIT = 1
+MAX_PREVIEW_LIMIT = 12
+DEFAULT_PREVIEW_LIMIT = 12
+SUBSCRIBE_RATE_LIMIT = 5
+SUBSCRIBE_RATE_WINDOW_SECONDS = 600
+
+_SUBSCRIBE_RL_LOCK = threading.Lock()
+_SUBSCRIBE_RL_BUCKETS: dict[str, list[float]] = {}
 
 logger = logging.getLogger(__name__)
 
 
 class InquiryRateLimitError(ValueError):
     """Raised when a client IP exceeds the contact form rate limit."""
+
+
+class SubscriberRateLimitError(ValueError):
+    """Raised when a client IP exceeds the drop-alert signup rate limit."""
+
+
+def reset_subscribe_rate_limits() -> None:
+    """Clear in-memory drop-alert signup rate-limit buckets (used in tests)."""
+    with _SUBSCRIBE_RL_LOCK:
+        _SUBSCRIBE_RL_BUCKETS.clear()
+
+
+def _clamp_preview_limit(raw: object, default: int = DEFAULT_PREVIEW_LIMIT) -> int:
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        val = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(MIN_PREVIEW_LIMIT, min(MAX_PREVIEW_LIMIT, val))
 
 
 def _now() -> str:
@@ -215,9 +246,8 @@ def _build_site_dict(row: sqlite3.Row | dict, *, public_view: bool = False) -> d
         "social_instagram": str(row["social_instagram"] or "").strip(),
         "social_facebook": str(row["social_facebook"] or "").strip(),
         "faq": faq,
-        "preview_limit": max(
-            1,
-            min(12, int(row["preview_limit"] if row["preview_limit"] is not None else 12)),
+        "preview_limit": _clamp_preview_limit(
+            row["preview_limit"], default=DEFAULT_PREVIEW_LIMIT
         ),
         "show_homestead_drops": bool(
             int(row["show_homestead_drops"] if row["show_homestead_drops"] is not None else 1)
@@ -391,6 +421,7 @@ def save_site_settings(
     social_facebook: str = "",
     faq_questions: list[str] | None = None,
     faq_answers: list[str] | None = None,
+    preview_limit: object = DEFAULT_PREVIEW_LIMIT,
 ) -> dict:
     """Validate and save merchant_sites settings alongside shared merchants.shop_slug."""
     enabled = bool(site_enabled)
@@ -419,6 +450,7 @@ def save_site_settings(
 
     highlights = _parse_highlights(highlights_text)
     faq = _parse_faq_pairs(faq_questions or [], faq_answers or [])
+    clean_preview_limit = _clamp_preview_limit(preview_limit, default=DEFAULT_PREVIEW_LIMIT)
     now = _now()
 
     conn = get_connection()
@@ -465,8 +497,8 @@ def save_site_settings(
                     about_title, about_body, highlights_json, announcement_text, announcement_url,
                     show_shop_preview, show_markets, farm_address, farm_hours, maps_url,
                     contact_email, contact_phone, contact_form_enabled,
-                    social_instagram, social_facebook, faq_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    social_instagram, social_facebook, faq_json, preview_limit, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(merchant_id) DO UPDATE SET
                     site_enabled = excluded.site_enabled,
                     theme_key = excluded.theme_key,
@@ -489,6 +521,7 @@ def save_site_settings(
                     social_instagram = excluded.social_instagram,
                     social_facebook = excluded.social_facebook,
                     faq_json = excluded.faq_json,
+                    preview_limit = excluded.preview_limit,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -514,6 +547,7 @@ def save_site_settings(
                     clean_instagram,
                     clean_facebook,
                     json.dumps(faq),
+                    clean_preview_limit,
                     now,
                 ),
             )
@@ -887,15 +921,27 @@ def get_site_media_blob(media_id: int) -> dict | None:
             """
             SELECT m.id, m.merchant_id, m.slot, m.caption, m.content_type, m.data,
                    m.version, m.updated_at,
+                   COALESCE(mc.shop_enabled, 0) AS shop_enabled,
                    COALESCE(s.site_enabled, 0) AS site_enabled,
                    COALESCE(s.suspended_at, '') AS suspended_at
             FROM merchant_site_media m
+            LEFT JOIN merchants mc ON mc.id = m.merchant_id
             LEFT JOIN merchant_sites s ON s.merchant_id = m.merchant_id
             WHERE m.id = ?
             """,
             (int(media_id),),
         ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        d = dict(row)
+        not_suspended = not str(d.get("suspended_at") or "").strip()
+        site_on = bool(int(d.get("site_enabled") or 0))
+        shop_on = bool(int(d.get("shop_enabled") or 0))
+        slot = str(d.get("slot") or "").strip().lower()
+        d["is_public"] = not_suspended and (
+            (site_on or shop_on) if slot == "logo" else site_on
+        )
+        return d
     finally:
         conn.close()
 
@@ -1119,13 +1165,41 @@ def count_listed_skus(merchant_id: int) -> int:
         conn.close()
 
 
-def _list_shop_preview_products(merchant_id: int, limit: int = 6) -> list[dict]:
+def _count_in_stock_listed_skus(merchant_id: int) -> int:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt FROM (
+                SELECT s.id
+                FROM skus s
+                LEFT JOIN stock_ledger l ON l.sku_id = s.id
+                WHERE s.merchant_id = ?
+                  AND s.active = 1
+                  AND COALESCE(s.listed_on_shop, 0) = 1
+                  AND COALESCE(s.item_type, 'product') != 'fee'
+                GROUP BY s.id
+                HAVING COALESCE(SUM(l.delta), 0) >= 1
+            )
+            """,
+            (int(merchant_id),),
+        ).fetchone()
+        return int(row["cnt"] or 0) if row else 0
+    finally:
+        conn.close()
+
+
+def _list_shop_preview_products(
+    merchant_id: int, limit: int = DEFAULT_PREVIEW_LIMIT
+) -> list[dict]:
+    clamped_limit = _clamp_preview_limit(limit, default=DEFAULT_PREVIEW_LIMIT)
     conn = get_connection()
     try:
         rows = conn.execute(
             """
             SELECT s.id, s.name, s.variant_name, s.category, s.price_cents,
                    COALESCE(s.sell_mode, 'unit') AS sell_mode,
+                   COALESCE(s.low_stock_threshold, 0) AS low_stock_threshold,
                    COALESCE(s.photo_version, '') AS photo_version,
                    COALESCE(p.focal_x, 50) AS photo_focal_x,
                    COALESCE(p.focal_y, 50) AS photo_focal_y,
@@ -1144,7 +1218,7 @@ def _list_shop_preview_products(merchant_id: int, limit: int = 6) -> list[dict]:
             ORDER BY s.category ASC, s.name ASC, s.variant_name ASC
             LIMIT ?
             """,
-            (int(merchant_id), int(limit)),
+            (int(merchant_id), clamped_limit),
         ).fetchall()
     finally:
         conn.close()
@@ -1153,6 +1227,7 @@ def _list_shop_preview_products(merchant_id: int, limit: int = 6) -> list[dict]:
     for sr in rows:
         sell_mode = str(sr["sell_mode"] or "unit")
         on_hand = fmt_qty(sr["on_hand"])
+        low_stock_threshold = fmt_qty(sr["low_stock_threshold"])
         price_cents = int(sr["price_cents"] or 0)
         name = str(sr["name"] or "").strip()
         variant = str(sr["variant_name"] or "").strip()
@@ -1166,8 +1241,10 @@ def _list_shop_preview_products(merchant_id: int, limit: int = 6) -> list[dict]:
                 "price_cents": price_cents,
                 "price_dollars": round(price_cents / 100.0, 2),
                 "sell_mode": sell_mode,
+                "stock_unit": "lb" if sell_mode == "lb_stock_lb" else "units",
                 "unit_label": "lb" if sell_mode in ("lb_stock_lb", "lb_stock_unit") else "each",
                 "priced_by_weight": sell_mode == "lb_stock_unit",
+                "low_stock_threshold": low_stock_threshold,
                 "photo_version": str(sr["photo_version"] or ""),
                 "photo_focal_x": clamp_focal(sr["photo_focal_x"], default=50.0),
                 "photo_focal_y": clamp_focal(sr["photo_focal_y"], default=50.0),
@@ -1189,6 +1266,7 @@ def _compute_public_site_etag(
     media: dict,
     shop_products: list[dict],
     public_markets: list[dict],
+    total_listed_count: int = 0,
 ) -> str:
     def _media_sig(item: dict | None) -> tuple | str:
         if not item:
@@ -1220,9 +1298,11 @@ def _compute_public_site_etag(
                 p.get("photo_focal_y", 50.0),
                 p.get("photo_fit_mode", "cover"),
                 p["on_hand"],
+                p.get("low_stock_threshold", 0),
             )
             for p in shop_products
         ],
+        "total_listed_count": int(total_listed_count),
         "markets": [
             (m["id"], m["name"], m["location"], m["public_schedule"])
             for m in public_markets
@@ -1265,9 +1345,26 @@ def get_public_site_by_slug(
 
     merchant_id = site["merchant_id"]
     media = list_site_media(merchant_id)
-    shop_products = _list_shop_preview_products(merchant_id, limit=6) if site["show_shop_preview"] else []
+    preview_limit = _clamp_preview_limit(
+        site.get("preview_limit"), default=DEFAULT_PREVIEW_LIMIT
+    )
+    if site["show_shop_preview"]:
+        shop_products = _list_shop_preview_products(merchant_id, limit=preview_limit)
+        total_listed_count = _count_in_stock_listed_skus(merchant_id)
+    else:
+        shop_products = []
+        total_listed_count = 0
+    preview_categories = sorted(
+        {p["category"] for p in shop_products if p.get("category")}
+    )
     public_markets = list_site_marketplaces(merchant_id, public_only=True) if site["show_markets"] else []
-    etag = _compute_public_site_etag(site, media, shop_products, public_markets)
+    etag = _compute_public_site_etag(
+        site,
+        media,
+        shop_products,
+        public_markets,
+        total_listed_count=total_listed_count,
+    )
 
     return {
         "site": site,
@@ -1275,6 +1372,8 @@ def get_public_site_by_slug(
         "hero_media": media["hero"],
         "gallery_media": media["gallery"],
         "shop_products": shop_products,
+        "preview_categories": preview_categories,
+        "total_listed_count": total_listed_count,
         "public_markets": public_markets,
         "etag": etag,
     }
@@ -1402,3 +1501,220 @@ def submit_site_inquiry(
         )
 
     return {"ok": True}
+
+
+def _check_subscribe_rate_limit(client_ip: str) -> None:
+    clean_ip = str(client_ip or "").strip()[:64]
+    if not clean_ip:
+        return
+    now = time.monotonic()
+    cutoff = now - SUBSCRIBE_RATE_WINDOW_SECONDS
+    with _SUBSCRIBE_RL_LOCK:
+        if len(_SUBSCRIBE_RL_BUCKETS) > 1000:
+            stale = [
+                k for k, ts in _SUBSCRIBE_RL_BUCKETS.items() if not ts or ts[-1] < cutoff
+            ]
+            for k in stale:
+                _SUBSCRIBE_RL_BUCKETS.pop(k, None)
+        timestamps = [t for t in _SUBSCRIBE_RL_BUCKETS.get(clean_ip, []) if t >= cutoff]
+        if len(timestamps) >= SUBSCRIBE_RATE_LIMIT:
+            _SUBSCRIBE_RL_BUCKETS[clean_ip] = timestamps
+            raise SubscriberRateLimitError(
+                "Too many signup attempts from this connection. Please wait a few minutes and try again."
+            )
+        timestamps.append(now)
+        _SUBSCRIBE_RL_BUCKETS[clean_ip] = timestamps
+
+
+def _validate_subscriber_email(email: str) -> str:
+    clean = str(email or "").strip().lower()
+    if (
+        not clean
+        or len(clean) > 120
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean)
+        or any(ch.isspace() for ch in clean)
+        or not _is_valid_email(clean)
+    ):
+        raise ValueError("Please enter a valid email address.")
+    return clean
+
+
+def subscribe_site_drop_alerts(
+    slug: str,
+    email: str,
+    name: str = "",
+    client_ip: str = "",
+    honeypot: str = "",
+) -> dict:
+    """Validate, rate-limit, and subscribe an email to a farm's drop-alert mailing list."""
+    clean_slug = str(slug or "").strip().lower()
+    if not clean_slug:
+        raise LookupError("Farm website not found.")
+
+    conn = get_connection()
+    try:
+        site_row = conn.execute(
+            """
+            SELECT m.id AS merchant_id,
+                   COALESCE(s.site_enabled, 0) AS site_enabled,
+                   COALESCE(s.suspended_at, '') AS suspended_at
+            FROM merchants m
+            LEFT JOIN merchant_sites s ON s.merchant_id = m.id
+            WHERE LOWER(m.shop_slug) = ?
+            """,
+            (clean_slug,),
+        ).fetchone()
+        if (
+            not site_row
+            or not int(site_row["site_enabled"] or 0)
+            or str(site_row["suspended_at"] or "").strip()
+        ):
+            raise LookupError("Farm website not found.")
+
+        if str(honeypot or "").strip():
+            return {
+                "ok": True,
+                "subscribed": True,
+                "message": "You're on the drop-alert list!",
+            }
+
+        _check_subscribe_rate_limit(client_ip)
+        clean_email = _validate_subscriber_email(email)
+        clean_name = re.sub(r"[\x00-\x1f\x7f]+", " ", str(name or "")).strip()[:100]
+        merchant_id = int(site_row["merchant_id"])
+        now_iso = _now_iso()
+
+        existing = conn.execute(
+            """
+            SELECT id, name, unsubscribe_token, unsubscribed_at
+            FROM merchant_site_subscribers
+            WHERE merchant_id = ? AND LOWER(email) = ?
+            """,
+            (merchant_id, clean_email),
+        ).fetchone()
+        if existing:
+            new_name = clean_name if clean_name else str(existing["name"] or "")
+            token = (
+                str(existing["unsubscribe_token"] or "").strip()
+                or secrets.token_urlsafe(24)
+            )
+            conn.execute(
+                """
+                UPDATE merchant_site_subscribers
+                SET email = ?, name = ?, unsubscribe_token = ?, unsubscribed_at = ''
+                WHERE id = ? AND merchant_id = ?
+                """,
+                (clean_email, new_name, token, int(existing["id"]), merchant_id),
+            )
+        else:
+            token = secrets.token_urlsafe(24)
+            conn.execute(
+                """
+                INSERT INTO merchant_site_subscribers (
+                    merchant_id, email, name, unsubscribe_token, created_at, unsubscribed_at
+                ) VALUES (?, ?, ?, ?, ?, '')
+                """,
+                (merchant_id, clean_email, clean_name, token, now_iso),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "ok": True,
+        "subscribed": True,
+        "message": "You're on the drop-alert list!",
+    }
+
+
+def unsubscribe_site_drop_alerts(slug: str, token: str) -> dict | None:
+    """Unsubscribe a drop-alert subscriber matching slug and constant-time unsubscribe_token."""
+    clean_slug = str(slug or "").strip().lower()
+    clean_token = str(token or "").strip()
+    if not clean_slug or not clean_token:
+        return None
+
+    conn = get_connection()
+    try:
+        m_row = conn.execute(
+            """
+            SELECT m.id AS merchant_id,
+                   m.name AS merchant_name,
+                   COALESCE(s.display_name, '') AS display_name
+            FROM merchants m
+            LEFT JOIN merchant_sites s ON s.merchant_id = m.id
+            WHERE LOWER(m.shop_slug) = ?
+            """,
+            (clean_slug,),
+        ).fetchone()
+        if not m_row:
+            return None
+
+        merchant_id = int(m_row["merchant_id"])
+        farm_name = (
+            str(m_row["display_name"] or "").strip()
+            or str(m_row["merchant_name"] or "").strip()
+        )
+        rows = conn.execute(
+            """
+            SELECT id, email, unsubscribe_token, unsubscribed_at
+            FROM merchant_site_subscribers
+            WHERE merchant_id = ?
+            """,
+            (merchant_id,),
+        ).fetchall()
+        matched = None
+        for r in rows:
+            stored = str(r["unsubscribe_token"] or "")
+            if stored and hmac.compare_digest(stored, clean_token):
+                matched = r
+        if not matched:
+            return None
+
+        if not str(matched["unsubscribed_at"] or "").strip():
+            conn.execute(
+                """
+                UPDATE merchant_site_subscribers
+                SET unsubscribed_at = ?
+                WHERE id = ? AND merchant_id = ?
+                """,
+                (_now_iso(), int(matched["id"]), merchant_id),
+            )
+            conn.commit()
+        return {
+            "ok": True,
+            "email": str(matched["email"]),
+            "farm_name": farm_name,
+        }
+    finally:
+        conn.close()
+
+
+def list_site_subscribers(
+    merchant_id: int, *, active_only: bool = True
+) -> list[dict]:
+    """List drop-alert subscribers for merchant_id, newest first."""
+    active_clause = " AND COALESCE(unsubscribed_at, '') = ''" if active_only else ""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT id, email, name, created_at, unsubscribed_at
+            FROM merchant_site_subscribers
+            WHERE merchant_id = ?{active_clause}
+            ORDER BY created_at DESC, id DESC
+            """,
+            (int(merchant_id),),
+        ).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "email": str(r["email"] or ""),
+                "name": str(r["name"] or ""),
+                "created_at": str(r["created_at"] or ""),
+                "unsubscribed_at": str(r["unsubscribed_at"] or ""),
+            }
+            for r in rows
+        ]
+    finally:
+        conn.close()

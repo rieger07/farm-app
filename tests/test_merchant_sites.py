@@ -1,5 +1,7 @@
 import base64
+import csv
 import io
+import json
 import os
 import random
 import sqlite3
@@ -21,6 +23,9 @@ from inventory.sites import (
     get_site_settings,
     list_merchant_sites_for_admin,
     list_site_media,
+    list_site_subscribers,
+    reset_subscribe_rate_limits,
+    save_site_settings,
     suspend_merchant_site,
     unsuspend_merchant_site,
 )
@@ -116,6 +121,8 @@ class MerchantSitesTest(unittest.TestCase):
                 "RESEND_API_KEY",
                 "RESEND_FROM_EMAIL",
                 "CONTACT_FROM_EMAIL",
+                "APP_MODE",
+                "APP_MODE_FILE",
             )
         }
         os.environ["FARM_DB_PATH"] = os.path.join(self.tmp.name, "sites.db")
@@ -128,6 +135,9 @@ class MerchantSitesTest(unittest.TestCase):
         os.environ.pop("RESEND_API_KEY", None)
         os.environ.pop("RESEND_FROM_EMAIL", None)
         os.environ.pop("CONTACT_FROM_EMAIL", None)
+        os.environ.pop("APP_MODE", None)
+        os.environ.pop("APP_MODE_FILE", None)
+        reset_subscribe_rate_limits()
         clear_demo_cache()
         init_db()
         init_inventory_db()
@@ -153,6 +163,7 @@ class MerchantSitesTest(unittest.TestCase):
         self.anon_il = TestClient(inventory_app, follow_redirects=False)
 
     def tearDown(self):
+        reset_subscribe_rate_limits()
         clear_demo_cache()
         for k, prev in self.prev_env.items():
             if prev is None:
@@ -568,8 +579,8 @@ class MerchantSitesTest(unittest.TestCase):
         # Before enabling site, photo is still private (shop_enabled=0, site_enabled=0)
         self.assertEqual(self.anon_il.get(f"/sku-photo/{photo_sku_id}").status_code, 404)
 
-        # Enable site (shop_enabled remains 0)
-        self._enable_site(slug=slug)
+        # Enable site (shop_enabled remains 0) with preview_limit=6
+        self._enable_site(slug=slug, extra={"preview_limit": "6"})
 
         # Public /sku-photo/{sku_id} works when listed_on_shop=1 and site_enabled=1 even if shop_enabled=0
         r_photo = self.anon_il.get(f"/sku-photo/{photo_sku_id}")
@@ -1579,6 +1590,560 @@ class MerchantSitesTest(unittest.TestCase):
             },
         )
         self.assertEqual(r_contact_ok.status_code, 200)
+
+    def test_preview_limit_clamping_categories_and_total_listed_count(self):
+        slug = "preview-farm"
+        categories = ("Eggs", "Beef", "Pork", "Honey")
+        sku_ids: list[int] = []
+        for i in range(1, 15):
+            cat = categories[(i - 1) % len(categories)]
+            sell_mode = "lb_stock_lb" if i == 1 else "unit"
+            sku_id = _insert_sku(
+                self.mid,
+                name=f"Farm Cut {i:02d}",
+                sku_code=f"PRV-{i:02d}",
+                price_cents=600 + i * 50,
+                on_hand=3 if i == 1 else 10,
+                category=cat,
+                sell_mode=sell_mode,
+                listed_on_shop=1,
+            )
+            sku_ids.append(sku_id)
+
+        # Set a low_stock_threshold on SKU #1 and a photo on SKU #1
+        conn = get_connection()
+        try:
+            conn.execute(
+                "UPDATE skus SET low_stock_threshold = 5 WHERE id = ?",
+                (sku_ids[0],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        set_sku_photo(self.mid, sku_ids[0], _TINY_PNG, focal_x=30.0, focal_y=70.0, fit_mode="contain")
+
+        # Excluded SKUs must not count in total_listed_count
+        _insert_sku(
+            self.mid,
+            name="Out of stock cut",
+            sku_code="PRV-OOS",
+            price_cents=900,
+            on_hand=0,
+            category="Beef",
+            listed_on_shop=1,
+        )
+        _insert_sku(
+            self.mid,
+            name="Unlisted cut",
+            sku_code="PRV-UNL",
+            price_cents=900,
+            on_hand=12,
+            category="Beef",
+            listed_on_shop=0,
+        )
+        _insert_sku(
+            self.mid,
+            name="Fee item",
+            sku_code="PRV-FEE",
+            price_cents=100,
+            on_hand=12,
+            category="Fees",
+            item_type="fee",
+            listed_on_shop=1,
+        )
+
+        # Clamping > 12 -> 12 via POST /website/settings
+        self._enable_site(slug=slug, extra={"preview_limit": "99"})
+        self.assertEqual(get_site_settings(self.mid)["preview_limit"], 12)
+        pub = get_public_site_by_slug(slug)
+        self.assertIsNotNone(pub)
+        self.assertEqual(len(pub["shop_products"]), 12)
+        self.assertEqual(pub["total_listed_count"], 14)
+        self.assertEqual(
+            pub["preview_categories"],
+            sorted({p["category"] for p in pub["shop_products"] if p["category"]}),
+        )
+
+        required_keys = {
+            "id",
+            "name",
+            "variant_name",
+            "category",
+            "price_cents",
+            "sell_mode",
+            "on_hand",
+            "stock_unit",
+            "low_stock_threshold",
+            "photo_version",
+            "photo_focal_x",
+            "photo_focal_y",
+            "photo_fit_mode",
+        }
+        for prod in pub["shop_products"]:
+            self.assertTrue(required_keys.issubset(prod.keys()))
+
+        p1 = next(p for p in pub["shop_products"] if p["id"] == sku_ids[0])
+        self.assertEqual(p1["stock_unit"], "lb")
+        self.assertEqual(p1["low_stock_threshold"], 5)
+        self.assertEqual(p1["on_hand"], 3)
+        self.assertEqual(p1["photo_focal_x"], 30.0)
+        self.assertEqual(p1["photo_focal_y"], 70.0)
+        self.assertEqual(p1["photo_fit_mode"], "contain")
+
+        p2 = next(p for p in pub["shop_products"] if p["id"] != sku_ids[0])
+        self.assertEqual(p2["stock_unit"], "units")
+
+        # Clamping < 1 -> 1
+        self._enable_site(slug=slug, extra={"preview_limit": "0"})
+        self.assertEqual(get_site_settings(self.mid)["preview_limit"], 1)
+        pub_one = get_public_site_by_slug(slug)
+        self.assertEqual(len(pub_one["shop_products"]), 1)
+        self.assertEqual(pub_one["total_listed_count"], 14)
+
+        saved_neg = save_site_settings(
+            self.mid, site_enabled=True, shop_slug=slug, preview_limit=-10
+        )
+        self.assertEqual(saved_neg["preview_limit"], 1)
+
+        # Explicit preview_limit = 5 enforced and passed to template context
+        self._enable_site(slug=slug, extra={"preview_limit": "5"})
+        self.assertEqual(get_site_settings(self.mid)["preview_limit"], 5)
+        r_pub = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_pub.status_code, 200)
+        self.assertEqual(len(r_pub.context["shop_products"]), 5)
+        self.assertEqual(r_pub.context["total_listed_count"], 14)
+        self.assertEqual(
+            r_pub.context["preview_categories"],
+            sorted({p["category"] for p in r_pub.context["shop_products"] if p["category"]}),
+        )
+
+        # Blank/omitted preview_limit defaults to 12
+        self._enable_site(slug=slug, extra={"preview_limit": ""})
+        self.assertEqual(get_site_settings(self.mid)["preview_limit"], 12)
+
+    def test_public_logo_access_when_shop_enabled_and_site_draft_or_suspended(self):
+        # Upload logo, hero, and gallery while both site_enabled=0 and shop_enabled=0
+        ids: dict[str, int] = {}
+        for slot in ("logo", "hero", "gallery"):
+            r = self.owner_il.post(
+                "/website/media",
+                headers={"Accept": "application/json"},
+                data={"slot": slot, "caption": f"{slot} pic"},
+                files={"photo_file": (f"{slot}.png", _TINY_PNG, "image/png")},
+            )
+            self.assertEqual(r.status_code, 200, r.text)
+            ids[slot] = int(r.json()["media"]["id"])
+
+        # Neither site nor shop enabled -> all 404 for anon
+        for slot, mid in ids.items():
+            self.assertEqual(self.anon_il.get(f"/site-media/{mid}").status_code, 404, slot)
+
+        # Enable shop while site remains draft (site_enabled=0)
+        save_shop_settings(
+            self.mid,
+            shop_enabled=True,
+            shop_slug="shop-logo-only",
+            shop_porch_enabled=True,
+        )
+        self.assertFalse(get_site_settings(self.mid)["site_enabled"])
+
+        # Logo is now publicly accessible for /shop/{slug}, while hero/gallery stay private
+        r_logo = self.anon_il.get(f"/site-media/{ids['logo']}")
+        self.assertEqual(r_logo.status_code, 200)
+        self.assertIn("public", r_logo.headers.get("cache-control", "").lower())
+        self.assertEqual(self.anon_il.get(f"/site-media/{ids['hero']}").status_code, 404)
+        self.assertEqual(self.anon_il.get(f"/site-media/{ids['gallery']}").status_code, 404)
+
+        # Suspended merchant blocks public logo even when shop_enabled=1
+        suspend_merchant_site(self.mid, "Suspended for review")
+        self.assertEqual(self.anon_il.get(f"/site-media/{ids['logo']}").status_code, 404)
+        self.assertEqual(self.other_il.get(f"/site-media/{ids['logo']}").status_code, 404)
+        self.assertEqual(self.owner_il.get(f"/site-media/{ids['logo']}").status_code, 200)
+
+        # Unsuspend restores public logo access
+        unsuspend_merchant_site(self.mid)
+        self.assertEqual(self.anon_il.get(f"/site-media/{ids['logo']}").status_code, 200)
+
+    def test_seo_json_ld_canonical_og_and_meta_tags(self):
+        slug = "seo-ridge"
+        r_logo = self.owner_il.post(
+            "/website/media",
+            headers={"Accept": "application/json"},
+            data={"slot": "logo", "caption": "Logo"},
+            files={"photo_file": ("logo.png", _TINY_PNG, "image/png")},
+        )
+        self.assertEqual(r_logo.status_code, 200)
+        logo = r_logo.json()["media"]
+
+        r_hero = self.owner_il.post(
+            "/website/media",
+            headers={"Accept": "application/json"},
+            data={"slot": "hero", "caption": "Hero"},
+            files={"photo_file": ("hero.png", _TINY_PNG, "image/png")},
+        )
+        self.assertEqual(r_hero.status_code, 200)
+        hero = r_hero.json()["media"]
+
+        _insert_sku(
+            self.mid,
+            name="Pasture Eggs",
+            sku_code="SEO-1",
+            price_cents=650,
+            on_hand=8,
+            category="Eggs",
+            listed_on_shop=1,
+        )
+        _insert_sku(
+            self.mid,
+            name="Raw Honey",
+            sku_code="SEO-2",
+            price_cents=1200,
+            on_hand=4,
+            category="Honey",
+            listed_on_shop=1,
+        )
+
+        self._enable_site(
+            slug=slug,
+            extra={
+                "display_name": "SEO Ridge Farm",
+                "tagline": "Fresh eggs & honey </script><script>alert(1)</script>",
+                "farm_address": "123 Meadow Lane, Springfield",
+                "farm_hours": "Sat 8am-1pm",
+                "contact_email": "hello@seoridge.example",
+                "contact_phone": "555-0188",
+            },
+        )
+
+        r = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.context["canonical_url"], f"http://testserver/f/{slug}")
+        self.assertEqual(
+            r.context["og_image_url"],
+            f"http://testserver/site-media/{hero['id']}?v={hero['version']}",
+        )
+
+        raw_ld = r.context["json_ld_json"]
+        self.assertNotIn("</script>", raw_ld)
+        self.assertIn("<\\/script>", raw_ld)
+        ld = json.loads(raw_ld)
+        self.assertEqual(ld["@context"], "https://schema.org")
+        self.assertEqual(ld["@type"], "LocalBusiness")
+        self.assertEqual(ld["name"], "SEO Ridge Farm")
+        self.assertEqual(ld["url"], f"http://testserver/f/{slug}")
+        self.assertEqual(ld["image"], r.context["og_image_url"])
+        self.assertEqual(ld["telephone"], "555-0188")
+        self.assertEqual(ld["email"], "hello@seoridge.example")
+        self.assertEqual(ld["address"], "123 Meadow Lane, Springfield")
+        self.assertEqual(ld["openingHours"], "Sat 8am-1pm")
+        self.assertEqual(len(ld["makesOffer"]), 2)
+        offer_names = {o["itemOffered"]["name"] for o in ld["makesOffer"]}
+        self.assertEqual(offer_names, {"Pasture Eggs", "Raw Honey"})
+        for offer in ld["makesOffer"]:
+            self.assertEqual(offer["@type"], "Offer")
+            self.assertEqual(offer["itemOffered"]["@type"], "Product")
+            self.assertEqual(offer["priceCurrency"], "USD")
+            self.assertEqual(offer["availability"], "https://schema.org/InStock")
+            self.assertEqual(offer["url"], f"http://testserver/shop/{slug}")
+
+        # Rendered SEO head tags from site_public.html
+        self.assertIn(f'<link rel="canonical" href="http://testserver/f/{slug}"', r.text)
+        self.assertIn('name="twitter:card"', r.text)
+        self.assertIn("summary_large_image", r.text)
+        self.assertIn(
+            f'<link rel="icon" href="/site-media/{logo["id"]}?v={logo["version"]}"',
+            r.text,
+        )
+        self.assertIn('type="application/ld+json"', r.text)
+
+        # Removing hero falls back to logo for og_image_url
+        self.owner_il.post(f"/website/media/{hero['id']}/delete")
+        r_no_hero = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_no_hero.status_code, 200)
+        self.assertEqual(
+            r_no_hero.context["og_image_url"],
+            f"http://testserver/site-media/{logo['id']}?v={logo['version']}",
+        )
+
+    def test_readonly_mode_banner_disabled_forms_and_503_on_subscribe(self):
+        slug = self._enable_site(
+            slug="readonly-farm",
+            extra={
+                "contact_email": "standby@readonlyfarm.example",
+                "contact_phone": "555-0177",
+            },
+        )
+        r_primary = self.anon_il.get(f"/f/{slug}")
+        self.assertEqual(r_primary.status_code, 200)
+        self.assertFalse(r_primary.context["is_readonly"])
+        primary_etag = r_primary.headers.get("etag")
+
+        os.environ["APP_MODE"] = "readonly"
+
+        # Primary ETag must not produce a stale 304 in readonly mode
+        r_ro = self.anon_il.get(
+            f"/f/{slug}",
+            headers={"If-None-Match": primary_etag} if primary_etag else {},
+        )
+        self.assertEqual(r_ro.status_code, 200)
+        self.assertTrue(r_ro.context["is_readonly"])
+        self.assertIn("notice warn", r_ro.text)
+        self.assertIn("mailto:standby@readonlyfarm.example", r_ro.text)
+        self.assertIn("tel:555-0177", r_ro.text)
+        self.assertIn("disabled", r_ro.text)
+
+        # Subscribe & unsubscribe reject cleanly with 503 during readonly mode
+        r_sub_503 = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "198.51.100.120"},
+            json={"email": "ro@example.com", "name": "RO User"},
+        )
+        self.assertEqual(r_sub_503.status_code, 503)
+        self.assertIn("application/json", r_sub_503.headers.get("content-type", ""))
+
+        r_unsub_503 = self.anon_il.get(
+            f"/api/site/{slug}/unsubscribe?token=some-token",
+            headers={"Accept": "application/json"},
+        )
+        self.assertEqual(r_unsub_503.status_code, 503)
+        self.assertFalse(r_unsub_503.json()["ok"])
+
+        r_unsub_html_503 = self.anon_il.get(f"/api/site/{slug}/unsubscribe?token=some-token")
+        self.assertEqual(r_unsub_html_503.status_code, 503)
+
+    def test_drop_alert_subscribe_unsubscribe_and_csv_export(self):
+        slug = "drop-alerts-farm"
+        # Unpublished site returns 404
+        self.owner_il.post(
+            "/website/settings",
+            data={"site_enabled": "0", "shop_slug": slug, "display_name": "Drop Farm"},
+        )
+        r_draft = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "203.0.113.1"},
+            json={"email": "draft@example.com"},
+        )
+        self.assertEqual(r_draft.status_code, 404)
+        self.assertFalse(r_draft.json()["ok"])
+
+        # Enable site (also enable other merchant site for tenant scoping)
+        self._enable_site(
+            slug=slug,
+            extra={"display_name": "Drop & <Alert> Farm"},
+        )
+        self._enable_site(
+            self.other_il,
+            slug="other-drop-farm",
+            extra={"display_name": "Other Farm"},
+        )
+
+        # 1. Valid JSON signup normalizes email lowercase
+        r_ok = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "203.0.113.2"},
+            json={"email": "  Alice@Example.COM ", "name": "Alice Buyer", "website": ""},
+        )
+        self.assertEqual(r_ok.status_code, 200, r_ok.text)
+        self.assertTrue(r_ok.json()["ok"])
+        self.assertIn("drop-alert", r_ok.json()["message"].lower())
+
+        # 2. Valid form-encoded signup
+        r_form = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "203.0.113.3"},
+            data={"email": "bob@example.com", "name": "=SUM(A1:A2)", "website": ""},
+        )
+        self.assertEqual(r_form.status_code, 200, r_form.text)
+        self.assertTrue(r_form.json()["ok"])
+
+        # Additional formula-injection test names
+        for idx, bad_name in enumerate(("+cmd|calc", "-1+1", "@evil"), start=4):
+            r_fi = self.anon_il.post(
+                f"/api/site/{slug}/subscribe",
+                headers={"x-forwarded-for": f"203.0.113.{idx}"},
+                json={"email": f"fi{idx}@example.com", "name": bad_name},
+            )
+            self.assertEqual(r_fi.status_code, 200, r_fi.text)
+
+        # Other merchant subscriber (must never leak into merchant 1)
+        r_other_sub = self.anon_il.post(
+            "/api/site/other-drop-farm/subscribe",
+            headers={"x-forwarded-for": "203.0.113.20"},
+            json={"email": "other@example.com", "name": "Other Tenant"},
+        )
+        self.assertEqual(r_other_sub.status_code, 200)
+
+        # 3. Duplicate signup is idempotent and updates name
+        r_dup = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "203.0.113.21"},
+            json={"email": "alice@example.com", "name": "Alice Updated"},
+        )
+        self.assertEqual(r_dup.status_code, 200)
+
+        # 4. Invalid emails rejected with 400
+        for idx, bad_email in enumerate(
+            ("", "not-an-email", "a@b", "bad space@example.com", "a\n@example.com", "x" * 115 + "@example.com"),
+            start=30,
+        ):
+            r_bad = self.anon_il.post(
+                f"/api/site/{slug}/subscribe",
+                headers={"x-forwarded-for": f"203.0.113.{idx}"},
+                json={"email": bad_email, "name": "Bad"},
+            )
+            self.assertEqual(r_bad.status_code, 400, f"email={bad_email!r}: {r_bad.text}")
+            self.assertFalse(r_bad.json()["ok"])
+
+        # 5. Honeypot returns 200 without writing a row
+        r_hp = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "203.0.113.40"},
+            json={"email": "bot@spam.example", "name": "Bot", "website": "https://spam.example"},
+        )
+        self.assertEqual(r_hp.status_code, 200)
+        self.assertTrue(r_hp.json()["ok"])
+        emails_now = {s["email"] for s in list_site_subscribers(self.mid, active_only=False)}
+        self.assertNotIn("bot@spam.example", emails_now)
+
+        # 6. Rate limit: 5 attempts succeed, 6th returns 429
+        rl_ip = "203.0.113.99"
+        for i in range(1, 6):
+            r_rl = self.anon_il.post(
+                f"/api/site/{slug}/subscribe",
+                headers={"x-forwarded-for": rl_ip},
+                json={"email": f"rl{i}@example.com", "name": f"RL {i}"},
+            )
+            self.assertEqual(r_rl.status_code, 200, f"Attempt {i}: {r_rl.text}")
+        r_rl_6 = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": rl_ip},
+            json={"email": "rl6@example.com", "name": "RL 6"},
+        )
+        self.assertEqual(r_rl_6.status_code, 429)
+        self.assertFalse(r_rl_6.json()["ok"])
+
+        # 7. Suspended site blocks new signups with 404
+        suspend_merchant_site(self.mid, "Paused")
+        r_sus = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "203.0.113.105"},
+            json={"email": "sus@example.com"},
+        )
+        self.assertEqual(r_sus.status_code, 404)
+        unsuspend_merchant_site(self.mid)
+
+        # Fetch unsubscribe tokens from DB
+        conn = get_connection()
+        try:
+            alice_row = conn.execute(
+                "SELECT unsubscribe_token, name FROM merchant_site_subscribers WHERE merchant_id = ? AND email = 'alice@example.com'",
+                (self.mid,),
+            ).fetchone()
+            other_row = conn.execute(
+                "SELECT unsubscribe_token FROM merchant_site_subscribers WHERE merchant_id = ? AND email = 'other@example.com'",
+                (self.other_mid,),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(alice_row)
+        self.assertEqual(alice_row["name"], "Alice Updated")
+        alice_token = str(alice_row["unsubscribe_token"])
+        other_token = str(other_row["unsubscribe_token"])
+        self.assertTrue(len(alice_token) >= 20)
+
+        # 8. Unsubscribe: invalid or cross-tenant tokens -> 404
+        self.assertEqual(
+            self.anon_il.get(f"/api/site/{slug}/unsubscribe?token=bogus-token").status_code,
+            404,
+        )
+        self.assertEqual(
+            self.anon_il.get(
+                f"/api/site/{slug}/unsubscribe?token={other_token}",
+                headers={"Accept": "application/json"},
+            ).status_code,
+            404,
+        )
+
+        # Valid unsubscribe HTML escapes farm name and marks unsubscribed_at
+        r_unsub = self.anon_il.get(f"/api/site/{slug}/unsubscribe?token={alice_token}")
+        self.assertEqual(r_unsub.status_code, 200)
+        self.assertIn("alice@example.com", r_unsub.text)
+        self.assertIn("Drop &amp; &lt;Alert&gt; Farm", r_unsub.text)
+        self.assertNotIn("<Alert>", r_unsub.text)
+
+        active_emails = {s["email"] for s in list_site_subscribers(self.mid, active_only=True)}
+        self.assertNotIn("alice@example.com", active_emails)
+
+        # Valid unsubscribe JSON (idempotent repeat)
+        r_unsub_json = self.anon_il.get(
+            f"/api/site/{slug}/unsubscribe?token={alice_token}",
+            headers={"Accept": "application/json"},
+        )
+        self.assertEqual(r_unsub_json.status_code, 200)
+        self.assertEqual(r_unsub_json.json()["email"], "alice@example.com")
+
+        # 9. Re-subscribe reactivates unsubscribed row and updates name
+        r_resub = self.anon_il.post(
+            f"/api/site/{slug}/subscribe",
+            headers={"x-forwarded-for": "203.0.113.110"},
+            json={"email": "alice@example.com", "name": "Alice Returned"},
+        )
+        self.assertEqual(r_resub.status_code, 200)
+        active_subs = list_site_subscribers(self.mid, active_only=True)
+        alice_sub = next(s for s in active_subs if s["email"] == "alice@example.com")
+        self.assertEqual(alice_sub["name"], "Alice Returned")
+        self.assertEqual(alice_sub["unsubscribed_at"], "")
+
+        # Unsubscribe rl1 so we can also verify CSV excludes unsubscribed rows
+        conn = get_connection()
+        try:
+            rl1_tok = conn.execute(
+                "SELECT unsubscribe_token FROM merchant_site_subscribers WHERE merchant_id = ? AND email = 'rl1@example.com'",
+                (self.mid,),
+            ).fetchone()["unsubscribe_token"]
+        finally:
+            conn.close()
+        self.assertEqual(
+            self.anon_il.get(f"/api/site/{slug}/unsubscribe?token={rl1_tok}").status_code,
+            200,
+        )
+
+        # 10. GET /website passes active subscribers
+        r_admin = self.owner_il.get("/website")
+        self.assertEqual(r_admin.status_code, 200)
+        admin_sub_emails = {s["email"] for s in r_admin.context["subscribers"]}
+        self.assertIn("alice@example.com", admin_sub_emails)
+        self.assertNotIn("rl1@example.com", admin_sub_emails)
+        self.assertNotIn("other@example.com", admin_sub_emails)
+
+        # 11. GET /website/subscribers.csv auth, scoping, headers, formula neutralization
+        self.assertEqual(self.anon_il.get("/website/subscribers.csv").status_code, 303)
+        self.assertIn(
+            self.staff_il.get("/website/subscribers.csv").status_code,
+            (303, 403),
+        )
+
+        for client in (self.owner_il, self.mgr_il):
+            r_csv = client.get("/website/subscribers.csv")
+            self.assertEqual(r_csv.status_code, 200)
+            self.assertIn("text/csv", r_csv.headers.get("content-type", ""))
+            self.assertIn("charset=utf-8", r_csv.headers.get("content-type", "").lower())
+            self.assertEqual(
+                r_csv.headers.get("content-disposition"),
+                'attachment; filename="drop-alert-subscribers.csv"',
+            )
+            parsed = list(csv.reader(io.StringIO(r_csv.text)))
+            self.assertEqual(parsed[0], ["email", "name", "subscribed_at"])
+            rows_by_email = {row[0]: row for row in parsed[1:]}
+            self.assertIn("alice@example.com", rows_by_email)
+            self.assertEqual(rows_by_email["alice@example.com"][1], "Alice Returned")
+            self.assertNotIn("other@example.com", rows_by_email)
+            self.assertNotIn("rl1@example.com", rows_by_email)
+            # Formula injection cells neutralized with leading single quote
+            self.assertEqual(rows_by_email["bob@example.com"][1], "'=SUM(A1:A2)")
+            self.assertEqual(rows_by_email["fi4@example.com"][1], "'+cmd|calc")
+            self.assertEqual(rows_by_email["fi5@example.com"][1], "'-1+1")
+            self.assertEqual(rows_by_email["fi6@example.com"][1], "'@evil")
 
 
 if __name__ == "__main__":

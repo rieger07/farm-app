@@ -4,16 +4,41 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   {% set _farm_name = site.display_name or site.merchant_name %}
+  {% set _slug = slug if (slug is defined and slug) else (site.shop_slug or '') %}
+  {% set _logo = logo_media if logo_media is defined else (logo if logo is defined else none) %}
+  {% set _hero = hero_media if hero_media is defined else (hero if hero is defined else none) %}
+  {% set _gallery = gallery_media if gallery_media is defined else (gallery if gallery is defined else []) %}
+  {% set _products = shop_products if shop_products is defined else (products if products is defined else []) %}
+  {% set _preview_categories = preview_categories if preview_categories is defined else [] %}
+  {% set _total_listed_count = total_listed_count if total_listed_count is defined else (_products|length) %}
+  {% set _is_readonly = is_readonly if is_readonly is defined else (runtime_mode() != 'primary') %}
+  {% set _canonical = canonical_url if (canonical_url is defined and canonical_url) else (site_url or '') %}
   {% set _og_desc = site.tagline or site.about_title or _farm_name %}
-  {% set _og_media = hero_media or logo_media %}
+  {% set _og_media = _hero or _logo %}
   {% set _origin = site_url.split('/f/')[0] if (site_url and '/f/' in site_url) else '' %}
+  {% set _og_image = og_image_url if (og_image_url is defined and og_image_url) else ((_origin ~ '/site-media/' ~ _og_media.id ~ '?v=' ~ _og_media.version) if _og_media else '') %}
   <title>{{ _farm_name }}{% if site.tagline %} · {{ site.tagline }}{% endif %}</title>
   <meta name="description" content="{{ _og_desc }}">
+  {% if _logo %}
+  <link rel="icon" href="/site-media/{{ _logo.id }}?v={{ _logo.version }}">
+  {% else %}
+  <link rel="icon" href="/static/favicon.png">
+  {% endif %}
+  {% if _canonical %}
+  <link rel="canonical" href="{{ _canonical }}">
+  {% endif %}
   <meta property="og:type" content="website">
   <meta property="og:title" content="{{ _farm_name }}">
   <meta property="og:description" content="{{ _og_desc }}">
-  {% if site_url %}<meta property="og:url" content="{{ site_url }}">{% endif %}
-  {% if _og_media %}<meta property="og:image" content="{{ _origin }}/site-media/{{ _og_media.id }}?v={{ _og_media.version }}">{% endif %}
+  {% if _canonical %}<meta property="og:url" content="{{ _canonical }}">{% endif %}
+  {% if _og_image %}<meta property="og:image" content="{{ _og_image }}">{% endif %}
+  <meta name="twitter:card" content="{{ 'summary_large_image' if _og_image else 'summary' }}">
+  <meta name="twitter:title" content="{{ _farm_name }}">
+  <meta name="twitter:description" content="{{ _og_desc }}">
+  {% if _og_image %}<meta name="twitter:image" content="{{ _og_image }}">{% endif %}
+  {% if json_ld_json is defined and json_ld_json %}
+  <script type="application/ld+json">{{ json_ld_json | safe }}</script>
+  {% endif %}
   <link rel="stylesheet" href="{{ shared_asset('theme.css') }}">
   <link rel="stylesheet" href="{{ asset('style.css') }}">
 </head>
@@ -30,7 +55,7 @@
 <span class="{{ cls }} sku-ph sku-ph-{{ _idx }}" aria-hidden="true"><span class="sku-ph-mono">{{ _mono }}</span>{% if show_cat and category %}<span class="sku-ph-cat">{{ category }}</span>{% endif %}</span>
 {%- endmacro %}
 {% set _has_about = (site.about_paragraphs or site.about_body or site.highlights) %}
-{% set _has_shop = (site.show_shop_preview and shop_products) %}
+{% set _has_shop = (site.show_shop_preview and _products) %}
 {% set _has_markets = (site.farm_address or site.farm_hours or site.maps_url or (site.show_markets and public_markets)) %}
 {% set _has_faq = (site.faq and site.faq|length > 0) %}
 {% set _has_contact = (site.contact_phone or site.contact_email or site.social_instagram or site.social_facebook or site.contact_form_enabled) %}
@@ -57,18 +82,38 @@
     {% endif %}
   </div>
   {% endif %}
+  {% if _is_readonly %}
+  <div class="fsite-readonly-wrap" role="status" aria-live="polite">
+    <div class="fsite-container">
+      <div class="notice warn fsite-readonly-banner mb-0">
+        <div>
+          <b>Temporarily paused for maintenance:</b> You can browse our farm website below, while form submissions are paused during standby maintenance.
+        </div>
+        {% if site.contact_email or site.contact_phone %}
+        <div class="fsite-readonly-links">
+          Reach us directly:
+          {% if site.contact_email %}<a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>{% endif %}
+          {% if site.contact_email and site.contact_phone %} · {% endif %}
+          {% if site.contact_phone %}<a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>{% endif %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  {% endif %}
 
   <header class="fsite-header">
     <div class="fsite-container fsite-header-inner">
       <a href="#top" class="fsite-brand">
-        {% if logo_media %}
-        <img src="/site-media/{{ logo_media.id }}?v={{ logo_media.version }}" alt="{{ logo_media.alt_text or logo_media.caption or _farm_name }}" class="fsite-logo" style="object-position: {{ logo_media.focal_x|default(50) }}% {{ logo_media.focal_y|default(50) }}%; object-fit: {{ logo_media.fit_mode|default('contain') }};">
+        {% if _logo %}
+        <img src="/site-media/{{ _logo.id }}?v={{ _logo.version }}" alt="{{ _logo.alt_text or _logo.caption or _farm_name }}" class="fsite-logo" style="object-position: {{ _logo.focal_x|default(50) }}% {{ _logo.focal_y|default(50) }}%; object-fit: {{ _logo.fit_mode|default('contain') }};">
         {% endif %}
         <span class="fsite-brand-name">{{ _farm_name }}</span>
       </a>
       <nav class="fsite-nav" aria-label="Page sections">
         {% if _has_about %}<a href="#about">About</a>{% endif %}
-        {% if _has_shop %}<a href="#shop">Shop</a>{% endif %}
+        {% if _has_shop %}<a href="#products">Shop</a>{% endif %}
+        {% if _gallery %}<a href="#gallery">Gallery</a>{% endif %}
         {% if _has_markets %}<a href="#markets">Markets</a>{% endif %}
         {% if _has_faq %}<a href="#faq">FAQ</a>{% endif %}
         {% if _has_contact %}<a href="#contact">Contact</a>{% endif %}
@@ -79,9 +124,9 @@
   <main id="top">
     <!-- Hero -->
     {% set _hero_style = site.hero_style or 'banner' %}
-    {% if hero_media and _hero_style == 'banner' %}
+    {% if _hero and _hero_style == 'banner' %}
     <section class="fsite-hero fsite-hero-banner">
-      <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.alt_text or hero_media.caption or _farm_name }}" class="fsite-hero-bg" style="object-position: {{ hero_media.focal_x|default(50) }}% {{ hero_media.focal_y|default(50) }}%; object-fit: {{ hero_media.fit_mode|default('cover') }};">
+      <img src="/site-media/{{ _hero.id }}?v={{ _hero.version }}" alt="{{ _hero.alt_text or _hero.caption or _farm_name }}" class="fsite-hero-bg" style="object-position: {{ _hero.focal_x|default(50) }}% {{ _hero.focal_y|default(50) }}%; object-fit: {{ _hero.fit_mode|default('cover') }};">
       <div class="fsite-container fsite-hero-inner">
         <div class="fsite-hero-copy">
           <h1 class="fsite-hero-title">{{ _farm_name }}</h1>
@@ -101,10 +146,10 @@
         </div>
       </div>
     </section>
-    {% elif hero_media and _hero_style == 'above' %}
+    {% elif _hero and _hero_style == 'above' %}
     <section class="fsite-hero fsite-hero-above">
       <div class="fsite-hero-strip">
-        <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.alt_text or hero_media.caption or _farm_name }}" class="fsite-hero-strip-img" style="object-position: {{ hero_media.focal_x|default(50) }}% {{ hero_media.focal_y|default(50) }}%; object-fit: {{ hero_media.fit_mode|default('cover') }};">
+        <img src="/site-media/{{ _hero.id }}?v={{ _hero.version }}" alt="{{ _hero.alt_text or _hero.caption or _farm_name }}" class="fsite-hero-strip-img" style="object-position: {{ _hero.focal_x|default(50) }}% {{ _hero.focal_y|default(50) }}%; object-fit: {{ _hero.fit_mode|default('cover') }};">
       </div>
       <div class="fsite-container fsite-hero-inner fsite-hero-above-copy">
         <div class="fsite-hero-copy">
@@ -127,7 +172,7 @@
     </section>
     {% else %}
     <section class="fsite-hero">
-      <div class="fsite-container fsite-hero-inner{{ ' fsite-hero-split' if hero_media else '' }}">
+      <div class="fsite-container fsite-hero-inner{{ ' fsite-hero-split' if _hero else '' }}">
         <div class="fsite-hero-copy">
           <h1 class="fsite-hero-title">{{ _farm_name }}</h1>
           {% if site.tagline %}
@@ -144,9 +189,9 @@
             {% endif %}
           </div>
         </div>
-        {% if hero_media %}
+        {% if _hero %}
         <div class="fsite-hero-media">
-          <img src="/site-media/{{ hero_media.id }}?v={{ hero_media.version }}" alt="{{ hero_media.alt_text or hero_media.caption or _farm_name }}" class="fsite-hero-img" style="object-position: {{ hero_media.focal_x|default(50) }}% {{ hero_media.focal_y|default(50) }}%; object-fit: {{ hero_media.fit_mode|default('cover') }};">
+          <img src="/site-media/{{ _hero.id }}?v={{ _hero.version }}" alt="{{ _hero.alt_text or _hero.caption or _farm_name }}" class="fsite-hero-img" style="object-position: {{ _hero.focal_x|default(50) }}% {{ _hero.focal_y|default(50) }}%; object-fit: {{ _hero.fit_mode|default('cover') }};">
         </div>
         {% endif %}
       </div>
@@ -180,20 +225,37 @@
 
     <!-- Available Now (Farm Stand Preview) -->
     {% if _has_shop %}
-    <section id="shop" class="fsite-section fsite-section-alt">
+    {% set _can_shop = (site.shop_enabled and _slug) %}
+    <section id="products" class="fsite-section fsite-section-alt">
       <div class="fsite-container">
         <div class="fsite-section-head">
           <div>
             <h2 class="fsite-section-title mb-0">Available Now</h2>
             <p class="fsite-section-sub">Fresh in-stock items from our farm stand.</p>
           </div>
-          {% if site.shop_enabled and shop_url %}
-          <a href="{{ shop_url }}" class="fsite-btn-primary">View Full Farm Stand →</a>
+          {% if _can_shop %}
+          <a href="/shop/{{ _slug }}" class="fsite-btn-secondary">Open Farm Stand →</a>
           {% endif %}
         </div>
-        <div class="fsite-shop-grid">
-          {% for p in shop_products[:6] %}
-          <article class="fsite-prod-card">
+        {% if _preview_categories|length >= 2 %}
+        <div class="fsite-filter-bar" id="fsite-cat-filters" role="group" aria-label="Filter products by category">
+          <button type="button" class="tag-chip fsite-filter-chip is-active" data-category="" aria-pressed="true">All</button>
+          {% for cat in _preview_categories %}
+          <button type="button" class="tag-chip fsite-filter-chip" data-category="{{ cat }}" aria-pressed="false">{{ cat }}</button>
+          {% endfor %}
+        </div>
+        {% endif %}
+        <div class="fsite-shop-grid" id="fsite-shop-grid">
+          {% for p in _products %}
+          {% set _oh = (p.on_hand | default(0)) | float %}
+          {% set _oh_disp = (_oh | int) if _oh == (_oh | int) else p.on_hand %}
+          {% set _low_thresh = (p.low_stock_threshold | default(0)) | float %}
+          {% set _is_low = (_low_thresh > 0 and _oh <= _low_thresh) %}
+          {% if _can_shop %}
+          <a class="fsite-prod-card" href="/shop/{{ _slug }}" data-category="{{ p.category | default('') }}">
+          {% else %}
+          <article class="fsite-prod-card" data-category="{{ p.category | default('') }}">
+          {% endif %}
             <div class="fsite-prod-media">
               {% if p.photo_version %}
               <img src="/sku-photo/{{ p.id }}?v={{ p.photo_version }}" alt="{{ p.name }}" loading="lazy" style="object-position: {{ p.photo_focal_x|default(50) }}% {{ p.photo_focal_y|default(50) }}%; object-fit: {{ p.photo_fit_mode|default('cover') }};">
@@ -202,18 +264,31 @@
               {% endif %}
             </div>
             <div class="fsite-prod-body">
-              {% if p.category %}<span class="fsite-prod-cat">{{ p.category }}</span>{% endif %}
+              <div class="fsite-prod-meta">
+                {% if p.category %}<span class="fsite-prod-cat">{{ p.category }}</span>{% else %}<span></span>{% endif %}
+                {% if _is_low %}
+                <span class="pill amber fsite-stock-badge">Low stock</span>
+                {% else %}
+                <span class="pill green fsite-stock-badge">{{ _oh_disp }} in stock</span>
+                {% endif %}
+              </div>
               <h3 class="fsite-prod-name">{{ p.name }}{% if p.variant_name %} · {{ p.variant_name }}{% endif %}</h3>
               <div class="fsite-prod-price">
                 {{ p.price_cents|money }}{% if p.priced_by_weight or p.sell_mode in ('lb_stock_unit', 'lb_stock_lb') %}<small>/lb</small>{% elif p.unit_label %}<small>/{{ p.unit_label }}</small>{% endif %}
               </div>
             </div>
+          {% if _can_shop %}
+          </a>
+          {% else %}
           </article>
+          {% endif %}
           {% endfor %}
         </div>
-        {% if site.shop_enabled and shop_url %}
+        {% if _can_shop %}
         <div class="fsite-center-cta">
-          <a href="{{ shop_url }}" class="fsite-btn-primary">View Full Farm Stand →</a>
+          <a href="/shop/{{ _slug }}" class="fsite-btn-primary">
+            View all in Farm Stand →{% if _total_listed_count > _products|length %} ({{ _total_listed_count }} items){% endif %}
+          </a>
         </div>
         {% endif %}
       </div>
@@ -221,14 +296,24 @@
     {% endif %}
 
     <!-- Gallery -->
-    {% if gallery_media %}
+    {% if _gallery %}
     <section id="gallery" class="fsite-section">
       <div class="fsite-container">
         <h2 class="fsite-section-title">From the Farm</h2>
-        <div class="fsite-gallery-grid">
-          {% for item in gallery_media %}
+        <div class="fsite-gallery-grid" id="fsite-gallery-grid">
+          {% for item in _gallery %}
           <figure class="fsite-gallery-item">
-            <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.alt_text or item.caption or _farm_name }}" loading="lazy" style="object-position: {{ item.focal_x|default(50) }}% {{ item.focal_y|default(50) }}%; object-fit: {{ item.fit_mode|default('cover') }};">
+            <button
+              type="button"
+              class="fsite-gallery-trigger"
+              data-lightbox-index="{{ loop.index0 }}"
+              data-src="/site-media/{{ item.id }}?v={{ item.version }}"
+              data-alt="{{ item.alt_text or item.caption or _farm_name }}"
+              data-caption="{{ item.caption or '' }}"
+              aria-label="View photo {{ loop.index }} of {{ _gallery|length }}{% if item.caption %}: {{ item.caption }}{% endif %}"
+            >
+              <img src="/site-media/{{ item.id }}?v={{ item.version }}" alt="{{ item.alt_text or item.caption or _farm_name }}" loading="lazy" style="object-position: {{ item.focal_x|default(50) }}% {{ item.focal_y|default(50) }}%; object-fit: {{ item.fit_mode|default('cover') }};">
+            </button>
             {% if item.caption %}
             <figcaption>{{ item.caption }}</figcaption>
             {% endif %}
@@ -283,6 +368,49 @@
             <p>{{ item.a }}</p>
           </details>
           {% endfor %}
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
+    <!-- Drop-Alert Mailing List Signup -->
+    {% if _slug %}
+    <section id="drops" class="fsite-section">
+      <div class="fsite-container">
+        <div class="fsite-drops-card">
+          <div class="fsite-drops-copy">
+            <span class="fsite-info-eyebrow">DROP ALERTS</span>
+            <h2 class="fsite-section-title">Get Notified of Fresh Drops</h2>
+            <p class="fsite-section-sub">Join our farm alert list for seasonal restocks, harvest dates, and fresh availability from {{ _farm_name }}.</p>
+          </div>
+          <div class="fsite-drops-form">
+            <div id="fsite-drop-status" class="notice mb-0" hidden role="status" aria-live="polite"></div>
+            <form id="fsite-drop-form" class="stack">
+              <div class="fgrid">
+                <label>Email *
+                  <input type="email" name="email" id="da-email" required maxlength="120" placeholder="you@example.com">
+                </label>
+                <label>Name (optional)
+                  <input type="text" name="name" id="da-name" maxlength="100" placeholder="Your name">
+                </label>
+              </div>
+              <div class="fsite-hp" aria-hidden="true">
+                <label for="da-website">Website</label>
+                <input type="text" name="website" id="da-website" tabindex="-1" autocomplete="off">
+              </div>
+              <button type="submit" class="fsite-btn-primary fsite-btn-wide" id="da-submit"{% if _is_readonly %} disabled{% endif %}>
+                {% if _is_readonly %}Signups paused during maintenance{% else %}Notify Me of Drops{% endif %}
+              </button>
+              {% if _is_readonly and (site.contact_email or site.contact_phone) %}
+              <small class="muted">
+                Reach us directly:
+                {% if site.contact_email %}<a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>{% endif %}
+                {% if site.contact_email and site.contact_phone %} · {% endif %}
+                {% if site.contact_phone %}<a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>{% endif %}
+              </small>
+              {% endif %}
+            </form>
+          </div>
         </div>
       </div>
     </section>
@@ -345,7 +473,17 @@
                 <label for="fc-website">Website</label>
                 <input type="text" name="website" id="fc-website" tabindex="-1" autocomplete="off">
               </div>
-              <button type="submit" class="fsite-btn-primary fsite-btn-wide" id="fc-submit">Send Message</button>
+              <button type="submit" class="fsite-btn-primary fsite-btn-wide" id="fc-submit"{% if _is_readonly %} disabled{% endif %}>
+                {% if _is_readonly %}Contact form paused during maintenance{% else %}Send Message{% endif %}
+              </button>
+              {% if _is_readonly and (site.contact_email or site.contact_phone) %}
+              <small class="muted">
+                Reach us directly:
+                {% if site.contact_email %}<a href="mailto:{{ site.contact_email }}">{{ site.contact_email }}</a>{% endif %}
+                {% if site.contact_email and site.contact_phone %} · {% endif %}
+                {% if site.contact_phone %}<a href="tel:{{ site.contact_phone }}">{{ site.contact_phone }}</a>{% endif %}
+              </small>
+              {% endif %}
             </form>
           </div>
           {% endif %}
@@ -358,64 +496,270 @@
   <footer class="fsite-footer">
     <div class="fsite-container fsite-footer-inner">
       <span>© {{ _farm_name }}</span>
-      <a href="/" class="fsite-powered">Powered by Iron Ledger</a>
+      <a href="https://www.ironcladsystems.dev" target="_blank" rel="noopener" class="fsite-powered">Powered by Iron Ledger</a>
     </div>
   </footer>
 </div>
 
-{% if site.contact_form_enabled %}
+{% if _gallery %}
+<dialog class="fsite-lightbox" id="fsite-lightbox" aria-label="Farm photo gallery viewer">
+  <div class="fsite-lightbox-shell">
+    <div class="fsite-lightbox-top">
+      <span class="fsite-lightbox-counter" id="fsite-lb-counter"></span>
+      <button type="button" class="fsite-lightbox-close" id="fsite-lb-close" aria-label="Close photo viewer">×</button>
+    </div>
+    <div class="fsite-lightbox-stage" id="fsite-lb-stage">
+      <button type="button" class="fsite-lightbox-nav fsite-lightbox-prev" id="fsite-lb-prev" aria-label="Previous photo">‹</button>
+      <img src="" alt="" class="fsite-lightbox-img" id="fsite-lb-img">
+      <button type="button" class="fsite-lightbox-nav fsite-lightbox-next" id="fsite-lb-next" aria-label="Next photo">›</button>
+    </div>
+    <p class="fsite-lightbox-caption" id="fsite-lb-caption" hidden></p>
+  </div>
+</dialog>
+{% endif %}
+
 <script>
 (function() {
+  const SLUG = {{ _slug|tojson }};
+  const IS_READONLY = {{ _is_readonly|tojson }};
+
+  // 1. Product preview category filter chips
+  const filterBar = document.getElementById('fsite-cat-filters');
+  const shopGrid = document.getElementById('fsite-shop-grid');
+  if (filterBar && shopGrid) {
+    filterBar.addEventListener('click', function(ev) {
+      const chip = ev.target.closest('.fsite-filter-chip');
+      if (!chip) return;
+      const selected = chip.dataset.category || '';
+      filterBar.querySelectorAll('.fsite-filter-chip').forEach(function(btn) {
+        const active = btn === chip;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      shopGrid.querySelectorAll('.fsite-prod-card').forEach(function(card) {
+        const cat = card.dataset.category || '';
+        card.hidden = Boolean(selected && cat !== selected);
+      });
+    });
+  }
+
+  // 2. Gallery tap-to-zoom lightbox
+  const lightbox = document.getElementById('fsite-lightbox');
+  const triggers = Array.from(document.querySelectorAll('.fsite-gallery-trigger[data-src]'));
+  if (lightbox && triggers.length) {
+    const lbImg = document.getElementById('fsite-lb-img');
+    const lbCaption = document.getElementById('fsite-lb-caption');
+    const lbCounter = document.getElementById('fsite-lb-counter');
+    const lbClose = document.getElementById('fsite-lb-close');
+    const lbPrev = document.getElementById('fsite-lb-prev');
+    const lbNext = document.getElementById('fsite-lb-next');
+    const lbStage = document.getElementById('fsite-lb-stage');
+    const items = triggers.map(function(btn) {
+      return {
+        src: btn.dataset.src || '',
+        alt: btn.dataset.alt || '',
+        caption: btn.dataset.caption || '',
+        trigger: btn,
+      };
+    });
+    let currentIndex = 0;
+    let lastTrigger = null;
+
+    function renderSlide(idx) {
+      if (!items.length) return;
+      currentIndex = ((idx % items.length) + items.length) % items.length;
+      const item = items[currentIndex];
+      if (lbImg) {
+        lbImg.src = item.src;
+        lbImg.alt = item.alt;
+      }
+      if (lbCaption) {
+        lbCaption.textContent = item.caption;
+        lbCaption.hidden = !item.caption;
+      }
+      if (lbCounter) {
+        lbCounter.textContent = (currentIndex + 1) + ' / ' + items.length;
+      }
+      const multi = items.length > 1;
+      if (lbPrev) lbPrev.hidden = !multi;
+      if (lbNext) lbNext.hidden = !multi;
+    }
+
+    function openLightbox(idx, triggerEl) {
+      lastTrigger = triggerEl || null;
+      renderSlide(idx);
+      if (typeof lightbox.showModal === 'function') {
+        if (!lightbox.open) lightbox.showModal();
+      } else {
+        lightbox.setAttribute('open', '');
+      }
+    }
+
+    function closeLightbox() {
+      if (typeof lightbox.close === 'function' && lightbox.open) {
+        lightbox.close();
+      } else {
+        lightbox.removeAttribute('open');
+      }
+      if (lastTrigger && typeof lastTrigger.focus === 'function') {
+        lastTrigger.focus();
+      }
+    }
+
+    triggers.forEach(function(btn, idx) {
+      btn.addEventListener('click', function() {
+        openLightbox(idx, btn);
+      });
+    });
+
+    if (lbClose) lbClose.addEventListener('click', closeLightbox);
+    if (lbPrev) lbPrev.addEventListener('click', function() { renderSlide(currentIndex - 1); });
+    if (lbNext) lbNext.addEventListener('click', function() { renderSlide(currentIndex + 1); });
+
+    lightbox.addEventListener('click', function(ev) {
+      if (ev.target === lightbox) closeLightbox();
+    });
+
+    lightbox.addEventListener('keydown', function(ev) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeLightbox();
+      } else if (ev.key === 'ArrowLeft' && items.length > 1) {
+        ev.preventDefault();
+        renderSlide(currentIndex - 1);
+      } else if (ev.key === 'ArrowRight' && items.length > 1) {
+        ev.preventDefault();
+        renderSlide(currentIndex + 1);
+      }
+    });
+
+    let touchStartX = null;
+    let touchStartY = null;
+    if (lbStage) {
+      lbStage.addEventListener('touchstart', function(ev) {
+        if (!ev.touches || ev.touches.length !== 1) return;
+        touchStartX = ev.touches[0].clientX;
+        touchStartY = ev.touches[0].clientY;
+      }, { passive: true });
+      lbStage.addEventListener('touchend', function(ev) {
+        if (touchStartX === null || !ev.changedTouches || !ev.changedTouches.length) return;
+        const dx = ev.changedTouches[0].clientX - touchStartX;
+        const dy = ev.changedTouches[0].clientY - touchStartY;
+        touchStartX = null;
+        touchStartY = null;
+        if (items.length <= 1) return;
+        if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy)) {
+          if (dx < 0) renderSlide(currentIndex + 1);
+          else renderSlide(currentIndex - 1);
+        }
+      }, { passive: true });
+    }
+  }
+
+  // 3. Drop-alert mailing list signup
+  const dropForm = document.getElementById('fsite-drop-form');
+  const dropStatus = document.getElementById('fsite-drop-status');
+  const dropBtn = document.getElementById('da-submit');
+  if (dropForm && dropStatus && dropBtn && SLUG) {
+    function showDropStatus(text, isErr) {
+      dropStatus.textContent = text;
+      dropStatus.className = 'notice mb-0' + (isErr ? ' err' : '');
+      dropStatus.hidden = false;
+    }
+
+    dropForm.addEventListener('submit', async function(ev) {
+      ev.preventDefault();
+      if (IS_READONLY) return;
+      dropStatus.hidden = true;
+      const payload = {
+        email: (document.getElementById('da-email').value || '').trim(),
+        name: (document.getElementById('da-name').value || '').trim(),
+        website: (document.getElementById('da-website').value || '').trim(),
+      };
+      if (!payload.email) {
+        showDropStatus('Please enter your email address.', true);
+        return;
+      }
+      dropBtn.disabled = true;
+      dropBtn.textContent = 'Subscribing…';
+      try {
+        const resp = await fetch(`/api/site/${encodeURIComponent(SLUG)}/subscribe`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.ok !== true) {
+          showDropStatus(data.error || data.detail || 'Could not subscribe right now. Please try again.', true);
+        } else {
+          showDropStatus(data.message || "You're on the drop-alert list!", false);
+          dropForm.reset();
+        }
+      } catch (_) {
+        showDropStatus('Network error. Please try again shortly.', true);
+      } finally {
+        dropBtn.disabled = IS_READONLY;
+        dropBtn.textContent = IS_READONLY ? 'Signups paused during maintenance' : 'Notify Me of Drops';
+      }
+    });
+  }
+
+  // 4. Contact inquiry form
   const form = document.getElementById('fsite-contact-form');
   const statusEl = document.getElementById('fsite-contact-status');
   const btn = document.getElementById('fc-submit');
-  const SLUG = {{ site.shop_slug|tojson }};
-  if (!form || !statusEl || !btn) return;
-
-  function showStatus(text, isErr) {
-    statusEl.textContent = text;
-    statusEl.className = 'notice' + (isErr ? ' err' : '');
-    statusEl.hidden = false;
-  }
-
-  form.addEventListener('submit', async function(ev) {
-    ev.preventDefault();
-    statusEl.hidden = true;
-    const payload = {
-      name: (document.getElementById('fc-name').value || '').trim(),
-      email: (document.getElementById('fc-email').value || '').trim(),
-      phone: (document.getElementById('fc-phone').value || '').trim(),
-      message: (document.getElementById('fc-message').value || '').trim(),
-      website: (document.getElementById('fc-website').value || '').trim(),
-    };
-    if (!payload.name || !payload.email || !payload.message) {
-      showStatus('Please enter your name, email address, and message.', true);
-      return;
+  if (form && statusEl && btn && SLUG) {
+    function showStatus(text, isErr) {
+      statusEl.textContent = text;
+      statusEl.className = 'notice' + (isErr ? ' err' : '');
+      statusEl.hidden = false;
     }
-    btn.disabled = true;
-    btn.textContent = 'Sending…';
-    try {
-      const resp = await fetch(`/api/site/${encodeURIComponent(SLUG)}/contact`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        showStatus(data.error || data.detail || 'Could not send your message. Please try again.', true);
-      } else {
-        showStatus('Thanks! Your message has been sent to the farm.', false);
-        form.reset();
+
+    form.addEventListener('submit', async function(ev) {
+      ev.preventDefault();
+      if (IS_READONLY) return;
+      statusEl.hidden = true;
+      const payload = {
+        name: (document.getElementById('fc-name').value || '').trim(),
+        email: (document.getElementById('fc-email').value || '').trim(),
+        phone: (document.getElementById('fc-phone').value || '').trim(),
+        message: (document.getElementById('fc-message').value || '').trim(),
+        website: (document.getElementById('fc-website').value || '').trim(),
+      };
+      if (!payload.name || !payload.email || !payload.message) {
+        showStatus('Please enter your name, email address, and message.', true);
+        return;
       }
-    } catch (_) {
-      showStatus('Network error. Please try again shortly.', true);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = 'Send Message';
-    }
-  });
+      btn.disabled = true;
+      btn.textContent = 'Sending…';
+      try {
+        const resp = await fetch(`/api/site/${encodeURIComponent(SLUG)}/contact`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.ok !== true) {
+          showStatus(data.error || data.detail || 'Could not send your message. Please try again.', true);
+        } else {
+          showStatus('Thanks! Your message has been sent to the farm.', false);
+          form.reset();
+        }
+      } catch (_) {
+        showStatus('Network error. Please try again shortly.', true);
+      } finally {
+        btn.disabled = IS_READONLY;
+        btn.textContent = IS_READONLY ? 'Contact form paused during maintenance' : 'Send Message';
+      }
+    });
+  }
 })();
 </script>
-{% endif %}
 </body>
 </html>

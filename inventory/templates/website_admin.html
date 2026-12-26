@@ -182,6 +182,10 @@
         <input type="checkbox" name="show_markets" value="1"{{ ' checked' if site.show_markets }}>
         <span>Show opt-in Farmers Markets section</span>
       </label>
+      <label>Homepage preview items (1–12)
+        <input type="number" name="preview_limit" id="fsite-preview-limit" min="1" max="12" step="1" value="{{ site.preview_limit | default(12) }}">
+        <small class="muted">Maximum number of in-stock Farm Stand products shown on your website homepage.</small>
+      </label>
     </div>
     <small class="muted mt-sm">Manage which products appear in Farm Stand preview from the <a href="/farm-stand">Farm stand</a> tab.</small>
   </div>
@@ -511,6 +515,60 @@
   </div>
   <div class="empty" id="fsite-inq-empty-all"{% if inquiries %} hidden{% endif %}>No inquiries yet. Messages from your website contact form will appear here.</div>
   <div class="empty" id="fsite-inq-empty-filter" hidden>No inquiries match this status filter.</div>
+</div>
+
+<!-- Drop-Alert Subscribers -->
+{% set _subscribers = subscribers if subscribers is defined else [] %}
+<div class="card" id="subscribers">
+  <div class="flex-between mb-sm">
+    <div>
+      <h2 class="mb-0">Drop-Alert Subscribers</h2>
+      <small>Visitors who signed up on your public website for seasonal restock and drop notifications.</small>
+    </div>
+    <div class="row">
+      <span class="pill {{ 'green' if _subscribers else 'gray' }}">{{ _subscribers|length }} active</span>
+      {% if _subscribers %}
+      <a href="/website/subscribers.csv" class="btn sm">Download CSV</a>
+      {% endif %}
+    </div>
+  </div>
+  {% if _subscribers %}
+  <div class="table-scroll resp-table">
+    <table>
+      <thead>
+        <tr>
+          <th>Email</th>
+          <th>Name</th>
+          <th>Subscribed</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for sub in _subscribers %}
+        <tr>
+          <td><a href="mailto:{{ sub.email }}">{{ sub.email }}</a></td>
+          <td>{{ sub.name or '—' }}</td>
+          <td><small class="muted">{{ (sub.created_at or '')[:16].replace('T', ' ') }}</small></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="resp-cards">
+    {% for sub in _subscribers %}
+    <div class="m-card">
+      <div class="m-card-head">
+        <div>
+          <b><a href="mailto:{{ sub.email }}">{{ sub.email }}</a></b>
+          {% if sub.name %}<small>{{ sub.name }}</small>{% endif %}
+        </div>
+        <small class="muted">{{ (sub.created_at or '')[:16].replace('T', ' ') }}</small>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty">No drop-alert subscribers yet. Signups from your public website will appear here.</div>
+  {% endif %}
 </div>
 
 <script src="{{ shared_asset('qrcode.min.js') }}"></script>
